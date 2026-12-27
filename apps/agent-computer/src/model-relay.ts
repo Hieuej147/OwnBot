@@ -150,6 +150,8 @@ export async function providerGatewayLaunch(
   profile: string, mode: ModelGatewayMode, home: string, relay: { url: string; nonce: string; ca?: string },
   config: { piBackend?: PiGatewayBackend; opencode?: string } = {},
 ): Promise<{ args: string[]; env: Record<string, string>; cleanup?: () => Promise<void> }> {
+  if (mode === "personal_gateway" && profile !== "claude" && profile !== "codex") throw new Error("Invalid model relay profile");
+  const subscription = mode === "owner_subscription" || mode === "personal_gateway";
   const noProxy = { NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" };
   if (profile === "claude") {
     return { args: [], env: {
@@ -253,7 +255,7 @@ export async function providerGatewayLaunch(
   }
   const flags = [
     "-c", `chatgpt_base_url="${relay.url}/backend-api/"`,
-    "-c", `openai_base_url="${relay.url}${mode === "owner_subscription" ? "/backend-api/codex" : "/v1"}"`,
+    "-c", `openai_base_url="${relay.url}${subscription ? "/backend-api/codex" : "/v1"}"`,
     "-c", "analytics.enabled=false", "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false",
     // Compressed bodies would reach the provider without their content-encoding, and the gateway rewrites
     // the placeholder account id in plain JSON, so requests stay uncompressed.
@@ -265,7 +267,7 @@ export async function providerGatewayLaunch(
   const caFile = relay.ca ? await writeHomeFile(home, `.ownbot-relay-ca-${randomUUID()}.pem`, relay.ca) : undefined;
   const cleanup = caFile ? () => rm(caFile, { force: true }) : undefined;
   const refresh = { ...noProxy, ...(caFile ? { CODEX_CA_CERTIFICATE: caFile } : {}), CODEX_REFRESH_TOKEN_URL_OVERRIDE: relay.url + "/oauth/token" };
-  if (mode !== "owner_subscription") {
+  if (!subscription) {
     return { args: [
       ...CODEX_KEY_FLAGS.map((item) => item.replace("https://api.openai.com/v1", relay.url + "/v1")), ...flags,
     ], env: { ...refresh, OPENAI_API_KEY: relay.nonce }, cleanup };

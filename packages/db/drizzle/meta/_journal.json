@@ -1548,6 +1548,20 @@
       "when": 1798359257618,
       "tag": "0220_visual_media_types",
       "breakpoints": true
+    },
+    {
+      "idx": 221,
+      "version": "7",
+      "when": 1798383991622,
+      "tag": "0221_gateway_account_store",
+      "breakpoints": true
+    },
+    {
+      "idx": 222,
+      "version": "7",
+      "when": 1798387349796,
+      "tag": "0222_gateway_sign_in_flows",
+      "breakpoints": true
     }
   ]
 }

@@ -26,7 +26,7 @@ spec:
         sysctls:
           - {name: net.ipv4.ip_unprivileged_port_start, value: "80"}
       containers:
-        - name: caddy
+        - name: edge
           image: ownbot-edge
           securityContext:
             allowPrivilegeEscalation: false

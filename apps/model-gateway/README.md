@@ -31,6 +31,22 @@ OpenCode 2.4.4 Console sharing requires verified headless account discovery and 
 
 Grok 1.0.22 remains on personal sign-in. The public override documentation covers newer Grok Build versions, and the pinned personal chat proxy, settings and catalog paths remain unverified with a placeholder. [Grok configuration](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/05-configuration.md) · [Custom model endpoints](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/README.md)
 
+## Per-account credential storage
+
+`MODEL_GATEWAY_ACCOUNT_STORE_DIR` sets the gateway-only directory for encrypted per-account credentials. Set `MODEL_GATEWAY_ACCOUNT_STORE_KEY` to at least 32 random bytes encoded as base64 or hex. Use a separate key from `MODEL_GATEWAY_KEY`. Gateway replicas for the same deployment need the same account-store key and shared directory. A missing or invalid account-store key disables this store. Owner credentials remain available.
+
+Postgres stores account state and cleanup records. The gateway checks for queued blobs at startup and every minute.
+
+For Codex and Claude runs, a ready gateway account for the actor takes priority over eligible Compose personal homes, owner grants, and Team keys. The run pins the account revision. A change to that revision or a credential failure ends access for the run. Personal Codex catalog requests and provider probes use the caller's own account scope. Claude uses its bundled subscription model catalog. The computer uses a placeholder credential and loopback relay.
+
 ## Verification
 
-Unit coverage uses fake upstreams. Postgres coverage uses the guarded test database. The Docker isolation check requires local computer and proxy images and runs only with `VERIFY_SANDBOX=1`, `SANDBOX_TEST_RUNTIME=runc` or `runsc`, `SANDBOX_TEST_IMAGE`, and `SANDBOX_PROXY_TEST_IMAGE`. Set `SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME`, `SANDBOX_TEST_KIMI_RUNTIME_VOLUME`, `SANDBOX_TEST_COPILOT_RUNTIME_VOLUME`, or `SANDBOX_TEST_ANTIGRAVITY_RUNTIME_VOLUME` to the corresponding installed runtime volume. The test copies each specified runtime into a throwaway volume and uses fake upstreams. The API-key and Kimi checks scan the live computer environment, provider home and process arguments for fixture credentials.
+Unit coverage uses fake upstreams. Postgres coverage uses the guarded test database. The Docker isolation check requires local computer and proxy images and runs only with `VERIFY_SANDBOX=1`, `SANDBOX_TEST_RUNTIME=runc` or `runsc`, `SANDBOX_TEST_IMAGE`, and `SANDBOX_PROXY_TEST_IMAGE`. Set `SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME`, `SANDBOX_TEST_KIMI_RUNTIME_VOLUME`, `SANDBOX_TEST_COPILOT_RUNTIME_VOLUME`, or `SANDBOX_TEST_ANTIGRAVITY_RUNTIME_VOLUME` to the corresponding installed runtime volume. The test copies each specified runtime into a throwaway volume and uses fake upstreams. The API-key, Kimi, and personal Claude checks scan the live computer environment, provider home and process arguments for fixture credentials.
+
+## Connect a personal subscription
+
+With the per-account store enabled, the owner and members can open **Settings → Providers** and select **Connect** next to Codex. Open the verification link and enter the displayed device code in your own ChatGPT account. If your account or organization requires it, enable Codex device-code sign-in in your ChatGPT settings first. The gateway completes the authorization and stores the resulting Codex credential. Postgres keeps the flow and its encrypted device challenge until expiry. Any gateway replica can resume polling after a restart, once the previous poll lease expires.
+
+To allow Claude setup tokens, set `MODEL_GATEWAY_CLAUDE_SETUP_TOKEN=true` in the gateway process environment. The default is off. Enable this only for deployments authorized by Anthropic to use these credentials. Run `claude setup-token` on your machine, select **Connect** next to Claude, and paste the token. The browser needs a secure context to encrypt the token for the gateway. The gateway validates it with a token-count request and stores it encrypted. Connect again when a token expires.
+
+**Disconnect** removes the stored credential and ends relay access for runs using it. **Reconnect** replaces the credential after successful authorization.

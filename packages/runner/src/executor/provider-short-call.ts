@@ -1,6 +1,6 @@
 import type { ActionGateway, ProviderSessionFactory } from "@ownbot/adapter-kit";
-import { getAccessibleBot, getProviderAccount } from "@ownbot/db";
-import { redactCliOutput, type InitiatorKind, type ProviderId } from "@ownbot/contracts";
+import { getAccessibleBot, getReadyPersonalGatewayRevision, getProviderAccount, loadExecutionIntent } from "@ownbot/db";
+import { PersonalGatewayProviderSchema, redactCliOutput, type InitiatorKind, type ProviderId } from "@ownbot/contracts";
 import { createActionGateway, createDbAuditStore, createDbPolicySource } from "../gateway/gateway.ts";
 import { toolPolicyMode } from "../gateway/mode.ts";
 import type { RunExecutorDeps } from "./run-executor.ts";
@@ -8,7 +8,7 @@ import type { CompleteInput } from "./agent-runtime.ts";
 import { governedProviderLaunch } from "./cli-permissions.ts";
 import type { CliRunAccess } from "./cli-runtime.ts";
 import { OwnerSubscriptionProviderSchema } from "@ownbot/contracts";
-import { modelGatewayEnabled } from "./model-gateway.ts";
+import { modelGatewayDeployment, modelGatewayEnabled, type ModelGatewaySelection } from "./model-gateway.ts";
 import { resolveProviderAccess } from "./provider-access.ts";
 
 export interface ProviderShortCallInput extends CompleteInput {
@@ -82,15 +82,26 @@ export function createProviderShortCall(
     const start = provider ? sessions[provider] : undefined;
     if (!provider || !start || !deps.cliSandbox) throw new Error("No CLI provider is available for this short call.");
     const bot = await getAccessibleBot(deps.db, input);
-    const access = bot && !bot.archivedAt && bot.provider === provider ? await resolveProviderAccess(deps, input.userId, provider, {
+    const deployment = modelGatewayDeployment();
+    const available = bot && !bot.archivedAt && bot.provider === provider;
+    const personalEligible = available && bot.runtimeKind === "cli" && PersonalGatewayProviderSchema.safeParse(provider).success;
+    const intent = personalEligible ? await loadExecutionIntent(deps.db, input) : undefined;
+    const pinned = intent?.bot.id === input.botId && intent.bot.provider === provider ? intent.bot.personalProvider : undefined;
+    const revision = personalEligible && deployment !== undefined
+      ? await getReadyPersonalGatewayRevision(deps.db, { userId: input.userId, provider }, deployment) : undefined;
+    if (pinned?.mode === "personal_gateway" && (deployment !== pinned.deployment || revision !== pinned.revision)) {
+      throw new Error("No CLI provider is available for this short call.");
+    }
+    const access = revision === undefined && available ? await resolveProviderAccess(deps, input.userId, provider, {
       botId: input.botId, restricted: bot.memberPrivate || bot.memberEdited, workspacePrivate: bot.memberPrivate,
     }) : "unavailable";
     const shared = access === "shared";
     const account = access === "own_sign_in" ? await getProviderAccount(deps.db, { userId: input.userId, provider }) : undefined;
     const ownSignIn = account?.state === "ready" ? account.revision : undefined;
-    const modelGateway = shared ? "shared" as const
+    const modelGateway: ModelGatewaySelection | undefined = revision !== undefined ? { mode: "personal_gateway", revision }
+      : shared ? "shared"
       : access === "host" && modelGatewayEnabled() && OwnerSubscriptionProviderSchema.safeParse(provider).success ? "auto" as const : undefined;
-    if (access !== "host" && !ownSignIn && !(shared && (input.allowSharedReview || await deps.cliOwner?.(input.userId)))) {
+    if (revision === undefined && access !== "host" && !ownSignIn && !(shared && (input.allowSharedReview || await deps.cliOwner?.(input.userId)))) {
       throw new Error("No CLI provider is available for this short call.");
     }
     const timeout = AbortSignal.timeout(input.timeoutMs ?? SHORT_CALL_TIMEOUT_MS);

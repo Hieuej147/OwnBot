@@ -14,6 +14,7 @@ export const EVENT_LEVELS: { readonly [E in ServerLogEventName]: LogLevel } = {
   "worker.ready": "info",
   "model_gateway.ready": "info",
   "model_gateway.start_failed": "error",
+  "model_gateway.account_store_failed": "warn",
   "model_gateway.admission": "info",
   "model_gateway.inference": "info",
   "service.registration_failed": "error",

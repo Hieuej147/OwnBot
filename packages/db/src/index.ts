@@ -1,6 +1,7 @@
 export * from "./schema.ts";
 export * from "./client.ts";
 export * from "./scope.ts";
+export * from "./repos/gateway-sign-in-flows.ts";
 export * from "./seed.ts";
 export * from "./repos/users.ts";
 export * from "./repos/bots.ts";
@@ -59,6 +60,7 @@ export * from "./repos/notifications.ts";
 export * from "./repos/routine-outcomes.ts";
 export * from "./repos/auth.ts";
 export * from "./repos/owner-provider-access.ts";
+export * from "./repos/gateway-provider-accounts.ts";
 export { ACTOR_REVOKED_CHANNEL, ActorAccessRevokedError, getActorAccessEpoch, hasActorAccess, lockActorAccess } from "./repos/actor-access.ts";
 export * from "./repos/host-access.ts";
 export * from "./repos/host-membership.ts";

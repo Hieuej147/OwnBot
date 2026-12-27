@@ -1,0 +1,7 @@
+images:
+  - path: data/KUBERNETES_SANDBOX_COMPUTER_IMAGE
+    kind: ConfigMap
+    version: v1
+  - path: data/KUBERNETES_SANDBOX_PROXY_IMAGE
+    kind: ConfigMap
+    version: v1

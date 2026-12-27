@@ -61,6 +61,15 @@ class CloudInitTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_updater_preserves_gateway_account_store_key(self):
+        key = "MODEL_GATEWAY_ACCOUNT_STORE_KEY=" + "1" * 64 + "\n"
+        old = key + manifest("v1.2.3", "a").text
+        candidate = manifest("v1.2.4", "b")
+        updated = update.replace_pins(old, candidate)
+        self.assertEqual([line for line in updated.splitlines(keepends=True)
+                          if line.startswith("MODEL_GATEWAY_ACCOUNT_STORE_KEY=")], [key])
+        self.assertIn(f"OWNBOT_APP_DIGEST={candidate.pins['OWNBOT_APP_DIGEST']}", updated)
+
     def test_manifest_rejects_injection_wrong_release_and_partial_pins(self):
         valid = manifest("v1.2.3", "a")
         self.assertEqual(release.Manifest.parse(valid.text, "v1.2.3"), valid)
