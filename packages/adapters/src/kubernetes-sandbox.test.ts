@@ -255,6 +255,19 @@ describe("Kubernetes sandbox", () => {
     }));
   });
 
+  it("starts Caddy without privilege escalation by removing its file capability from the edge image", () => {
+    const edge = loadAllYaml(readFileSync(new URL("../../../infra/kubernetes/edge.yaml", import.meta.url), "utf8"))
+      .find((resource) => resource.kind === "Deployment");
+    expect(edge.spec.template.spec.securityContext.sysctls)
+      .toContainEqual({ name: "net.ipv4.ip_unprivileged_port_start", value: "80" });
+    expect(edge.spec.template.spec.containers[0].securityContext)
+      .toMatchObject({ allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } });
+    // With no_new_privs, exec of a binary that carries file capabilities fails with EPERM.
+    const dockerfile = readFileSync(new URL("../../../infra/compose/Dockerfile", import.meta.url), "utf8");
+    const stage = dockerfile.slice(dockerfile.indexOf(" AS edge\n"));
+    expect(stage).toMatch(/^RUN setcap -r \/usr\/bin\/caddy$/m);
+  });
+
   it("limits edge egress to the API, cluster DNS, and public HTTPS", () => {
     const policies = loadAllYaml(readFileSync(new URL("../../../infra/kubernetes/network-policies.yaml", import.meta.url), "utf8"));
     const edge = policies.find((policy) => policy.metadata.name === "edge");
