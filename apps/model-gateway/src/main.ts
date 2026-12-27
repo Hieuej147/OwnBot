@@ -4,6 +4,7 @@ import { ModelGatewayProviderSchema } from "@ownbot/contracts";
 import { createDb, authorizeOwnerProviderRun, authorizeOwnerProviderProbe, withOwnerProviderRefreshLease } from "@ownbot/db";
 import { modelGatewaySettings } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
+import { createAccountStore } from "./account-store.ts";
 import { createModelGateway } from "./gateway.ts";
 import { ownerCredentials } from "./credentials.ts";
 
@@ -15,6 +16,10 @@ async function main() {
     cert: await readFile("/run/ownbot-gateway-tls/tls.crt"),
   } : undefined;
   const { db, close } = createDb();
+  const accountStore = createAccountStore(db, settings);
+  if (!accountStore && process.env.MODEL_GATEWAY_ACCOUNT_STORE_DIR) {
+    logEvent({ event: "model_gateway.account_store_failed", code: "invalid_store_key" });
+  }
   const credentials = ownerCredentials(Object.fromEntries(ModelGatewayProviderSchema.options.map((provider) => [provider, `/credentials/${provider}`])),
     (provider, refresh) => withOwnerProviderRefreshLease(db, provider, refresh));
   const server = createModelGateway({
@@ -48,9 +53,19 @@ async function main() {
     });
     await chmod(settings.socketPath, 0o600);
   }
+  let cleanupInProgress: Promise<void> | undefined;
+  const cleanAccounts = () => {
+    if (!accountStore || cleanupInProgress) return;
+    cleanupInProgress = accountStore.cleanup()
+      .catch(() => logEvent({ event: "model_gateway.account_store_failed", code: "cleanup_failed" }))
+      .finally(() => { cleanupInProgress = undefined; });
+  };
+  const cleanupTimer = accountStore && setInterval(cleanAccounts, 60_000).unref();
+  cleanAccounts();
   logEvent({ event: "model_gateway.ready" });
   const stop = () => {
-    server.close(() => void close());
+    clearInterval(cleanupTimer);
+    server.close(() => void Promise.resolve(cleanupInProgress).finally(close));
     server.closeAllConnections();
   };
   process.once("SIGTERM", stop);

@@ -43,6 +43,7 @@ import {
   type AvatarConfig,
   ProviderIdSchema,
   OwnerGatewayProviderSchema,
+  ModelGatewayProviderSchema,
   OwnerSubscriptionProviderSchema,
   ProviderNativeToolModeSchema,
   SHARED_CLI_PROVIDERS,
@@ -145,6 +146,42 @@ export const users = pgTable("users", {
   authEpoch: integer("auth_epoch").notNull().default(0),
   memberWebAccessOverride: boolean("member_web_access_override"),
 });
+
+/** Credential bytes live exclusively in the gateway's encrypted blob store. */
+export const gatewayProviderAccounts = pgTable("gateway_provider_accounts", {
+  deployment: text("deployment").notNull(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider", { enum: ModelGatewayProviderSchema.options }).notNull(),
+  status: text("status", { enum: ["connecting", "ready", "needs_reconnect"] }).notNull(),
+  blobId: uuid("blob_id").unique(),
+  generation: integer("generation").notNull().default(0),
+  revision: integer("revision").notNull().default(0),
+  attemptId: uuid("attempt_id").unique(),
+  attemptKind: text("attempt_kind", { enum: ["replace", "refresh"] }),
+  attemptExpiresAt: timestamp("attempt_expires_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.provider, t.deployment] }),
+  check("gateway_provider_accounts_status", sql`${t.status} in ('connecting', 'ready', 'needs_reconnect') and (${t.status} <> 'ready' or ${t.blobId} is not null)`),
+  check("gateway_provider_accounts_attempt", sql`(${t.attemptId} is null and ${t.attemptKind} is null and ${t.attemptExpiresAt} is null)
+    or (${t.attemptId} is not null and ${t.attemptKind} is not null and ${t.attemptKind} in ('replace', 'refresh') and ${t.attemptExpiresAt} is not null)`),
+  check("gateway_provider_accounts_generation", sql`${t.generation} >= ${t.revision} and ${t.revision} >= 0`),
+]);
+
+/** Register each blob before any file is written. A live pointer defers cleanup. */
+export const gatewayAccountBlobCleanup = pgTable("gateway_account_blob_cleanup", {
+  blobId: uuid("blob_id").primaryKey(),
+  deployment: text("deployment").notNull(),
+  userId: uuid("user_id").notNull(),
+  provider: text("provider", { enum: ModelGatewayProviderSchema.options }).notNull(),
+  liveBlobId: uuid("live_blob_id").references(() => gatewayProviderAccounts.blobId, { onDelete: "set null", onUpdate: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  check("gateway_account_blob_cleanup_live", sql`${t.liveBlobId} is null or ${t.liveBlobId} = ${t.blobId}`),
+  index("gateway_account_blob_cleanup_live_idx").on(t.liveBlobId),
+  index("gateway_account_blob_cleanup_pending_idx").on(t.deployment, t.blobId).where(sql`${t.liveBlobId} is null`),
+]);
 
 /** Provider credentials live in the supervisor's home store. */
 export const providerAccounts = pgTable("provider_accounts", {

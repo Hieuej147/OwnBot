@@ -31,6 +31,12 @@ OpenCode 2.4.4 Console sharing requires verified headless account discovery and 
 
 Grok 1.0.22 remains on personal sign-in. The public override documentation covers newer Grok Build versions, and the pinned personal chat proxy, settings and catalog paths remain unverified with a placeholder. [Grok configuration](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/05-configuration.md) · [Custom model endpoints](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/README.md)
 
+## Per-account credential storage
+
+`MODEL_GATEWAY_ACCOUNT_STORE_DIR` sets the gateway-only directory for encrypted per-account credentials. Set `MODEL_GATEWAY_ACCOUNT_STORE_KEY` to at least 32 random bytes encoded as base64 or hex. Use a separate key from `MODEL_GATEWAY_KEY`. Gateway replicas for the same deployment need the same account-store key and shared directory. A missing or invalid account-store key disables this store. Owner credentials remain available.
+
+Postgres stores account state and cleanup records. The gateway checks for queued blobs at startup and every minute. This storage layer is groundwork for the personal sign-in and relay flows.
+
 ## Verification
 
 Unit coverage uses fake upstreams. Postgres coverage uses the guarded test database. The Docker isolation check requires local computer and proxy images and runs only with `VERIFY_SANDBOX=1`, `SANDBOX_TEST_RUNTIME=runc` or `runsc`, `SANDBOX_TEST_IMAGE`, and `SANDBOX_PROXY_TEST_IMAGE`. Set `SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME`, `SANDBOX_TEST_KIMI_RUNTIME_VOLUME`, `SANDBOX_TEST_COPILOT_RUNTIME_VOLUME`, or `SANDBOX_TEST_ANTIGRAVITY_RUNTIME_VOLUME` to the corresponding installed runtime volume. The test copies each specified runtime into a throwaway volume and uses fake upstreams. The API-key and Kimi checks scan the live computer environment, provider home and process arguments for fixture credentials.
