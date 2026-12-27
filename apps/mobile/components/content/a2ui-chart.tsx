@@ -51,7 +51,7 @@ function ChartLines({ plot, width }: { plot: Category; width: number }) {
   }));
   if (stacked) dataSet.reverse();
   const domain = axisLimits(points.flatMap(({ values }) => values));
-  return <LineChart dataSet={dataSet} width={width - 49} height={110} initialSpacing={12} endSpacing={14}
+  return <LineChart isAnimated={false} animateOnDataChange={false} dataSet={dataSet} width={width - 49} height={110} initialSpacing={12} endSpacing={14}
     adjustToWidth disableScroll rulesColor={theme.border} xAxisColor={theme.border} yAxisColor={theme.border}
     yAxisTextStyle={{ color: theme.secondary, fontSize: 9 }} xAxisLabelTextStyle={{ color: theme.secondary, fontSize: 9 }}
     yAxisLabelWidth={38} noOfSections={4} formatYLabel={scaleLabel(plot.scale)} {...domain} />;
@@ -75,7 +75,7 @@ function ChartBars({ plot, width }: { plot: Category; width: number }) {
   const stackData = plot.points.map(({ label, values }, index) => ({
     label: labelAt(label, index, plot.points.length), stacks: values.map((value, i) => ({ value, color: color(i) })),
   }));
-  const chart = <BarChart {...(stacked ? { stackData } : { data })} horizontal={horizontal} barWidth={barWidth}
+  const chart = <BarChart isAnimated={false} {...(stacked ? { stackData } : { data })} horizontal={horizontal} barWidth={barWidth}
     width={horizontal ? Math.max(126, plot.points.length * groupWidth) : width - 47} height={horizontal ? 100 : 110}
     {...(horizontal ? {} : { labelWidth })} initialSpacing={Math.max(6, (labelWidth - barWidth) / 2)}
     spacing={stacked ? groupWidth - barWidth : 4} endSpacing={4} noOfSections={4}
@@ -104,6 +104,7 @@ function ComboPlot({ plot, width }: { plot: Category; width: number }) {
   const initialSpacing = groupGap / 2;
   const lineData = (index: number) => plot.points.map(({ values }) => ({ value: values[index] ?? 0 }));
   const lineConfig = (entry: typeof indexed[number]) => ({
+    isAnimated: false,
     color: color(entry.index), ...(entry.secondary ? { strokeDashArray: [5, 3] } : {}), thickness: 2, isSecondary: !!entry.secondary,
     dataPointsRadius: 3, dataPointsColor: color(entry.index), hideDataPoints: plot.points.length > 16,
     initialSpacing: initialSpacing + (barSeries.length - 1) * (barWidth + inside) / 2,
@@ -122,7 +123,7 @@ function ComboPlot({ plot, width }: { plot: Category; width: number }) {
         spacing: i === barSeries.length - 1 ? groupGap : inside,
       })));
       return <View pointerEvents="none" key={index} className={overlay ? "absolute top-0 left-0" : undefined}>
-        <BarChart data={data} width={chartWidth} height={110} barWidth={barWidth} initialSpacing={initialSpacing} endSpacing={0}
+        <BarChart isAnimated={false} data={data} width={chartWidth} height={110} barWidth={barWidth} initialSpacing={initialSpacing} endSpacing={0}
           labelWidth={labelWidth}
           noOfSections={4} {...primary} noOfSectionsBelowXAxis={below} disableScroll
           rulesColor={border} yAxisColor={border} xAxisColor={border} yAxisLabelWidth={38}
@@ -165,7 +166,7 @@ export function ChartView({ chart }: { chart: Chart }) {
   return <View className="gap-2" onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
     <View accessible accessibilityRole="image" accessibilityLabel={summary}>
       <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden className="gap-2">
-        {count > 0 && width >= 145 && (plot.kind === "pie" ? (plot.slices.length > 0 ? <PieChart
+        {count > 0 && width >= 145 && (plot.kind === "pie" ? (plot.slices.length > 0 ? <PieChart isAnimated={false}
           radius={Math.min(82, width / 2 - 8)} data={plot.slices.map((slice, i) => ({ value: slice.value, color: color(i) }))} />
           : <Text className="text-muted-foreground">All values are zero.</Text>)
           : plot.kind === "scatter" ? <ScatterPlot plot={plot} width={width} />

@@ -11,6 +11,7 @@ import {
 import { ChatBotProvider } from "../../lib/chat/chat-bot";
 import { button, mount, settled, type } from "../bots/connectors/test-dom";
 import SurfaceContent, { a2uiRenderers } from "./a2ui-content";
+import { PageReplyContext } from "./page-reply";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import DataTable, { tableCsv, tableRowOrder } from "./a2ui-table";
 
@@ -154,7 +155,7 @@ test("keeps the normal width, Row sizing, and Card padding for stored surfaces",
   try {
     const visual = view.container.querySelector("section")!;
     expect(visual.dataset.width).toBe("normal");
-    expect(visual.classList.contains("max-w-2xl")).toBe(true);
+    expect(visual.classList.contains("a2ui-visual")).toBe(true);
   } finally { view.unmount(); }
 });
 
@@ -413,9 +414,7 @@ test("updates a computed visual on range input and local Button clicks without r
 
     const revised = { ...composedSurface(components, { ...data, rate: 5 }, initial.surfaceId), revision: 2 };
     await view.rerender(createElement(SurfaceContent, { surface: revised }));
-    expect(contents()).toContain("Total: 10");
-    expect(contents()).not.toContain("Second item");
-    act(() => button(view.container, "Show all").click());
+    expect(contents()).toContain("Total: 26");
     expect(contents()).toContain("Second item");
     expect(fetch).not.toHaveBeenCalled();
   } finally {
@@ -424,7 +423,7 @@ test("updates a computed visual on range input and local Button clicks without r
   }
 });
 
-test("keeps unsent fields that are still valid and uses changed bot values", async () => {
+test("keeps compatible unsent edits when the same component receives new data", async () => {
   const components = [
     { id: "root", component: "Column", children: ["topic", "limit", "choice", "moved"] },
     { id: "topic", component: "TextField", label: "Topic", value: { path: "/topic" } },
@@ -452,12 +451,12 @@ test("keeps unsent fields that are still valid and uses changed bot values", asy
       { ...components[4], value: { path: "/other" } },
     ], { ...data, limit: "3" });
     expect(field("Topic").value).toBe("Unsent topic");
-    expect(field("Limit").value).toBe("3");
+    expect(field("Limit").value).toBe("Unsent limit");
     expect(field("Small").checked).toBe(true);
     expect(field("Moved").value).toBe("Other");
     await update(3, components, data);
     expect(field("Topic").value).toBe("Unsent topic");
-    expect(field("Limit").value).toBe("2");
+    expect(field("Limit").value).toBe("Unsent limit");
     expect(field("Small").checked).toBe(true);
     expect(field("Moved").value).toBe("Original");
   } finally { view.unmount(); }
@@ -598,4 +597,54 @@ test("a wide visual takes its width from the stylesheet, so it breaks out of the
     expect(visual.dataset.width).toBe("full");
     expect(visual.classList.contains("w-full")).toBe(false);
   } finally { view.unmount(); }
+});
+
+test("shows a visual title and summary for invalid operations", () => {
+  const surface = composedSurface([]);
+  const dom = JSDOM.fragment(renderToStaticMarkup(createElement(SurfaceContent, { surface, fallbackTitle: "Plan details" })));
+  expect(dom.textContent).toContain("Plan details");
+  expect(dom.textContent).toContain("Example visual");
+  expect(dom.textContent).toContain("Could not show this visual");
+});
+
+test("follow-up chips use the draft path without calling a surface action", async () => {
+  const surface = composedSurface([{ id: "root", component: "FollowUpChips", items: [{ label: "Compare again", reply: "Compare the annual plans." }] }]);
+  const suggest = vi.fn();
+  const submitAction = vi.fn(async () => {});
+  const view = await mount(createElement(PageReplyContext.Provider, { value: { current: suggest } },
+    createElement(SurfaceContent, { surface, submitAction })));
+  try {
+    act(() => button(view.container, "Compare again").click());
+    expect(suggest).toHaveBeenCalledExactlyOnceWith("Compare the annual plans.");
+    expect(submitAction).not.toHaveBeenCalled();
+  } finally { view.unmount(); }
+});
+
+test("restores local checklist checks in the same thread and scopes them to the component ID", async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
+  const surfaceId = crypto.randomUUID();
+  const props = (id: string, threadId = "thread", revision = 1) => ({
+    viewer: "viewer", threadId, surface: { ...composedSurface([
+      { id: "root", component: "Column", children: [id] },
+      { id, component: "CheckBox", label: "Reviewed", value: { path: "/checked" } },
+    ], { checked: false }, surfaceId), revision },
+  });
+  const checkbox = (container: HTMLElement) => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const first = await mount(createElement(SurfaceContent, props("review")));
+  try {
+    act(() => checkbox(first.container).click());
+    expect(checkbox(first.container).checked).toBe(true);
+  } finally { first.unmount(); }
+  const reopened = await mount(createElement(SurfaceContent, props("review")));
+  try {
+    expect(checkbox(reopened.container).checked).toBe(true);
+    await reopened.rerender(createElement(SurfaceContent, props("new-review", "thread", 2)));
+    expect(checkbox(reopened.container).checked).toBe(false);
+    await reopened.rerender(createElement(SurfaceContent, props("review", "other-thread", 3)));
+    expect(checkbox(reopened.container).checked).toBe(false);
+  } finally {
+    reopened.unmount();
+    vi.unstubAllGlobals();
+  }
 });

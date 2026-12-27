@@ -176,8 +176,8 @@ test("previews complete composed subtrees while the components array is open", (
     expect(readRichUiPreview(richUiPreviewFrame(last))).toEqual(last);
     expect(last).toMatchObject({ status: "building", surface: {
       a2ui_operations: [expect.anything(), { updateComponents: { components: [
-        { id: "root", component: "Column", children: ["preview-1"] },
-        { id: "preview-1", component: "Text", text: "First metric" },
+        { id: "root", component: "Column", children: ["text"] },
+        { id: "text", component: "Text", text: "First metric" },
       ] } }, { updateDataModel: { value: {} } }],
     } });
     expect(JSON.stringify(last)).not.toContain("artifactId");
@@ -199,8 +199,8 @@ test("previews closed collection items while the composed model is streaming", (
       '{"id":"row","component":"Text","text":{"path":"label"}}],"data":{"items":[{"label":"First item"},{"label":"unfinished');
     expect(frames.at(-1)).toMatchObject({ status: "building", surface: {
       a2ui_operations: [expect.anything(), { updateComponents: { components: [
-        { id: "root", component: "List", children: ["preview-1"] },
-        { id: "preview-1", component: "Text", text: "First item" },
+        { id: "root", component: "List", children: ["row"] },
+        { id: "row", component: "Text", text: "First item" },
       ] } }, expect.anything()],
     } });
     expect(JSON.stringify(frames.at(-1))).not.toContain("unfinished");
@@ -293,15 +293,13 @@ test("stages a composed surface with independent v0.9 component and model operat
   }
 });
 
-test("every documented pattern example is a valid composition and follow-up Buttons carry their question", () => {
+test("documented pattern examples use valid compositions and draft-only follow-ups", () => {
   for (const example of uiShowHelp.patterns.examples) {
     expect(resolveA2uiComposition(UiShowCompositionInputSchema.parse(example))).not.toBeNull();
   }
-  const nodes: { component: string; action?: { event?: unknown } }[] = [];
-  for (const example of uiShowHelp.patterns.examples) nodes.push(...example.components);
-  const followUps = nodes.flatMap((node) => node.component === "Button" && node.action?.event ? [node.action.event] : []);
-  expect(followUps.length).toBeGreaterThan(0);
-  for (const event of followUps) expect(event).toMatchObject({ name: "follow_up", context: { question: expect.any(String) } });
+  expect(uiShowHelp.patterns.examples[0]?.components).toContainEqual(expect.objectContaining({
+    component: "FollowUpChips", items: expect.arrayContaining([{ label: "Sunday hours", reply: "Which one is open on Sunday?" }]),
+  }));
 });
 
 test("checks revision and ownership and validates the resulting surface before staging an update", async () => {

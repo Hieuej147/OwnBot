@@ -976,7 +976,7 @@ function playRun(
           return;
         }
         case EventType.RUN_FINISHED: {
-          preview?.close();
+          preview?.close(true);
           const reply = await replyAttachments.finish(frames);
           if (outcomeOf(frame) === "interrupt") {
             return await settle("waiting_input", reply, () => {}, { approvals: interruption, remoteApprovals: gate.remoteInterruption });
@@ -1470,7 +1470,7 @@ function playRun(
               allowed: (target, source) => allowed.has(target) && offered.has(source) && ui.canPreview(),
               publish: (frame) => pipeline.preview(frame),
             });
-            runtimeSignal.addEventListener("abort", preview.close, { once: true });
+            runtimeSignal.addEventListener("abort", () => preview?.close(), { once: true });
           }
         }
         if (remote) {

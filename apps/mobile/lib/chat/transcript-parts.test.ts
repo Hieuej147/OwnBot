@@ -94,3 +94,28 @@ test("formats a native command line from input on mobile", () => {
   const outcome = toolLineOutcome({ status: { type: "complete" }, now: 0, artifact: { error: "refused" }, result: "Denied" });
   expect(toolLineLabel("Ran a command", outcome)).toBe("Blocked: Ran a command");
 });
+
+test("keeps a visual at its tool when the answer has no marker", () => {
+  const surfaceId = crypto.randomUUID();
+  const data = { surfaceId, catalogId: "ownbot", catalogRevision: 1, schemaVersion: "0.9.1", toolCallId: "visual-tool",
+    anchorMessageId: "tools", botName: "Scout", summary: "Plan details.", revision: 1 };
+  const [toolRow, answer] = projectTranscript([
+    reply("tools", [step("visual-tool", "ui_show"), { type: "text", text: "Tool follow-up." }]),
+    reply("answer", [{ type: "data", name: A2UI_PART_NAME, data }, { type: "text", text: "Plan details." }]),
+  ]);
+  expect(toolRow?.surfaces).toMatchObject([{ id: surfaceId, index: 0 }]);
+  expect(answer?.surfaces).toEqual([]);
+});
+
+test("two markers for the same visual use the first text position", () => {
+  const surfaceId = crypto.randomUUID();
+  const marker = `[[visual:${surfaceId}]]`;
+  const rows = projectTranscript([
+    reply("tools", [{ type: "data", name: A2UI_PART_NAME, data: {
+      surfaceId, runId: crypto.randomUUID(), tool: "ui_show", status: "building", progressTokens: 0,
+    } }]),
+    reply("first", [{ type: "text", text: marker }, { type: "text", text: marker }]),
+    reply("second", [{ type: "text", text: marker }]),
+  ]);
+  expect(rows.map(({ surfaces }) => surfaces)).toEqual([[], [expect.objectContaining({ index: 0, placed: true })], []]);
+});

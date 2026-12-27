@@ -1,4 +1,4 @@
-import { lazy, Suspense, useId, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { lazy, Suspense, useContext, useId, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import {
   IconAlertTriangle, IconArrowDown, IconArrowRight, IconArrowUp, IconBell, IconCalendar, IconChartBar,
@@ -8,7 +8,7 @@ import {
 } from "@tabler/icons-react";
 import { applyA2uiOperations, convertSurfaceToUISpec } from "@assistant-ui/generative-ui/a2ui";
 import {
-  a2uiCatalog, comparisonColumns, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
+  a2uiCatalog, a2uiDisplayTitle, comparisonColumns, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
   type A2uiFlow, type A2uiImage, type A2uiImageGallery, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
 } from "@ownbot/contracts";
 import { layoutFlow, videoEmbedUrl } from "@ownbot/client-core";
@@ -21,6 +21,9 @@ import { ChatCodeBlock } from "./code-block";
 import { HtmlFrame } from "./html-frame";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
 import { Button } from "../ui/button";
+import { ToolRenderBoundary } from "./tool-boundary";
+import { PageReplyContext } from "./page-reply";
+import { VisualFallback } from "./visual-fallback";
 
 const ChartPlot = lazy(() => import("./a2ui-chart"));
 
@@ -90,6 +93,8 @@ function FlowView({ data }: { data: A2uiFlow }) {
     {flow.edges.some((edge) => edge.label) && <ul className="space-y-1 wrap-anywhere">
       {flow.edges.map((edge, index) => edge.label && <li key={index}>{index + 1}. {edge.label}</li>)}
     </ul>}
+    <p className="sr-only">{flow.nodes.map(({ label, kind, group }) => [label, kind, group].filter(Boolean).join(", ")).join(". ")}
+      {flow.edges.map((edge) => ` ${edge.from} to ${edge.to}${edge.label ? `, ${edge.label}` : ""}.`)}</p>
     <details className="wrap-anywhere">
       <summary className="cursor-pointer focus-visible:outline-2 focus-visible:outline-ring">Diagram as text</summary>
       <ul role="list" className="mt-2 list-disc space-y-1 pl-5">
@@ -140,7 +145,10 @@ function ChartView({ data }: { data: Chart }) {
     ? { columns: ["Category", ...data.series.map(({ label, axis }) => `${label}${axis === "secondary" ? ` (${data.secondaryUnit ?? "right axis"})` : unit}`)], rows: data.points }
     : { columns: ["Category", ...data.series.map((label) => `${label}${unit}`)], rows: data.points };
   return <>
-    {rows.length > 0 && <Suspense fallback={null}><ChartPlot chart={data} /></Suspense>}
+    {rows.length > 0 && <ToolRenderBoundary name="Chart" resetKey={data}
+      fallback={<VisualFallback title={data.title} />}>
+      <Suspense fallback={<div aria-hidden="true" className="min-h-48" />}><ChartPlot chart={data} /></Suspense>
+    </ToolRenderBoundary>}
     <details>
       <summary className="cursor-pointer text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Data</summary>
       <DataTable title={data.title} columns={columns} rows={rows} renderRow={(index, position) => <tr key={index} data-row={index} aria-rowindex={position + 2}>
@@ -398,6 +406,13 @@ export const a2uiRenderers: CatalogRenderers = {
   },
   Code: ({ component }) => <ChatCodeBlock text={component.text} language={component.language} />,
   Custom: CustomView,
+  FollowUpChips: ({ component: { items } }) => {
+    const reply = useContext(PageReplyContext);
+    return <div role="group" aria-label="Suggested replies" className="flex flex-wrap gap-2">
+      {items.map(({ label, reply: draft }, index) => <Button key={index} type="button" size="sm" variant="outline"
+        className="h-auto min-h-9 max-w-full rounded-full py-1.5 whitespace-normal wrap-anywhere" disabled={!reply} onClick={() => reply?.current?.(draft)}>{label}</Button>)}
+    </div>;
+  },
   ...a2uiFormRenderers,
 };
 
@@ -411,18 +426,21 @@ function A2uiNodeView(node: A2uiRenderNode) {
   return <Renderer {...node} />;
 }
 
-export default function SurfaceContent({ surface, submitAction }: {
-  surface: A2uiSurface | A2uiPreviewSurface; submitAction?: SubmitSurfaceAction | undefined;
+export default function SurfaceContent({ surface, threadId, viewer, submitAction, fallbackTitle }: {
+  surface: A2uiSurface | A2uiPreviewSurface; fallbackTitle?: string | undefined; threadId?: string | undefined; viewer?: string | undefined; submitAction?: SubmitSurfaceAction | undefined;
 }) {
-  const fallback = <p className="whitespace-pre-wrap break-words text-sm">{surface.summary}</p>;
   const input = "anchorMessageId" in surface ? readA2uiSurfaceInput(surface) : readA2uiPreviewInput(surface);
+  const root = input && "components" in input ? resolveA2uiComposition(input) : null;
+  const title = (input && a2uiDisplayTitle(input, root)) || fallbackTitle;
+  const fallback = <VisualFallback title={title} summary={surface.summary} />;
   if (!input) return fallback;
   if ("components" in input) {
-    const root = resolveA2uiComposition(input);
-    return root ? <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision} preview={!("anchorMessageId" in surface)}
-      submitAction={"anchorMessageId" in surface ? submitAction : undefined}>
-      {(rendered) => <A2uiNodeView {...rendered} />}
-    </SurfaceComposition> : fallback;
+    return root ? <ToolRenderBoundary name="Visual" resetKey={surface} fallback={fallback}>
+      <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision} preview={!("anchorMessageId" in surface)}
+        threadId={threadId} viewer={viewer} surfaceId={surface.surfaceId} submitAction={"anchorMessageId" in surface ? submitAction : undefined}>
+        {(rendered) => <A2uiNodeView key={rendered.component.id} {...rendered} />}
+      </SurfaceComposition>
+    </ToolRenderBoundary> : fallback;
   }
   const { state, warnings } = applyA2uiOperations(new Map(), surface.a2ui_operations);
   const current = state.get(surface.surfaceId);

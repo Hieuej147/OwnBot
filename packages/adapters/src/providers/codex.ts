@@ -17,6 +17,7 @@ type Item = {
   action?: unknown;
   server?: string;
   tool?: string;
+  namespace?: string;
   arguments?: unknown;
   result?: unknown;
   error?: unknown;
@@ -88,6 +89,8 @@ export const codexSession: ProviderSessionFactory = async (start) => {
   // thread/resume keeps the tools the thread started with, so a changed tool list needs a new
   // thread. Decided before launch: killing a launched CLI leaves the computer without a clean exit.
   if (resume && (!savedThread || savedTools !== toolsKey)) throw new CliSessionMissingError();
+  const dynamicTool = (namespace: unknown, tool: unknown) => start.tools.list.find(({ name }) =>
+    ownBotToolNamespace(name) === namespace && codexToolName(name) === tool);
   const answers = permissionAnswers(false);
   const abort = new AbortController();
   const stop = () => abort.abort();
@@ -149,7 +152,7 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         return { decision: allowed ? "accept" : "decline" };
       }
       if (method === "item/tool/call") {
-        const tool = start.tools.list.find(({ name }) => ownBotToolNamespace(name) === params.namespace && codexToolName(name) === params.tool);
+        const tool = dynamicTool(params.namespace, params.tool);
         if (!tool) throw new RpcError(-32602, "unknown dynamic tool");
         const args = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments as Record<string, unknown> : {};
         const outcome = await start.tools.call(tool.name, args);
@@ -197,6 +200,13 @@ export const codexSession: ProviderSessionFactory = async (start) => {
           events.push({ type: method === "item/started" ? "reasoning-start" : "reasoning-end" });
         } else if (method === "item/started") {
           items.set(item.id, item);
+          if (operation === "auto" && item.type === "dynamicToolCall") {
+            const tool = dynamicTool(item.namespace, item.tool);
+            const args = item.arguments;
+            if (tool && args && typeof args === "object" && !Array.isArray(args)) {
+              start.tools.onToolStart?.(item.id, tool.name, args as Record<string, unknown>);
+            }
+          }
           // Commands and patches can announce their item before requesting approval.
           const step = stepOf(item);
           if (step && item.type !== "commandExecution" && item.type !== "fileChange") {

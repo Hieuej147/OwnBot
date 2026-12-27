@@ -1,10 +1,11 @@
 import DateTimePicker from "@react-native-community/datetimepicker";
 import Slider from "@react-native-community/slider";
 import {
-  a2uiDateInputType, a2uiModelWithEdits, hasA2uiLocalFunctions, readA2uiLocalFormEdits, resolveA2uiLocalComposition,
+  a2uiDateInputType, a2uiModelWithEdits, hasA2uiLocalFunctions, isLocalA2uiField, readA2uiChecklist, readA2uiLocalFormEdits, resolveA2uiLocalComposition,
   type A2uiActionRequest, type A2uiActionValue, type A2uiComposition, type A2uiLocalAction, type A2uiRenderNode,
 } from "@ownbot/contracts";
 import { uuid } from "expo";
+import * as SecureStore from "expo-secure-store";
 import { createContext, useContext, useLayoutEffect, useMemo, useReducer, useState, type ReactNode } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { useTheme } from "../../lib/appearance/theme";
@@ -16,36 +17,48 @@ const input = "min-h-12 rounded-xl border border-border bg-card px-2.5 py-2 text
 const chips = "flex-row flex-wrap gap-2";
 
 const FormContext = createContext({
-  values: new Map<string, A2uiActionValue>(), editable: false, customEditable: false, canSubmit: false, canInvoke: false,
+  values: new Map<string, A2uiActionValue>(), editable: false, canSubmit: false, canInvoke: false,
   update: (_path: string, _value: A2uiActionValue) => {},
-  invoke: (_action: A2uiLocalAction) => {},
+  invoke: (_id: string, _action: A2uiLocalAction) => {},
+  saveCheck: (_id: string, _path: string, _checked: boolean) => {},
   submit: (_componentId: string, _actionId: string) => {},
 });
 
-export function SurfaceComposition({ input, root, revision, preview, form, editable, submit, children }: {
+export function SurfaceComposition({ input, root, revision, preview, form, editable, submit, children, storageScope }: {
   input: A2uiComposition; root: A2uiRenderNode; revision: number; preview: boolean; editable: boolean;
-  form: SurfaceForm; submit: ((request: A2uiActionRequest) => Promise<void>) | undefined; children: (root: A2uiRenderNode) => ReactNode;
+  storageScope?: string | undefined; form: SurfaceForm; submit: ((request: A2uiActionRequest) => Promise<void>) | undefined; children: (root: A2uiRenderNode) => ReactNode;
 }) {
+  const storageKey = (id: string, path: string) => `visual-check.${uuid.v5(JSON.stringify([storageScope, id, path]), "dacf1bfd-a534-4475-b231-7be6da461755")}`;
   const version = useMemo(() => ({ root, revision, preview }), [preview, revision, root]);
   const [values, setValues] = useState(() => new Map<string, A2uiActionValue>());
   const [error, setError] = useState<string>();
   const [, refresh] = useReducer((n: number) => n + 1, 0);
   useLayoutEffect(() => {
-    setValues(form.reconcile(version));
-  }, [form, version]);
+    const checks = storageScope && !preview ? readA2uiChecklist(input, root, (id, path) => {
+      try {
+        const stored = SecureStore.getItem(storageKey(id, path));
+        return stored === null ? undefined : stored === "1";
+      } catch { return undefined; }
+    }) : undefined;
+    setValues(form.reconcile(version, input, checks));
+  }, [form, version, input, storageScope]);
   useLayoutEffect(() => setError(undefined), [revision]);
   const pending = form.isPending();
   const enabled = editable && !pending;
   const canInvoke = !preview && hasA2uiLocalFunctions(input);
-  const localData = form.localData(revision);
+  const localData = form.localData(input, revision);
   const rendered = canInvoke ? resolveA2uiLocalComposition(input, localData ?? a2uiModelWithEdits(input.data, values)) ?? root : root;
   const formValues = localData ? readA2uiLocalFormEdits(root, rendered, values) : values;
 
   return <FormContext.Provider value={{
-    values: formValues, editable: (editable || canInvoke) && !pending, customEditable: enabled,
+    values: formValues, editable: !preview && !pending,
     canSubmit: enabled && !!submit, canInvoke: canInvoke && !pending,
     update: (path, value) => { if (!form.isPending()) setValues(form.edit(path, value)); },
-    invoke: (action) => { if (form.invokeLocal(input, version, action)) refresh(); },
+    invoke: (id, action) => { if (form.invokeLocal(input, version, id, action)) refresh(); },
+    saveCheck: (id, path, checked) => {
+      if (!storageScope || !isLocalA2uiField(input, path)) return;
+      try { SecureStore.setItem(storageKey(id, path), checked ? "1" : "0"); } catch { /* The check remains in memory. */ }
+    },
     submit: (id, action) => {
       if (!enabled || !submit) return;
       setError(undefined);
@@ -73,7 +86,7 @@ export function useCustomValue(path: string | undefined, fallback: A2uiActionVal
   const form = useContext(FormContext);
   return {
     value: path !== undefined && form.values.has(path) ? form.values.get(path) : fallback,
-    onValue: path === undefined || !form.customEditable ? undefined : (value: A2uiActionValue) => form.update(path, value),
+    onValue: path === undefined || !form.editable ? undefined : (value: A2uiActionValue) => form.update(path, value),
   };
 }
 
@@ -86,6 +99,7 @@ type Field = Extract<A2uiRenderNode["component"], { component: "TextField" | "Ch
 
 export function FormField({ component, path }: { component: Field; path: string | undefined }) {
   const field = useField(path, component.value);
+  const { saveCheck } = useContext(FormContext);
   const theme = useTheme();
   if (component.component === "TextField") {
     const number = component.variant === "number";
@@ -99,7 +113,11 @@ export function FormField({ component, path }: { component: Field; path: string 
   }
   if (component.component === "ChoicePicker") return <ChoicePicker component={component} path={path} />;
   if (component.component === "CheckBox") return <Checkable label={component.label} checked={field.value === true}
-    disabled={field.disabled} onPress={() => field.update(!field.value)} />;
+    disabled={field.disabled} onPress={() => {
+      const checked = !field.value;
+      field.update(checked);
+      if (path) saveCheck(component.id, path, checked);
+    }} />;
   if (component.component === "DateTimeInput") return <DateField component={component} path={path} />;
   const value = Number(field.value);
   const scale = Math.max(1, Math.abs(component.min ?? 0), Math.abs(component.max));
@@ -195,7 +213,7 @@ export function ActionButton({ component, children }: Pick<A2uiRenderNode, "chil
   const disabled = "functionCall" in action ? !form.canInvoke : !form.canSubmit;
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
     testID={`a2ui-action-${component.id}`} onPress={() => {
-      if ("functionCall" in action) form.invoke(action.functionCall);
+      if ("functionCall" in action) form.invoke(component.id, action.functionCall);
       else form.submit(component.id, action.event.name);
     }}
     className={`min-h-12 min-w-12 items-center justify-center rounded-lg p-2.5 active:opacity-80 disabled:opacity-50 ${

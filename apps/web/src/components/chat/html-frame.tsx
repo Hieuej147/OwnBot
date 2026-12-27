@@ -3,7 +3,7 @@ import { HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, type A2uiActionValue,
 import { useBotList } from "../../lib/bots/queries";
 import { useChatBotId } from "../../lib/chat/chat-bot";
 import { usePageMedia } from "../../lib/chat/use-page-media";
-import { HTML_PAGE_REPLY_INTERVAL_MS, HTML_PAGE_SANDBOX, htmlPageDocument, htmlPagePreviewDocument, readCustomPageValue } from "@ownbot/client-core";
+import { htmlVisualHeight, HTML_PAGE_REPLY_INTERVAL_MS, HTML_PAGE_SANDBOX, htmlPageDocument, htmlPagePreviewDocument, readCustomPageValue } from "@ownbot/client-core";
 import { readHtmlPageMessage } from "./html-page-document";
 import { PageReplyContext } from "./page-reply";
 
@@ -25,7 +25,7 @@ function frameKey() {
   return Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const DEFAULT_PAGE_HEIGHT = 320;
+const DEFAULT_PAGE_HEIGHT = htmlVisualHeight;
 export const HTML_PREVIEW_HEIGHT = DEFAULT_PAGE_HEIGHT;
 
 function useRemoteFilesInPages() {

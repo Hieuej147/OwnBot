@@ -1,8 +1,8 @@
 import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
 import {
-  A2uiActionRequestSchema, a2uiActionBindings, a2uiDateInputType, a2uiModelWithEdits, applyA2uiLocalAction,
-  hasA2uiLocalFunctions, readA2uiLocalFormEdits, resolveA2uiLocalComposition, retainA2uiFormEdits,
-  type A2uiActionRequest, type A2uiActionValue, type A2uiComposition, type A2uiLocalAction, type A2uiRenderComponent, type A2uiRenderNode,
+  A2uiActionRequestSchema, a2uiActionBindings, a2uiDateInputType, a2uiModelWithLocalEdits, editA2uiLocalModel, isLocalA2uiField,
+  hasA2uiLocalFunctions, readA2uiChecklist, readA2uiLocalFormEdits, resolveA2uiLocalComposition, retainA2uiFormEdits, retainA2uiLocalEdits,
+  type A2uiActionRequest, type A2uiActionValue, type A2uiComposition, type A2uiLocalAction, type A2uiLocalEdits, type A2uiRenderComponent, type A2uiRenderNode,
 } from "@ownbot/contracts";
 import { ApiError } from "../../lib/chat/surface-actions";
 
@@ -14,7 +14,8 @@ export type SubmitSurfaceAction = (request: A2uiActionRequest) => Promise<void>;
 const SurfaceFormContext = createContext({
   values: new Map<string, A2uiActionValue>(), disabled: true, localDisabled: true, eventDisabled: true,
   update: (_path: string, _value: A2uiActionValue) => {},
-  invoke: (_action: A2uiLocalAction) => {},
+  invoke: (_id: string, _action: A2uiLocalAction) => {},
+  saveCheck: (_id: string, _path: string, _checked: boolean) => {},
   dispatch: (_componentId: string, _actionId: string) => {},
 });
 const fieldClass = "block min-w-0 space-y-1 text-sm wrap-anywhere";
@@ -38,7 +39,7 @@ export function useA2uiCustomValue(path: string | undefined, initialValue: A2uiA
   const form = useContext(SurfaceFormContext);
   return {
     value: path !== undefined && form.values.has(path) ? form.values.get(path) : initialValue,
-    onValue: path === undefined || form.eventDisabled ? undefined : (value: A2uiActionValue) => form.update(path, value),
+    onValue: path === undefined || form.disabled ? undefined : (value: A2uiActionValue) => form.update(path, value),
   };
 }
 
@@ -77,8 +78,12 @@ export const a2uiFormRenderers = {
   ChoicePicker,
   CheckBox: ({ component, valuePath }: Props<"CheckBox">) => {
     const { value, update, disabled } = useFormField(valuePath, component.value);
+    const { saveCheck } = useContext(SurfaceFormContext);
     return <label className="flex items-center gap-2 text-sm wrap-anywhere">
-      <input type="checkbox" className="accent-primary" disabled={disabled} checked={value} onChange={(e) => update(e.target.checked)} />
+      <input type="checkbox" className="accent-primary" disabled={disabled} checked={value} onChange={(e) => {
+        update(e.target.checked);
+        if (valuePath) saveCheck(component.id, valuePath, e.target.checked);
+      }} />
       {component.label}
     </label>;
   },
@@ -108,7 +113,7 @@ export const a2uiFormRenderers = {
       : component.variant === "borderless" ? "hover:bg-muted" : "border border-border hover:bg-muted";
     return <button type="button" disabled={disabled} className={`rounded-md px-3 py-1.5 text-sm wrap-anywhere disabled:opacity-50 ${appearance}`}
       onClick={(event) => {
-        if ("functionCall" in action) invoke(action.functionCall);
+        if ("functionCall" in action) invoke(component.id, action.functionCall);
         else if (event.detail <= 1) dispatch(component.id, action.event.name);
       }}>{label.text}</button>;
   },
@@ -127,27 +132,37 @@ function actionError(error: unknown) {
   }
 }
 
-export function SurfaceComposition({ input, root, children, revision, preview, submitAction }: {
+export function SurfaceComposition({ input, root, children, revision, preview, submitAction, viewer, threadId, surfaceId }: {
   input: A2uiComposition; root: A2uiRenderNode; children: (root: A2uiRenderNode) => ReactNode;
-  revision: number; preview: boolean; submitAction: SubmitSurfaceAction | undefined;
+  revision: number; preview: boolean; viewer?: string | undefined; threadId?: string | undefined; surfaceId: string; submitAction: SubmitSurfaceAction | undefined;
 }) {
+  const storageKey = (id: string, path: string) => `ownbot:visual-check:${JSON.stringify([viewer, threadId, surfaceId, id, path])}`;
+  const scope = !preview && viewer && threadId ? storageKey("", "") : undefined;
+  const storedChecks = () => !scope ? new Map<string, A2uiActionValue>() : readA2uiChecklist(input, root, (id, path) => {
+    try {
+      const stored = localStorage.getItem(storageKey(id, path));
+      return stored === null ? undefined : stored === "1";
+    } catch { return undefined; }
+  });
   const [edits, setEdits] = useState(() => ({
-    revision, root, values: new Map<string, A2uiActionValue>(), sent: new Set<string>(),
-    localData: undefined as A2uiComposition["data"] | undefined,
+    revision, root, scope, values: storedChecks(), sent: new Set<string>(),
+    localEdits: new Map() as A2uiLocalEdits,
   }));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  let values = edits.values;
-  if (edits.revision !== revision) {
+  let { values, localEdits } = edits;
+  if (edits.revision !== revision || edits.scope !== scope) {
     // A sent value stays on screen until the bot's next update, then the bot's data shows.
-    values = retainA2uiFormEdits(edits.root, root, new Map([...values].filter(([path]) => !edits.sent.has(path))));
-    setEdits({ revision, root, values, sent: new Set(), localData: undefined });
+    const sameScope = !edits.scope || edits.scope === scope;
+    const retained = sameScope ? retainA2uiFormEdits(edits.root, root, new Map([...values].filter(([path]) => !edits.sent.has(path)))) : [];
+    values = new Map([...storedChecks(), ...retained]);
+    localEdits = sameScope ? retainA2uiLocalEdits(input, localEdits, edits.sent, edits.root, root) : new Map();
+    setEdits({ revision, root, scope, values, sent: new Set(), localEdits });
     setError(undefined);
   }
-  const localData = edits.revision === revision ? edits.localData : undefined;
   const local = !preview && hasA2uiLocalFunctions(input);
-  const rendered = local ? resolveA2uiLocalComposition(input, localData ?? a2uiModelWithEdits(input.data, values)) ?? root : root;
-  if (localData) values = readA2uiLocalFormEdits(root, rendered, values);
+  const rendered = local ? resolveA2uiLocalComposition(input, a2uiModelWithLocalEdits(input.data, values, localEdits)) ?? root : root;
+  if (localEdits.size) values = readA2uiLocalFormEdits(root, rendered, values);
   const inFlight = useRef(false);
   const attempt = useRef<{ payload: string; key: string } | undefined>(undefined);
 
@@ -178,17 +193,21 @@ export function SurfaceComposition({ input, root, children, revision, preview, s
   }
 
   return <SurfaceFormContext.Provider value={{
-    values, disabled: (!submitAction && !local) || pending, localDisabled: !local || pending, eventDisabled: !submitAction || pending,
+    values, disabled: preview || pending, localDisabled: !local || pending, eventDisabled: !submitAction || pending,
     update: (path, value) => setEdits((previous) => ({
       ...previous, values: new Map(previous.values).set(path, value),
-      localData: previous.localData ? a2uiModelWithEdits(previous.localData, new Map([[path, value]])) : undefined,
+      localEdits: new Map([...previous.localEdits].filter(([key]) => key !== path)),
       sent: new Set([...previous.sent].filter((entry) => entry !== path)),
     })),
-    invoke: (action) => setEdits((previous) => {
-      const model = previous.localData ?? a2uiModelWithEdits(input.data, previous.values);
-      const next = applyA2uiLocalAction(action, model);
-      return next === model ? previous : { ...previous, localData: next };
+    invoke: (componentId, action) => setEdits((previous) => {
+      const model = a2uiModelWithLocalEdits(input.data, previous.values, previous.localEdits);
+      const localEdits = editA2uiLocalModel(model, previous.localEdits, componentId, action);
+      return localEdits === previous.localEdits ? previous : { ...previous, localEdits };
     }),
+    saveCheck: (id, path, checked) => {
+      if (!scope || !isLocalA2uiField(input, path)) return;
+      try { localStorage.setItem(storageKey(id, path), checked ? "1" : "0"); } catch { /* The check remains in memory. */ }
+    },
     dispatch: (componentId, actionId) => { void dispatch(componentId, actionId); },
   }}>
     {children(rendered)}

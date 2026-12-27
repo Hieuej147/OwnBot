@@ -83,7 +83,7 @@ export const uiShowHelp = {
     }),
   },
   local: {
-    guidance: "Calculated display values use {call, args}. A local Button uses action: {functionCall: {call, args}} and updates the viewer's model on their device. Use literal arguments, {path} bindings, or nested value calls. Write paths are absolute. Use at most six function levels and 200 calls per surface. A bot revision replaces local action edits.",
+    guidance: "Calculated display values use {call, args}. A local Button uses action: {functionCall: {call, args}} and updates the viewer's model on their device. Use literal arguments, {path} bindings, or nested value calls. Write paths are absolute. Use at most six function levels and 200 calls per surface. Local edits survive bot revisions while component IDs and their bindings stay stable.",
     actions: "setValue(path, value), toggle(path), increment(path, by, min?, max?), appendValue(path, value), removeIndex(path, index).",
     values: "add/subtract/multiply/divide/min/max/equals/greaterThan/lessThan/and/or(a, b), round(value, digits), formatNumber(value, digits?), formatCurrency(value, currency), concat(values), if(condition, then, else), not(value), length(path), sum(path, field?). Use named args and uppercase currency codes.",
     example: {
@@ -145,6 +145,7 @@ export const uiShowHelp = {
       CheckBox: "label and bound boolean value",
       Slider: "bound numeric value, max, optional label and min (defaults to 0)",
       DateTimeInput: "bound string value, optional label, enableDate/enableTime and min/max; use YYYY-MM-DD, HH:MM, or YYYY-MM-DDTHH:MM, and an empty string for no value",
+      FollowUpChips: "items [{label, reply}], up to three. A chip fills an empty draft for the person to edit and send.",
       Button: "Text child ID, action {event: {name, context}}, optional variant (primary, default, borderless); context maps names to literal values or {path} bindings",
     } satisfies Record<keyof typeof a2uiCompositionCatalog, string>,
     children: "Use an array of IDs or {componentId, path} to repeat a child for each array item.",
@@ -193,8 +194,8 @@ export const uiShowHelp = {
     ] satisfies A2uiComposition[],
   },
   patterns: {
-    guidance: "Lead with the conclusion in an Alert or h3 Text, then the detail. Pick the recipe that fits the intent and adapt it to the real data. When natural next questions exist, end with up to three borderless Buttons whose label is the question, with action name follow_up and context {question}. The label becomes the person's message.",
-    decision: "Alert with the verdict, Table of the options, Badge on the pick, follow-up Buttons.",
+    guidance: "Lead with the conclusion in an Alert or h3 Text, then the detail. Pick the recipe that fits the intent and adapt it to the real data. When natural next questions exist, add FollowUpChips with up to three draft replies. Use an event Button only for intentional submission or action.",
+    decision: "Alert with the verdict, Table of the options, Badge on the pick, FollowUpChips.",
     howTo: "Steps for the order, a Collapsible per step for detail, Code for commands.",
     research: "Alert with the answer, Stats for key figures, Table of evidence (claim, source, date), Links to the sources.",
     status: "Stats grid, Progress, and an Alert for each problem.",
@@ -208,13 +209,10 @@ export const uiShowHelp = {
           { id: "verdict", component: "Alert", tone: "success", title: "Pick the Library", text: "It is open latest and has quiet rooms." },
           { id: "options", component: "Table", data: { path: "/options" } },
           { id: "pick", component: "Badge", label: "Best for evening study: Library" },
-          { id: "next", component: "Row", wrap: true, children: ["askRooms", "askWeekend"] },
-          { id: "askRooms", component: "Button", variant: "borderless", child: "askRoomsLabel",
-            action: { event: { name: "follow_up", context: { question: "How do I book a quiet room?" } } } },
-          { id: "askRoomsLabel", component: "Text", text: "How do I book a quiet room?" },
-          { id: "askWeekend", component: "Button", variant: "borderless", child: "askWeekendLabel",
-            action: { event: { name: "follow_up", context: { question: "Which one is open on Sunday?" } } } },
-          { id: "askWeekendLabel", component: "Text", text: "Which one is open on Sunday?" },
+          { id: "next", component: "FollowUpChips", items: [
+            { label: "Book a quiet room", reply: "How do I book a quiet room?" },
+            { label: "Sunday hours", reply: "Which one is open on Sunday?" },
+          ] },
         ],
         data: { options: { title: "Study places", columns: ["Closes", "Quiet rooms"], items: [
           { label: "Library", values: ["21:00", "Yes"] }, { label: "Café", values: ["18:00", "No"] },

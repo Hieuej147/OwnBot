@@ -174,6 +174,8 @@ test("keeps a draft and table controls when the bot patches the open visual", as
   await expect(note).toBeEnabled();
   await expectReady(page);
   await note.fill("Still deciding");
+  const reviewed = visual.getByRole("checkbox", { name: "Reviewed the options" });
+  await reviewed.check();
   const tab = visual.getByRole("tab", { name: "Plans" });
   await tab.click();
   await visual.getByText("Plan details", { exact: true }).click();
@@ -193,6 +195,10 @@ test("keeps a draft and table controls when the bot patches the open visual", as
   await expect(table.getByRole("rowheader").first()).toHaveText("Plan 2");
   await expect(table.getByRole("rowheader", { name: "Plan 10", exact: true })).toBeVisible();
   await expect(note).toHaveValue("Still deciding");
+  await expect(reviewed).toBeChecked();
+  await expectReady(page);
+  await page.reload();
+  await expect(reviewed).toBeChecked();
 });
 
 test("submits the edited value with an idempotency key from a reloaded form", async ({ page }) => {
@@ -201,6 +207,15 @@ test("submits the edited value with an idempotency key from a reloaded form", as
   await expectReady(page);
   await page.reload();
   const visual = chat(page).getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
+  const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  const chip = visual.getByRole("button", { name: "Compare annual plans" });
+  await chip.press("Enter");
+  await expect(composer).toHaveValue("Which annual plan fits best?");
+  await expectReady(page);
+  await composer.fill("Already writing");
+  await chip.click();
+  await expect(composer).toHaveValue("Already writing");
+  await composer.clear();
   await visual.getByRole("textbox", { name: "Note", exact: true }).fill("Annual plan");
   const admission = page.waitForResponse((response) => response.request().method() === "POST" &&
     /\/api\/threads\/[^/]+\/surfaces\/[^/]+\/actions$/.test(new URL(response.url()).pathname));

@@ -62,9 +62,9 @@ test("contains bot pages and keeps them across reconnect, reload and clear conte
   await expect(outer).toHaveAttribute("referrerpolicy", "no-referrer");
   await expect(content.locator("#checks")).toHaveText("parent blocked, storage blocked, cookies blocked, popup blocked, fetch blocked");
   await expect(content.locator("#cdn")).toHaveText("CDN loaded");
-  const fillsColumn = () => card.evaluate((element) => element.getBoundingClientRect().width
-    === element.closest("[class~='group/message']")!.getBoundingClientRect().width);
-  await expect.poll(fillsColumn).toBe(true);
+  const fitsColumn = () => card.evaluate((element) => element.getBoundingClientRect().width
+    === Math.min(672, element.closest("[class~='group/message']")!.getBoundingClientRect().width));
+  await expect.poll(fitsColumn).toBe(true);
   expect(requests.some((path) => path.includes("/api/page-fixture"))).toBe(false);
   expect(page.context().pages()).toHaveLength(1);
 
@@ -188,4 +188,17 @@ test("isolates a Custom block as a page and submits its value only through a cat
   await expect(conversation.getByText(CUSTOM_ACTION_REPLY, { exact: true })).toHaveCount(0);
   await visual.getByRole("button", { name: "Confirm seat" }).click();
   await expect(conversation.getByText(CUSTOM_ACTION_REPLY, { exact: true })).toBeVisible();
+});
+
+test("keeps the page title and summary visible when the saved visual cannot load", async ({ page }) => {
+  await openSeededBot(page);
+  await sendMessage(page, HTML_REPLY_PROMPT);
+  await expectReady(page);
+  await page.route("**/api/threads/*/surfaces/*", (route) => route.fulfill({ status: 503, json: { error: "unavailable" } }));
+  await page.reload();
+  const slot = chat(page).locator(".html-page-slot");
+  await expect(slot.getByText("Reply page", { exact: true })).toBeVisible();
+  await expect(slot.getByText("Offers a draft for the next turn.", { exact: true }).filter({ visible: true }).last()).toBeVisible();
+  await expect(slot.getByText("Could not show this visual", { exact: true })).toBeVisible();
+  await expect(slot.locator("iframe")).toHaveCount(0);
 });

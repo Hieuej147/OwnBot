@@ -6,7 +6,7 @@ import { Image, Pressable, ScrollView, Text, View } from "react-native";
 import { Icon, type IconName } from "../shared/icon";
 import { ArtifactImage, CatalogBlock, ImageGallery } from "./a2ui-blocks";
 import { ActionButton, FormField, useBoundText, useCustomValue } from "./a2ui-form";
-import { HtmlView } from "./html-view";
+import { HtmlView, useDraftReply } from "./html-view";
 import { CodeBlock, Disclosure, WebLink } from "./primitives";
 import { VideoPlayer } from "./video-player";
 import { useVisualScope } from "./visual-scope";
@@ -44,6 +44,7 @@ function Tabs({ children, titles, webUrl }: { children: A2uiRenderNode[]; titles
   const [selection, setSelection] = useState<string>();
   const active = nodes.find(({ key }) => key === selection) ?? nodes[0];
   if (!active) return null;
+  if (selection !== undefined && active.key !== selection) setSelection(active.key);
   return <View className="gap-2">
     <ScrollView horizontal keyboardShouldPersistTaps="handled" className="border-b border-border">
       {nodes.map(({ key }, index) => <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: key === active.key }}
@@ -100,10 +101,21 @@ function LinkedImage({ url, alt }: { url: string; alt: string }) {
     resizeMode="contain" style={{ width: "100%", aspectRatio: 16 / 9, maxHeight: 280 }} onError={() => setFailed(true)} />;
 }
 
+function FollowUpChips({ items }: Pick<Extract<A2uiRenderNode["component"], { component: "FollowUpChips" }>, "items">) {
+  const draftReply = useDraftReply();
+  return <View accessibilityLabel="Suggested replies" className="flex-row flex-wrap gap-2">
+    {items.map(({ label, reply }, index) => <Pressable key={index} accessibilityRole="button" onPress={() => draftReply(reply)}
+      className="min-h-12 max-w-full justify-center rounded-full border border-border px-3 py-1.5 active:bg-muted">
+      <Text className="text-sm text-foreground">{label}</Text>
+    </Pressable>)}
+  </View>;
+}
+
 export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: string }) {
   const { component, children } = node;
   const contents = <Children children={children} webUrl={webUrl} />;
   switch (component.component) {
+    case "FollowUpChips": return <FollowUpChips items={component.items} />;
     case "Column":
     case "Row":
       return <View className={[gaps[component.gap ?? "medium"], alignments[component.align ?? "stretch"],

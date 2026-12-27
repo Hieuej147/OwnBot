@@ -9,7 +9,7 @@ import { Component, type ReactNode } from "react";
  * as a user-readable failure line.
  */
 export class ToolRenderBoundary extends Component<
-  { name: string; children: ReactNode },
+  { name: string; children: ReactNode; fallback?: ReactNode; resetKey?: unknown },
   { failed: boolean }
 > {
   state = { failed: false };
@@ -18,9 +18,13 @@ export class ToolRenderBoundary extends Component<
     return { failed: true };
   }
 
+  componentDidUpdate(previous: Readonly<typeof this.props>) {
+    if (this.state.failed && previous.resetKey !== this.props.resetKey) this.setState({ failed: false });
+  }
+
   render() {
     if (this.state.failed) {
-      return (
+      return this.props.fallback ?? (
         <p className="my-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
           <span className="font-medium">{this.props.name}</span> could not be
           drawn. The rest of this conversation is unaffected.

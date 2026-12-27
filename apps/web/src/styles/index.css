@@ -25,20 +25,19 @@
     .a2ui-grid { --a2ui-grid-columns: var(--a2ui-grid-narrow); }
   }
 
+  :is(.a2ui-visual, .html-page-slot)[data-width="normal"] {
+    max-width: 672px;
+  }
+
   @container chat-pane (width >= 48rem) {
-    .a2ui-visual[data-width="full"] {
-      width: calc(100cqw - 3rem);
-      margin-inline: calc((100% - 100cqw + 3rem) / 2);
+    :is(.a2ui-visual, .html-page-slot):is([data-width="wide"], [data-width="full"]) {
+      --visual-width: calc(100cqw - 3rem);
+      width: var(--visual-width);
+      margin-inline: calc((100% - var(--visual-width)) / 2);
     }
 
-    .html-page-slot:is([data-width="wide"], [data-width="full"]) {
-      --html-page-width: calc(100cqw - 3rem);
-      width: var(--html-page-width);
-      margin-inline: calc((100% - var(--html-page-width)) / 2);
-    }
-
-    .html-page-slot[data-width="wide"] {
-      --html-page-width: min(56rem, 100cqw - 3rem);
+    :is(.a2ui-visual, .html-page-slot)[data-width="wide"] {
+      --visual-width: min(896px, 100cqw - 3rem);
     }
   }
 }

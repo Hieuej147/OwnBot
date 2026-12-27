@@ -160,7 +160,7 @@ test("validates new blocks and preserves grid placement reading order in the pre
     ["alert", 2], ["steps", 1], ["details", 1],
   ]);
   expect(buildA2uiCompositionPreview(components.slice(0, 3), {}, "Preview", "wide")).toMatchObject({
-    width: "wide", components: [{ children: [{ componentId: "preview-1", colSpan: 2, rowSpan: 2 }, "preview-2"] }, {}, {}],
+    width: "wide", components: [{ children: [{ componentId: "alert", colSpan: 2, rowSpan: 2 }, "steps"] }, {}, {}],
   });
   const grid = components[0]!;
   for (const change of [{ columns: 7 }, { columns: 1 }, { columnsNarrow: 3 }, { gap: "2px" },

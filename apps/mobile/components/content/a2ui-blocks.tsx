@@ -54,9 +54,12 @@ function FlowView({ data }: { data: A2uiFlow }) {
   const flow = layoutFlow(data);
   const theme = useTheme();
   return <View className="gap-2">
-    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      <ScrollView horizontal nestedScrollEnabled>
-        <View style={{ width: flow.width, height: flow.height }}>
+    <View accessible accessibilityRole="image" accessibilityLabel={[
+      data.title, ...flow.nodes.map(({ label, kind, group }) => [label, kind, group].filter(Boolean).join(", ")),
+      ...flow.edges.map(({ from, to, label }) => `${from} to ${to}${label ? `, ${label}` : ""}`),
+    ].join(". ")}>
+      <ScrollView horizontal nestedScrollEnabled className="max-w-full">
+        <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={{ width: flow.width, height: flow.height }}>
           <Svg width={flow.width} height={flow.height} style={{ position: "absolute" }}>
             {flow.edges.map((edge, index) => <Path key={index} d={edge.path} fill="none" stroke={theme.secondary} strokeWidth={1.5} />)}
           </Svg>

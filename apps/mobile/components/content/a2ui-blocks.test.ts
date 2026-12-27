@@ -35,6 +35,8 @@ test("renders flow edges with theme color and a text version of the connections"
   expect(edge?.props).toMatchObject({ d: expect.stringMatching(/^M .* C /), stroke: "theme ink" });
   const description = elements(rendered).find((element) => element.type === Disclosure);
   expect(description?.props.label).toBe("Diagram as text");
+  const diagram = elements(rendered).find((element) => element.props.accessibilityRole === "image");
+  expect(diagram?.props.accessibilityLabel).toContain("Client to API, HTTPS");
   expect(JSON.stringify(description?.props.children)).toContain("HTTPS");
 });
 

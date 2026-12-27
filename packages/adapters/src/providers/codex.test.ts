@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 import { codexSession } from "./codex.ts";
 import { eventQueue } from "./queue.ts";
 
-async function openCodex(turnFrames: (send: (frame: object) => void) => void, tools: ProviderTools["list"] = [], nativeTools?: ProviderStart["nativeTools"]) {
+async function openCodex(turnFrames: (send: (frame: object) => void) => void, tools: ProviderTools["list"] = [], nativeTools?: ProviderStart["nativeTools"], onToolStart?: ProviderTools["onToolStart"]) {
   const stdout = eventQueue<Uint8Array>();
   const send = (frame: object) => stdout.push(Buffer.from(`${JSON.stringify(frame)}\n`));
   const signal = new AbortController().signal;
@@ -11,7 +11,7 @@ async function openCodex(turnFrames: (send: (frame: object) => void) => void, to
   const call = vi.fn<ProviderTools["call"]>(async () => ({ text: "Done", error: false }));
   const session = await codexSession({
     signal, ...(nativeTools ? { nativeTools } : {}),
-    tools: { list: tools, call, mcp: { token: "unused", request: vi.fn() } },
+    tools: { list: tools, call, ...(onToolStart ? { onToolStart } : {}), mcp: { token: "unused", request: vi.fn() } },
     launch: async () => ({
       stdout: stdout.drain(),
       stderr: (async function* () {})(),
@@ -143,4 +143,22 @@ test("Codex separates reasoning summary parts so their headings do not run toget
     { type: "reasoning", delta: "**Setting up workbook**" }, { type: "reasoning", delta: " now" },
     { type: "reasoning", delta: "\n\n**Preparing data**" }, { type: "reasoning", delta: "\n\n**Checking totals**" },
   ]);
+});
+
+test("announces an OwnBot dynamic tool item before sending the actual call to the host", async () => {
+  const args = { template: "flow", summary: "Request routing." };
+  const item = { type: "dynamicToolCall", id: "visual", namespace: "ownbot", tool: "ui_show", arguments: args };
+  const onToolStart = vi.fn();
+  const tool = { name: "ui_show", description: "Show a visual", inputSchema: { type: "object" as const } };
+  const { run, call, events } = await openCodex((send) => {
+    const scope = { threadId: "thread", turnId: "turn" };
+    send({ method: "item/started", params: { ...scope, turnId: "other", item } });
+    send({ method: "item/started", params: { ...scope, item } });
+    send({ id: "call-1", method: "item/tool/call", params: { ...scope, namespace: item.namespace, tool: item.tool, arguments: args } });
+  }, [tool], undefined, onToolStart);
+  await run();
+  expect(onToolStart).toHaveBeenCalledExactlyOnceWith(item.id, tool.name, args);
+  expect(call).toHaveBeenCalledExactlyOnceWith(tool.name, args);
+  expect(onToolStart.mock.invocationCallOrder[0]).toBeLessThan(call.mock.invocationCallOrder[0]!);
+  expect(events.some(({ type }) => type === "tool-arguments")).toBe(false);
 });

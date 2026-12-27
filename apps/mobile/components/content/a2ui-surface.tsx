@@ -1,11 +1,11 @@
-import { queryKeys } from "@ownbot/client-core";
+import { queryKeys, visualPlaceholderHeight, visualWidths } from "@ownbot/client-core";
 import {
   HTML_RENDER_TOOL, RichUiPreviewSchema, RichUiSurfaceHeaderSchema, RichUiSurfaceSchema,
-  readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition, type A2uiActionRequest,
+  a2uiDisplayTitle, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition, type A2uiActionRequest,
 } from "@ownbot/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuiState } from "@assistant-ui/react-native";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { foregroundRequest } from "../../lib/api/host";
 import type { SurfaceForm } from "../../lib/content/form-state";
@@ -16,12 +16,14 @@ import { CatalogBlock } from "./a2ui-blocks";
 import { SurfaceComposition } from "./a2ui-form";
 import { A2uiNode } from "./a2ui-nodes";
 import { HtmlPage } from "./html-page";
+import { HtmlPagePreviewView } from "./html-view";
+import { VisualBoundary, VisualFallback } from "./visual-fallback";
 import { VisualScope } from "./visual-scope";
 
 export function SurfaceSlot({ data, threadId, near, form }: {
   data: unknown; threadId: string; near: boolean; form: SurfaceForm;
 }) {
-  const { origin, request, foreground } = useSession();
+  const { origin, userId, request, foreground } = useSession();
   const queryClient = useQueryClient();
   const { changes } = useSessionServices();
   const running = useAuiState((state) => state.thread.isRunning);
@@ -66,7 +68,13 @@ export function SurfaceSlot({ data, threadId, near, form }: {
   const anchor = header?.anchorMessageId;
   const webUrl = `${origin}/c/${encodeURIComponent(threadId)}${anchor ? `?message=${encodeURIComponent(anchor)}` : ""}`;
   const closed = (header && "closed" in header && header.closed) || committed?.closed;
-  const summary = header?.summary ?? partial?.summary;
+  const summary = header?.summary ?? partial?.summary ?? (preview && "summary" in preview ? preview.summary : undefined);
+  const title = header && "htmlPage" in header ? header.htmlPage.title
+    : (input ? a2uiDisplayTitle(input, root) : undefined) ?? (header && "title" in header ? header.title : undefined)
+      ?? partial?.title ?? lastPreview.current?.title ?? (preview && "title" in preview ? preview.title : undefined);
+  const width = (header && "htmlPage" in header ? header.htmlPage.width : header?.width) ??
+    partial?.width ?? (preview && "width" in preview ? preview.width : undefined) ?? "normal";
+  const fallback = <VisualFallback title={title} summary={summary} />;
   const stale = !!header && !!committed && committed.revision < header.revision;
   const editable = !!foreground && !foreground.aborted && !stale && (!running || !!drawing);
   const submit = committed && !closed && editable && id && foreground ? async (action: A2uiActionRequest) => {
@@ -79,20 +87,45 @@ export function SurfaceSlot({ data, threadId, near, form }: {
       throw error;
     }
   } : undefined;
-  if (preview?.status === "removed" || (preview && !running && !committed) || !id) return null;
-  if (header && "htmlPage" in header) return <HtmlPage surface={header} threadId={threadId} botId={botId} near={near} />;
+  if (preview?.status === "removed" || (preview && preview.status !== "failed" && !running && !committed) || !id) return null;
+  const page = preview?.status === "building" ? preview.page : undefined;
+  const html = preview?.tool === HTML_RENDER_TOOL;
   const noun = preview?.tool === HTML_RENDER_TOOL ? "page" : "visual";
   const status = preview?.status === "building" ? `Building ${noun}…` : preview?.status === "retrying" ? `Retrying ${noun}…`
-    : preview?.status === "failed" ? `Could not build ${noun}.` : undefined;
-  return <View testID={`visual-${id}`} className="gap-2 py-2">
-    {closed && <Text className="font-semibold text-muted-foreground">Visual closed</Text>}
-    {!closed && input && "components" in input && root ? <SurfaceComposition key={id} input={input} root={root}
-      revision={committed?.revision ?? 1} preview={!committed} editable={editable} form={form} submit={submit}>
+    : undefined;
+  const reserve = status && !page && preview?.status === "building" ? visualPlaceholderHeight(
+    preview && "template" in preview ? preview.template : undefined, html) : undefined;
+  let body: ReactNode;
+  if (header && "htmlPage" in header) {
+    body = <HtmlPage surface={header} threadId={threadId} botId={botId} near={near} />;
+  } else if (page) {
+    body = <HtmlPagePreviewView page={page} botId={botId} near={near} />;
+  } else if (closed) {
+    body = <>
+      <Text className="font-semibold text-muted-foreground">Visual closed</Text>
+      {summary && <Text selectable className="text-foreground">{summary}</Text>}
+    </>;
+  } else if (input && "components" in input && root) {
+    body = <SurfaceComposition key={id} input={input} root={root} revision={committed?.revision ?? 1} preview={!committed}
+      editable={editable} form={form} submit={submit} storageScope={JSON.stringify([origin, userId, threadId, id])}>
       {(rendered) => <VisualScope value={{ near, botId, revision: committed?.revision ?? 1 }}>
-        <A2uiNode node={rendered} webUrl={webUrl} />
+        <A2uiNode key={rendered.component.id} node={rendered} webUrl={webUrl} />
       </VisualScope>}
-    </SurfaceComposition> : !closed && input && "template" in input ? <CatalogBlock block={input} />
-      : summary && <Text selectable className="text-foreground">{summary}</Text>}
-    {status && <Text accessibilityLiveRegion="polite" className="text-muted-foreground">{status}</Text>}
+    </SurfaceComposition>;
+  } else if (input && "template" in input) {
+    body = <CatalogBlock block={input} />;
+  } else if (preview?.status === "failed" || committed || query.isError || drawing) {
+    body = fallback;
+  } else if (summary) {
+    body = <Text selectable className="text-foreground">{summary}</Text>;
+  }
+  return <View testID={`visual-${id}`} className="w-full min-w-0 gap-2 py-2" style={{ maxWidth: visualWidths[width], minHeight: reserve }}>
+    {status && !body && <View testID="visual-sketch" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" className="gap-2">
+      <View className="h-3 w-1/3 rounded-full bg-muted" />
+      <View className="h-3 w-2/3 rounded-full bg-muted" />
+      <View className="h-3 w-1/2 rounded-full bg-muted" />
+    </View>}
+    <VisualBoundary resetKey={committed ?? data} fallback={fallback}>{body}</VisualBoundary>
+    {status && !page && <Text accessibilityLiveRegion="polite" className="text-muted-foreground">{status}</Text>}
   </View>;
 }

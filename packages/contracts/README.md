@@ -133,7 +133,7 @@ The bot calls `secret_request` by reference name with an HTTPS URL at the saved 
 
 ## Rich UI
 
-The [A2UI contracts](src/a2ui.ts) validate stored surfaces, previews, and Button actions. Use `ui_show` with `{"help":true}` for catalog fields and examples. The optional `width` is `normal`, `wide` for the chat column, or `full` for the desktop chat pane.
+The [A2UI contracts](src/a2ui.ts) validate stored surfaces, previews, and Button actions. Use `ui_show` with `{"help":true}` for catalog fields and examples. The optional `width` is `normal`, `wide` for the chat column, or `full` for the available chat pane.
 
 The `flow` template and the composed `Flow` block take a title, unique node IDs, and directed edges between existing nodes. Use `top-down` (the default) or `left-to-right` for the layout. Steps items can include a display-ready `time` alongside their status. The composed `ImageGallery` block takes a title and up to ten items with an authorized image `artifactId`, alt text, and a caption. Each may have a `source` link, which is a citation the viewer can open. Image bytes come from the artifact content endpoint after authorization.
 
@@ -159,7 +159,7 @@ Pass a function call directly as a display value. For example, set Text's `text`
 
 Use JSON literals, `{"path":"/field"}` bindings, or nested value calls as inputs. Model paths use safe JSON Pointers, with absolute action targets and relative read bindings available in repeated items. A call may include the v0.9 `returnType` metadata. A surface accepts up to six function levels and 200 calls. Invalid or missing inputs and division by zero yield empty output. Numeric functions accept numeric TextField drafts.
 
-Local actions only change the device's model. Display-only repeated lists can read that model for filtering and revealing more items. Launched links, media sources, and Custom block data use the committed model. The next bot revision replaces local action changes and applies the regular rules for retaining unsent form edits. See `ui_show` help under `local` for a tip calculator and filter example.
+Local actions only change the device's model. Display-only repeated lists can read that model for filtering and revealing more items. Launched links, media sources, and Custom block data use the committed model. Compatible local action changes and unsent form edits survive when their component IDs and bindings stay stable. See `ui_show` help under `local` for a tip calculator and filter example.
 
 ### Update a visual
 
@@ -171,7 +171,9 @@ In the document, `window.ownbot.getData()` and `getValue()` return the latest va
 
 `html_render` pages and Custom blocks inherit the live chat theme, and their own CSS can override the defaults. Call `window.ownbot.suggestReply(text)` inside a click handler to offer 1 to 2000 characters of plain text once per second. An empty composer receives focus and the draft. The person can edit and send it. To replace your `html_render` page in the same thread, pass `replace: { surfaceId, expectedRevision }` from the latest receipt along with the new page content.
 
-Providers that stream tool arguments can send transient `ownbot.surface-preview` building snapshots with a `page` containing partial `html` and optional `title` and `summary`. Web previews use the bot's Remote files in pages setting and display the HTML with scripts disabled. The saved page takes over the same chat slot when it loads.
+`FollowUpChips` is a catalog component with one to three `items`. Each item has a short `label` for the button and plain-text `reply` for the composer. Selecting a chip fills an empty draft for the person to edit and send. A `Button` with a `functionCall` updates local view state. A `Button` with an `event` submits a scoped `a2ui_action`. Only the edits bound by that event are included. Stable component IDs and bindings keep compatible unsent edits through revisions.
+
+Providers that stream tool arguments can send transient `ownbot.surface-preview` building snapshots with a `page` containing partial `html` and optional `title` and `summary`. Web and mobile previews use the bot's Remote files in pages setting and display the HTML with scripts disabled. The saved page takes over the same chat slot when it loads.
 
 ## Plans
 

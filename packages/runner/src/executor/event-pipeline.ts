@@ -174,8 +174,12 @@ export class RunEventPipeline {
     this.options.onPreview?.(content);
   }
 
-  clearPreviews(): void {
-    for (const { surfaceId, runId } of this.previews.values()) {
+  clearPreviews(keepFailures = false): void {
+    for (const { surfaceId, runId, status } of this.previews.values()) {
+      if (keepFailures && status === "failed") {
+        this.previews.delete(surfaceId);
+        continue;
+      }
       this.preview({ surfaceId, runId, status: "removed" });
     }
   }
@@ -241,7 +245,7 @@ export class RunEventPipeline {
 
   /** After the run's terminal: later frames are dropped, no checkpoint is armed. */
   close(): void {
-    this.clearPreviews();
+    this.clearPreviews(true);
     this.closed = true;
     this.clearCheckpoint();
   }

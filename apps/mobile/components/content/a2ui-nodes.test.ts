@@ -14,7 +14,8 @@ vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "9.9.9" } }
 vi.mock("../shared/icon", () => ({ Icon: () => null }));
 vi.mock("./a2ui-blocks", () => ({ ArtifactImage: () => null, CatalogBlock: () => null }));
 vi.mock("./a2ui-form", () => ({}));
-vi.mock("./html-view", () => ({}));
+const drafts = vi.hoisted(() => vi.fn());
+vi.mock("./html-view", () => ({ useDraftReply: () => drafts }));
 vi.mock("./primitives", () => ({ WebLink: () => null }));
 vi.mock("./video-player", () => ({ VideoPlayer: () => null }));
 
@@ -57,4 +58,15 @@ test.each([
   ["https://vimeo.com/12345", "https://player.vimeo.com/video/12345?dnt=1"],
 ])("plays a %s video in its privacy-enhanced player", (url, embed) => {
   expect(render({ id: "video", component: "Video", url })).toMatchObject({ type: VideoPlayer, props: { embed, url } });
+});
+
+test("follow-up chips place their reply in the composer", () => {
+  const block = render({ id: "next", component: "FollowUpChips", items: [
+    { label: "Compare prices", reply: "How do the prices compare?" },
+  ] })!;
+  const rendered = block.type(block.props);
+  const chip = rendered.props.children[0];
+  expect(chip.props.accessibilityRole).toBe("button");
+  chip.props.onPress();
+  expect(drafts).toHaveBeenCalledExactlyOnceWith("How do the prices compare?");
 });

@@ -151,6 +151,8 @@ export interface ProviderToolResult {
 
 export interface ProviderTools {
   list: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>;
+  /** A provider announced a complete call before asking the host to execute it. */
+  onToolStart?(id: string, name: string, args: Record<string, unknown>): void;
   call(name: string, args: Record<string, unknown> | undefined): Promise<ProviderToolResult>;
   /** The run's local MCP endpoint handler (bearer `token`), for families that dial MCP over HTTP. */
   mcp: { token: string; request(input: Request): Promise<Response> };

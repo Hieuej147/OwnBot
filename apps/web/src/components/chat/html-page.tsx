@@ -91,7 +91,7 @@ export default function HtmlPage({ surface, threadId, onReady, previewHeight }: 
     </div>
     <p id={summaryId} className="sr-only">{summary}</p>
     <p role="status" className="sr-only">{copyStatus}</p>
-    {unavailable && <p role="alert" className="pr-20 text-sm font-medium">Could not load the page.</p>}
+    {unavailable && <p role="alert" className="pr-20 text-sm font-medium">Could not show this visual</p>}
     <figure className={large ? "flex min-h-0 flex-1 flex-col" : undefined}>
       <HtmlFrame title={htmlPage.title ?? "HTML page"} initialHeight={htmlPage.height} previewHeight={revision === entryRevision.current ? previewHeight : undefined}
         html={body?.html} revision={revision} visible={visible} fallback={summary} mediaIds={body?.mediaArtifactIds}

@@ -1,14 +1,14 @@
 import type { AgUiInterrupt } from "@assistant-ui/react-ag-ui";
 import type { DataMessagePart, ReasoningMessagePart, ThreadMessage, ToolCallMessagePart } from "@assistant-ui/react-native";
 import {
-  A2UI_PART_NAME, AttachmentsSchema, InterruptOriginSchema, placedVisualIds, CLAUDE_TODO_TOOL, PlanActivitySchema, PROVIDER_ACTIVITY_TOOL, RichUiPreviewSchema, RichUiSurfaceHeaderSchema,
+  A2UI_PART_NAME, AttachmentsSchema, InterruptOriginSchema, CLAUDE_TODO_TOOL, PlanActivitySchema, PROVIDER_ACTIVITY_TOOL, RichUiPreviewSchema, RichUiSurfaceHeaderSchema,
   type Attachment, type PlanActivity,
 } from "@ownbot/contracts";
-import { ACTIVITY_PART_NAME, browserStepDetails, groupBrowserSteps, liveToolError, PLAN_PART_NAME, storedToolError } from "@ownbot/client-core";
+import { ACTIVITY_PART_NAME, browserStepDetails, groupBrowserSteps, liveToolError, PLAN_PART_NAME, storedToolError, visualMarkerPositions } from "@ownbot/client-core";
 import { ATTACHMENTS_PART_NAME } from "../content/surface-events";
 
 /** `placed`: the answer of its row places it at a marker, between the parts of its text. */
-export type SurfacePart = { id: string; data: unknown; anchor?: string; revision: number; placed?: boolean };
+export type SurfacePart = { id: string; data: unknown; anchor?: string; toolCallId?: string; revision: number; index: number; placed?: boolean };
 type TraceStep = {
   part: ToolCallMessagePart | ReasoningMessagePart;
   id: string;
@@ -40,16 +40,16 @@ export function pendingApproval(part: ToolCallMessagePart, interrupts: readonly 
 }
 
 const none: readonly never[] = [];
-const cachedSurfaces = new WeakMap<DataMessagePart, SurfacePart | null>();
+const cachedSurfaces = new WeakMap<DataMessagePart, Omit<SurfacePart, "index"> | null>();
 const cachedAttachments = new WeakMap<ThreadMessage, Attachment[]>();
 
-function surfaceOf(part: DataMessagePart): SurfacePart | null {
+function surfaceOf(part: DataMessagePart): Omit<SurfacePart, "index"> | null {
   const saved = cachedSurfaces.get(part);
   if (saved !== undefined) return saved;
   const preview = RichUiPreviewSchema.safeParse(part.data);
   const header = preview.success ? undefined : RichUiSurfaceHeaderSchema.safeParse(part.data).data;
   const surface = preview.success ? { id: preview.data.surfaceId, data: part.data, revision: 0 }
-    : header ? { id: header.surfaceId, anchor: header.anchorMessageId, revision: header.revision, data: part.data } : null;
+    : header ? { id: header.surfaceId, anchor: header.anchorMessageId, toolCallId: header.toolCallId, revision: header.revision, data: part.data } : null;
   cachedSurfaces.set(part, surface);
   return surface;
 }
@@ -73,7 +73,7 @@ function attachmentsOf(message: ThreadMessage) {
 }
 
 export function projectTranscript(messages: readonly ThreadMessage[], threadId?: string, interrupts: readonly AgUiInterrupt[] = []): TranscriptRow[] {
-  const ids = new Set(messages.map(({ id }) => id));
+  const byId = new Map(messages.map((message) => [message.id, message]));
   const picked = new Map<string, { messageId: string; part: SurfacePart }>();
   const attachments = new Map<string, Attachment[]>();
   const parts = new Map<string, TranscriptPart[]>();
@@ -127,28 +127,25 @@ export function projectTranscript(messages: readonly ThreadMessage[], threadId?:
       } else if (part.type === "data" && part.name === A2UI_PART_NAME) {
         const surface = surfaceOf(part);
         if (!surface || (picked.get(surface.id)?.part.revision ?? 0) > surface.revision) continue;
-        const messageId = surface.anchor && ids.has(surface.anchor) ? surface.anchor : message.id;
-        picked.set(surface.id, { messageId, part: surface });
+        const messageId = surface.anchor && byId.has(surface.anchor) ? surface.anchor : message.id;
+        const source = byId.get(messageId);
+        const toolIndex = source?.content.findIndex((part) => part.type === "tool-call" && part.toolCallId === surface.toolCallId) ?? -1;
+        const position = toolIndex >= 0 ? toolIndex : messageId === message.id ? index : source?.content.length ?? 0;
+        picked.set(surface.id, { messageId, part: { ...surface, index: position } });
       } else if (part.type === "data" && part.name === ATTACHMENTS_PART_NAME) {
         const value = part.data;
         if (!value || typeof value !== "object" || !("messageId" in value) || typeof value.messageId !== "string"
-          || !("attachments" in value) || !ids.has(value.messageId)) continue;
+          || !("attachments" in value) || !byId.has(value.messageId)) continue;
         const files = AttachmentsSchema.safeParse(value.attachments);
         if (files.success) attachments.set(value.messageId, files.data);
       }
     }
   }
   flush();
-  // A visual the bot placed in a later answer moves to that answer's row.
-  for (const message of messages) {
-    if (message.role !== "assistant") continue;
-    for (const part of message.content) {
-      if (part.type !== "text" || !part.text.includes("[[visual:")) continue;
-      for (const id of placedVisualIds(part.text)) {
-        const entry = [...picked.entries()].find(([surfaceId]) => surfaceId.toLowerCase() === id);
-        if (entry) picked.set(entry[0], { messageId: message.id, part: { ...entry[1].part, placed: true } });
-      }
-    }
+  const markers = visualMarkerPositions(messages);
+  for (const [id, entry] of picked) {
+    const marker = markers.get(id.toLowerCase());
+    if (marker) picked.set(id, { messageId: marker.messageId, part: { ...entry.part, index: marker.index, placed: true } });
   }
   const surfaces = new Map<string, SurfacePart[]>();
   for (const { messageId, part } of picked.values()) {

@@ -203,28 +203,33 @@ export const MessageRow = memo(function MessageRow({ row, forms, viewport, threa
   const user = message.role === "user";
   const streaming = message.role === "assistant" && message.status.type === "running";
   const placed = new Map(surfaces.filter((surface) => surface.placed).map((surface) => [surface.id.toLowerCase(), surface]));
-  const loose = placed.size ? surfaces.filter((surface) => !surface.placed) : surfaces;
+  const timeline = [
+    ...parts,
+    ...surfaces.filter((surface) => !surface.placed && !historical).map((surface) => ({
+      kind: "surface" as const, index: surface.index, surface,
+    })),
+  ].sort((a, b) => a.index - b.index);
+  const visual = (surface: SurfacePart) => <MessageSurfaces key={surface.id} surfaces={[surface]} forms={forms}
+    viewport={viewport} threadId={threadId} messageId={message.id} />;
   return <View testID={`message-${message.id}`} className={user ? "my-1.5 max-w-[82%] gap-2 self-end rounded-3xl rounded-br-lg border border-border bg-card px-4 py-2.5" : "gap-2 py-2"}>
     {plan && <PlanCard plan={plan} />}
     {user ? paragraphs.map((text, index) => <Text key={index} onLongPress={showMenu} accessibilityActions={menuActions}
       onAccessibilityAction={showMenu} className="text-base text-foreground">{text}</Text>)
-      : parts.flatMap((entry) => entry.kind !== "text" ? [<TracePart
-        key={entry.kind === "trace" ? entry.step.id : entry.steps[0]!.item.id}
-        entry={entry} trace={{ threadId, interrupts, historical, onApproval, reduceMotion }} />]
-        : splitVisualMarkers(entry.text, { streaming }).map((piece, at) => {
-        const index = entry.index;
-        // A visual the bot placed sits between the parts of its answer.
-        if (piece.kind === "visual") {
-          const surface = placed.get(piece.surfaceId);
-          return surface && !historical ? <MessageSurfaces key={`${index}-${piece.surfaceId}`} surfaces={[surface]} forms={forms}
-            viewport={viewport} threadId={threadId} messageId={message.id} /> : null;
-        }
-        return <Pressable key={`${index}-${at}`} accessible={false} onLongPress={showMenu}>
-          <BotMarkdown text={piece.text} copyMessage={showMenu} menuLabel="Message options" streaming={streaming} animate={streaming && !reduceMotion} />
-        </Pressable>;
-      }))}
-    {!historical && loose.length > 0 && <MessageSurfaces surfaces={loose} forms={forms} viewport={viewport} threadId={threadId}
-      messageId={message.id} />}
+      : timeline.flatMap((entry) => {
+        if (entry.kind === "surface") return [visual(entry.surface)];
+        if (entry.kind !== "text") return [<TracePart
+          key={entry.kind === "trace" ? entry.step.id : entry.steps[0]!.item.id}
+          entry={entry} trace={{ threadId, interrupts, historical, onApproval, reduceMotion }} />];
+        return splitVisualMarkers(entry.text, { streaming }).map((piece, at) => {
+          if (piece.kind === "visual") {
+            const surface = placed.get(piece.surfaceId);
+            return surface && surface.index === entry.index && !historical ? visual(surface) : null;
+          }
+          return <Pressable key={`${entry.index}-${at}`} accessible={false} onLongPress={showMenu}>
+            <BotMarkdown text={piece.text} copyMessage={showMenu} menuLabel="Message options" streaming={streaming} animate={streaming && !reduceMotion} />
+          </Pressable>;
+        });
+      })}
     {attachments.length > 0 && <Attachments files={attachments} />}
     <ReactionPills messageId={message.id} />
   </View>;

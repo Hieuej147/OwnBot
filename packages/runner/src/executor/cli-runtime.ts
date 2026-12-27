@@ -433,7 +433,11 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
             request.headers.set("authorization", `Bearer ${bridge.token}`);
             return bridge.request(request);
           } : undefined, timings),
-          tools: { list: toolList, call: callTool, mcp: { token: bridge.token, request: (request) => bridge.request(request) } },
+          tools: { list: toolList, call: callTool, onToolStart: (id, name, args) => {
+            if (access.richUiPreview && safeRichUiArguments(name, args) !== null) {
+              access.richUiPreview.ingest(id, name, JSON.stringify(args), true);
+            }
+          }, mcp: { token: bridge.token, request: (request) => bridge.request(request) } },
           ...(input.noTools ? { noTools: true } : {}),
           instructions: [
             input.instructions,

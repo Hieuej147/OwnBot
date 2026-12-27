@@ -1,7 +1,7 @@
 // Trace boundary integration and result layout adapted from OpenBot (MIT, Copyright (c) 2026 CopilotKit).
 import { isUserComputerScreenAction, USER_COMPUTER_WINDOWS_TOOL, USER_COMPUTER_UI_TREE_TOOL, UserComputerUiNodesSchema, UserComputerWindowsSchema, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
-import { isPlacedVisual } from "./placed-visual";
+import { isPlacedVisual, VisualTextPartIndex } from "./placed-visual";
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
 import {
@@ -626,7 +626,8 @@ export function ToolParts({ Text, omitPart }: { Text: TextMessagePartComponent; 
   const parts = shared?.parts ?? visibleParts(message, -1, threadId, omitPart);
   const components = { Text, Reasoning, tools: toolRenderers, data: visualParts };
   const renderPart = ({ index, part, messageIndex, messageId }: PartRef) => {
-    const drawn = <MessagePrimitive.PartByIndex index={index} components={components} />;
+    const rendered = <MessagePrimitive.PartByIndex index={index} components={components} />;
+    const drawn = part.type === "text" ? <VisualTextPartIndex.Provider value={index}>{rendered}</VisualTextPartIndex.Provider> : rendered;
     const name = part.type === "tool-call" ? toolLineContent(part).label
       : part.type === "data" ? (part.name === PLAN_PART_NAME ? "Plan" : "Visual") : undefined;
     const bounded = name ? <ToolRenderBoundary name={name}>{drawn}</ToolRenderBoundary> : drawn;
@@ -646,7 +647,7 @@ export function ToolParts({ Text, omitPart }: { Text: TextMessagePartComponent; 
     const key = rowKey(item);
     const group = context?.browserGroups.get(item);
     return item.part.type === "text"
-      ? <MessagePrimitive.PartByIndex key={key} index={item.index} components={components} />
+      ? <VisualTextPartIndex.Provider key={key} value={item.index}><MessagePrimitive.PartByIndex index={item.index} components={components} /></VisualTextPartIndex.Provider>
       : <Arriving key={key} delay={context?.delays.get(key) ?? 0}>{group ? renderGroup(group) : renderPart(item)}</Arriving>;
   });
 }

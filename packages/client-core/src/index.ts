@@ -14,6 +14,7 @@ export * from "./thread-read.ts";
 export * from "./run-error.ts";
 export * from "./a2ui-table.ts";
 export * from "./a2ui-flow.ts";
+export * from "./visual-presentation.ts";
 export * from "./approval-rules.ts";
 export * from "./html-page-document.ts";
 export * from "./video-embed.ts";
