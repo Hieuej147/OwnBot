@@ -7,6 +7,7 @@ import type { DockerEngine } from "./engine.ts";
 import { COMPUTER_PORT, LABEL } from "./spec.ts";
 
 const CONNECT_TIMEOUT_MS = 5_000;
+const COMPUTER_CACHE_TTL_MS = 2_000;
 const TARGET = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/;
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
@@ -35,15 +36,36 @@ export function createComputerTunnel(options: {
   const expected = digest(`Bearer ${options.token}`);
   const computerLabels = { [LABEL.managed]: "true", [LABEL.deployment]: options.deployment, [LABEL.kind]: "computer" };
   const dial = options.dial ?? ((host: string, port: number) => connect({ host, port }));
+  let cache: { byIp: Map<string, string>; expiresAt: number } | undefined;
+  let refresh: Promise<Map<string, string>> | undefined;
+
+  async function inspectComputerIp(name: string): Promise<string | null> {
+    const found = await options.engine.inspectContainer(name);
+    if (!found?.running || found.labels[LABEL.managed] !== "true" ||
+      found.labels[LABEL.deployment] !== options.deployment || found.labels[LABEL.kind] !== "computer") return null;
+    return found.ip;
+  }
+
+  function refreshComputers(): Promise<Map<string, string>> {
+    return refresh ??= (async () => {
+      const byIp = new Map<string, string>();
+      for (const { name, state } of await options.engine.listContainers(computerLabels)) {
+        if (state !== "running") continue;
+        const ip = await inspectComputerIp(name);
+        if (ip) byIp.set(ip, name);
+      }
+      cache = { byIp, expiresAt: performance.now() + COMPUTER_CACHE_TTL_MS };
+      return byIp;
+    })().finally(() => {
+      refresh = undefined;
+    });
+  }
 
   async function isRunningComputer(host: string): Promise<boolean> {
-    for (const { name, state } of await options.engine.listContainers(computerLabels)) {
-      if (state !== "running") continue;
-      const found = await options.engine.inspectContainer(name);
-      if (found?.running && found.ip === host && found.labels[LABEL.deployment] === options.deployment &&
-        found.labels[LABEL.kind] === "computer") return true;
-    }
-    return false;
+    let name = cache && performance.now() < cache.expiresAt ? cache.byIp.get(host) : undefined;
+    name ??= (await refreshComputers()).get(host);
+    // A container may stop or lose its IP while the index is being built or reused.
+    return name !== undefined && await inspectComputerIp(name) === host;
   }
 
   return {
