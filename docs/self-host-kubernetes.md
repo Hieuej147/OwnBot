@@ -2,6 +2,8 @@
 
 Set `SANDBOX_PROVIDER=kubernetes` on the API and worker to run computers as pods. Use `SANDBOX_COMPUTER_MODE=private` for private computers or `team` to mount read-only Team files on the owner’s eligible computers. Both use the service account in the manifests or a trusted `KUBECONFIG`. The standard single-server deployment continues to use the Docker supervisor when Docker computers are enabled.
 
+Follow the [two-node Kubernetes runbook](self-host-kubernetes-cluster.md) to pair a Contabo k3s server with an Oracle Cloud Ampere agent over WireGuard.
+
 ## Prepare k3s and storage
 
 1. Install a pinned k3s release on the first server using the [k3s quick-start guide](https://docs.k3s.io/quick-start) and containerd. The server needs a routed IPv4 pod network, an IPv4 Service CIDR, and reachable Postgres. Keep k3s's network policy controller enabled when using its default Flannel setup.
