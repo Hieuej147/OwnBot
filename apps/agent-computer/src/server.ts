@@ -18,6 +18,7 @@ import {
   SANDBOX_BODY_MAX_BYTES,
   type SandboxAuthority,
   VerifyNativePathRequestSchema,
+  VisualMediaRequestSchema,
   WriteRequestSchema,
   WriteRawRequestSchema,
   WORKSPACE_OPERATION_TIMEOUT_MS,
@@ -38,6 +39,7 @@ import { desktopKey, verifyDesktopOperation } from "../../../packages/contracts/
 import { withBrowserWorkspace } from "./browser-workspace.ts";
 import { CaptureCommandSchema, DesktopTeachInputSchema, TEACH_PROTECTED_INPUT_BYTES } from "../../../packages/contracts/src/teach-task.ts";
 import { type Workspace, WorkspaceError } from "./workspace.ts";
+import { boundedVisualMedia, openVisualMedia } from "./visual-media.ts";
 import { serveTerminal } from "./terminal.ts";
 
 /** Longest the API waits for a request body. */
@@ -440,11 +442,12 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         finishOperation?.();
       }
     }
+    const fetchMedia = path === "/media/fetch";
     const readRaw = path === "/files/read-raw";
     const writeRaw = path === "/files/write-raw";
     const verifyNativePath = path === "/files/verify-native-path";
-    if (request.method !== "POST" || !["/exec", "/jobs/start", "/files/list", "/files/read", "/files/write", "/files/read-raw", "/files/write-raw", "/files/verify-native-path"].includes(path)) return refuse(response, "not_found");
-    const end = path === "/exec" && (executing || jobs.active || jobs.dirty) ? undefined : sessions.startOperation(readRaw || verifyNativePath);
+    if (request.method !== "POST" || !["/exec", "/jobs/start", "/media/fetch", "/files/list", "/files/read", "/files/write", "/files/read-raw", "/files/write-raw", "/files/verify-native-path"].includes(path)) return refuse(response, "not_found");
+    const end = path === "/exec" && (executing || jobs.active || jobs.dirty) ? undefined : sessions.startOperation(fetchMedia || readRaw || verifyNativePath);
     if (!end) {
       request.resume();
       return refuse(response, "busy");
@@ -479,6 +482,20 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         }
       }
       const body = await readBody(request, SANDBOX_BODY_MAX_BYTES);
+      if (fetchMedia) {
+        const fetch = authorized(VisualMediaRequestSchema, body);
+        if (!sessions.acceptsRead(fetch.authority)) return refuse(response, "busy");
+        const transfer = beginTransfer(fetch.authority, response);
+        try {
+          const { response: upstream, length, signal } = await openVisualMedia(fetch.url, fetch.maxBytes, transfer.signal);
+          response.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store",
+            ...(length !== undefined ? { "content-length": length } : {}) });
+          await pipeline(boundedVisualMedia(upstream, fetch.maxBytes), response, { signal });
+        } finally {
+          transfer.dispose();
+        }
+        return;
+      }
       if (readRaw) {
         const read = authorized(ReadRawRequestSchema, body);
         if (!sessions.acceptsRead(read.authority)) {

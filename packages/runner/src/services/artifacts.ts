@@ -9,6 +9,7 @@ export type StagedArtifact = { row: ArtifactRow } | { input: VersionInput };
 
 type ArtifactInput = Omit<VersionInput, "mediaType" | "sizeBytes" | "sha256" | "storageKey"> & {
   sniffImage?: boolean;
+  classifyMedia?: (head: Uint8Array) => ReturnType<typeof artifactNameAndType>;
   opaque?: boolean;
   expectedBytes?: number;
   bytes: AsyncIterable<Uint8Array> | (() => Promise<AsyncIterable<Uint8Array>>);
@@ -16,9 +17,9 @@ type ArtifactInput = Omit<VersionInput, "mediaType" | "sizeBytes" | "sha256" | "
 
 /** Read and validate the file while holding the sender's computer lease. */
 export async function stageArtifactVersion(store: ArtifactStore, input: ArtifactInput, maxBytes = ARTIFACT_MAX_BYTES): Promise<{ input: VersionInput }> {
-  const { userId, bytes, sniffImage, opaque, expectedBytes, ...version } = input;
+  const { userId, bytes, sniffImage, classifyMedia, opaque, expectedBytes, ...version } = input;
   const declared = opaque ? { name: artifactName(input.name), mediaType: "application/octet-stream" as const }
-    : sniffImage ? undefined : artifactNameAndType(input.name);
+    : sniffImage || classifyMedia ? undefined : artifactNameAndType(input.name);
   let sniffed: ReturnType<typeof artifactNameAndType> | undefined;
   let stored: Awaited<ReturnType<ArtifactStore["put"]>>;
   try {
@@ -26,9 +27,9 @@ export async function stageArtifactVersion(store: ArtifactStore, input: Artifact
     const checked = declared
       ? (isArtifactText(declared.mediaType) ? validateArtifactText(stream) : stream)
       : inspectArtifactStream(stream, (head) => {
-          sniffed = artifactNameAndType(input.name, head);
+          sniffed = classifyMedia?.(head) ?? artifactNameAndType(input.name, head);
           return sniffed.mediaType;
-        });
+        }, 512);
     stored = await store.put({ userId, bytes: checked, maxBytes, expectedBytes, signal: input.signal });
   } catch (error) {
     input.signal?.throwIfAborted();
@@ -52,19 +53,20 @@ export async function stageArtifactVersion(store: ArtifactStore, input: Artifact
 /** Sniff a bounded prefix and replay it into the same stream the store consumes. */
 async function* inspectArtifactStream(
   bytes: AsyncIterable<Uint8Array>, classify: (head: Uint8Array) => ReturnType<typeof artifactNameAndType>["mediaType"],
+  prefixBytes: number,
 ): AsyncIterable<Uint8Array> {
   const iterator = bytes[Symbol.asyncIterator]();
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
-    while (size < 12) {
+    while (size < prefixBytes) {
       const next = await iterator.next();
       if (next.done) break;
       if (!next.value.length) continue;
       chunks.push(next.value);
       size += next.value.length;
     }
-    const head = Buffer.concat(chunks.map((chunk) => chunk.subarray(0, 12)), Math.min(size, 12));
+    const head = Buffer.concat(chunks.map((chunk) => chunk.subarray(0, prefixBytes)), Math.min(size, prefixBytes));
     const mediaType = classify(head);
     async function* replay() {
       yield* chunks;

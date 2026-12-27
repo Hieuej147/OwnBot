@@ -228,24 +228,26 @@ test("submits the edited value with an idempotency key from a reloaded form", as
   await expect(chat(page).getByText(PLAN_NOTE_REPLY, { exact: true })).toBeVisible();
 });
 
-test("a card's photo takes the card's width and opens larger", async ({ page }) => {
-  await page.route(IMAGE_CARD_URL, (route) => route.fulfill({ contentType: "image/svg+xml",
-    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000"><rect width="1600" height="1000" fill="#4a7a9c"/><path d="M0 1000 L600 300 L1000 700 L1300 450 L1600 1000Z" fill="#2f4f3a"/></svg>' }));
+test("a linked photo comes from OwnBot and opens larger", async ({ page }) => {
+  const remoteRequests: string[] = [];
+  await page.route(IMAGE_CARD_URL, async (route) => {
+    remoteRequests.push(route.request().url());
+    await route.abort();
+  });
   const bot = await openSeededBot(page);
   await sendMessage(page, IMAGE_CARD_PROMPT);
   const visual = chat(page).getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
   const photo = visual.getByRole("img", { name: "View from Fronalpstock", exact: true });
+  await expect(photo).toHaveAttribute("src", /^\/api\/artifacts\/[^/]+\/content\?inline=1$/);
   await expect.poll(() => photo.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-  // Was a 192 px thumbnail; now it fills the card up to 480 px high.
-  const shown = (await photo.boundingBox())!;
-  expect(shown.height).toBeGreaterThan(192);
-  expect(shown.height).toBeLessThanOrEqual(480);
+  await expect(visual.getByRole("link", { name: "Source (images.example)" })).toHaveAttribute("href", IMAGE_CARD_URL);
   await visual.getByRole("button", { name: "View larger: View from Fronalpstock", exact: true }).click();
   const large = page.getByRole("dialog").getByRole("img", { name: "View from Fronalpstock", exact: true });
+  await expect(large).toHaveAttribute("src", (await photo.getAttribute("src"))!);
   await expect(large).toBeVisible();
-  expect((await large.boundingBox())!.width).toBeGreaterThan(shown.width);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(remoteRequests).toEqual([]);
 });
 
 test("sorts and exports a dashboard table and collapses layouts within a narrow container", async ({ page }) => {

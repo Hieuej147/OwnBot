@@ -24,6 +24,7 @@ import {
   AgentStdioOutputSchema,
   readAgentStdioLines,
   type ComputerError,
+  type VisualMediaKind,
   ComputerErrorSchema,
   ComputerHealthSchema,
   type EnsureResponse,
@@ -357,6 +358,13 @@ export abstract class ManagedComputerClient {
 
   writeFile(computer: ComputerRef, file: { path: string; content: string; append: boolean }, _permit: unknown, context: SandboxContext) {
     return this.call(computer, "/files/write", { path: file.path, content: file.content, append: file.append }, WriteResponseSchema, context);
+  }
+
+  async fetchVisualMedia(computer: ComputerRef, input: { url: string; kind: VisualMediaKind; maxBytes: number }, _permit: unknown, context: SandboxContext) {
+    const response = await this.computerRequest(computer, "/media/fetch", input, context);
+    if (!response.ok) return this.refusal(response);
+    if (!response.body) throw new SandboxUnavailableError();
+    return response.body;
   }
 
   async readFileBytes(computer: ComputerRef, path: string, { maxBytes }: { maxBytes: number }, _permit: unknown, context: SandboxContext) {

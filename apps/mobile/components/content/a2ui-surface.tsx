@@ -18,7 +18,7 @@ import { A2uiNode } from "./a2ui-nodes";
 import { HtmlPage } from "./html-page";
 import { HtmlPagePreviewView } from "./html-view";
 import { VisualBoundary, VisualFallback } from "./visual-fallback";
-import { VisualScope } from "./visual-scope";
+import { VisualMediaScope, VisualScope } from "./visual-scope";
 
 export function SurfaceSlot({ data, threadId, near, form }: {
   data: unknown; threadId: string; near: boolean; form: SurfaceForm;
@@ -125,7 +125,9 @@ export function SurfaceSlot({ data, threadId, near, form }: {
       <View className="h-3 w-2/3 rounded-full bg-muted" />
       <View className="h-3 w-1/2 rounded-full bg-muted" />
     </View>}
-    <VisualBoundary resetKey={committed ?? data} fallback={fallback}>{body}</VisualBoundary>
+    <VisualBoundary resetKey={committed ?? data} fallback={fallback}>
+      <VisualMediaScope value={{ resolutions: committed?.resolvedMedia, preview: !!drawing }}>{body}</VisualMediaScope>
+    </VisualBoundary>
     {status && !page && <Text accessibilityLiveRegion="polite" className="text-muted-foreground">{status}</Text>}
   </View>;
 }

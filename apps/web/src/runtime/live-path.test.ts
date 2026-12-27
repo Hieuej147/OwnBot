@@ -184,9 +184,12 @@ test.each([["Video", "video"], ["AudioPlayer", "audio"]] as const)("renders %s w
   surface.a2ui_operations[1] = { version: "v0.9", updateComponents: {
     surfaceId: surface.surfaceId, components: [{ id: "root", component, url }],
   } };
+  // Clients play only the host's stored copy, never the remote URL.
+  const artifactId = crypto.randomUUID();
+  surface.resolvedMedia = [{ kind: tag, url, artifactId }];
   mounted = await mount(createElement(SurfaceContent, { surface }));
   const player = mounted.container.querySelector(tag);
-  expect(player?.getAttribute("src")).toBe(url);
+  expect(player?.getAttribute("src")).toBe(`/api/artifacts/${artifactId}/content?inline=1`);
   expect(player?.hasAttribute("controls")).toBe(true);
   expect(player?.hasAttribute("autoplay")).toBe(false);
   expect(player?.getAttribute("preload")).toBe("none");
@@ -417,8 +420,12 @@ test.each([
   ["OwnBotStats", { title: "Totals", items: [{ label: "Orders", value: "18" }] }, "dl"],
   ["OwnBotItinerary", { title: "Monday", stops: [{ time: "09:00", label: "Station" }] }, "ol"],
 ] as const)("renders %s as a native attributed visual on the pinned renderer", async (component, data, selector) => {
+  const surface = testSurface(component, data, "v0.9.1");
+  if (component === "OwnBotComparison") {
+    surface.resolvedMedia = [{ kind: "image", url: "https://images.example.test/a.jpg", artifactId: crypto.randomUUID() }];
+  }
   mounted = await mount(createElement("div", { className: "dark", style: { width: 320 } },
-    createElement(A2uiSurfacePart, { data: testSurface(component, data, "v0.9.1") })));
+    createElement(A2uiSurfacePart, { data: surface })));
   await vi.waitFor(() => expect(mounted!.container.querySelector(selector)).not.toBeNull());
   expect(mounted.container.querySelector('section[aria-label="Visual from Atlas"]')).not.toBeNull();
   expect(mounted.container.querySelector("h3")?.textContent).toBe(data.title);
@@ -428,7 +435,7 @@ test.each([
     expect(img.getAttribute("loading")).toBe("lazy");
     expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(img.alt).toBe("Plan illustration");
-    const link = mounted.container.querySelector("a")!;
+    const link = [...mounted.container.querySelectorAll("a")].find((anchor) => anchor.textContent?.includes("plans.example.test"))!;
     expect(link.textContent).toContain("plans.example.test");
     expect(link.rel).toBe("noopener noreferrer");
     expect(mounted.container.querySelector('div[role="region"]')?.getAttribute("tabindex")).toBe("0");

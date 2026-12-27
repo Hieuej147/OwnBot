@@ -30,7 +30,7 @@ test("validates flow direction, unique nodes and edge references in templates an
   expect(composed({ ...data, edges: [{ from: "a", to: "b", html: "<svg />" }] }).success).toBe(false);
 });
 
-test("accepts dated steps and only allows hosted artifact IDs as gallery image sources", () => {
+test("accepts dated steps and validates gallery media sources", () => {
   const item = { artifactId: crypto.randomUUID(), alt: "Bridge", caption: "North trail crossing",
     source: { label: "Trail guide", url: "https://example.test/trail" } };
   const gallery = (value: unknown) => ({ id: "root", component: "ImageGallery", data: { title: "Photos", items: [value] } });
@@ -38,6 +38,9 @@ test("accepts dated steps and only allows hosted artifact IDs as gallery image s
   expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [gallery(item)] }).success).toBe(true);
   expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [gallery({ ...item, url: item.source.url })] }).success).toBe(false);
   expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [gallery({ ...item, artifactId: item.source.url })] }).success).toBe(false);
+  const linked = gallery({ alt: item.alt, caption: item.caption, url: "https://images.example/bridge.png" });
+  expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [linked] }).success).toBe(true);
+  expect(buildA2uiCompositionPreview([linked], {}, input.summary)?.components[0]).toEqual(linked);
   expect(buildA2uiCompositionPreview([gallery(item)], {}, input.summary)?.components).toHaveLength(1); // Galleries stream a partial preview.
   expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [{ id: "root", component: "Steps",
     items: [{ label: "Pilot", time: "June 4", status: "current" }] }] }).success).toBe(true);

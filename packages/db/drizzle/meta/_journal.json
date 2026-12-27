@@ -1541,6 +1541,13 @@
       "when": 1798350190158,
       "tag": "0219_kubernetes_sandbox",
       "breakpoints": true
+    },
+    {
+      "idx": 220,
+      "version": "7",
+      "when": 1798359257618,
+      "tag": "0220_visual_media_types",
+      "breakpoints": true
     }
   ]
 }

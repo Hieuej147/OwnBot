@@ -126,12 +126,17 @@ test("relayouts a flow at the measured width and shows a legend only for long la
   expect(disconnect).toHaveBeenCalledOnce();
 });
 
-test("shows gallery captions and sources and advances between owned images", async () => {
+test("shows gallery captions and sources for attached and resolved images", async () => {
   const ids = [crypto.randomUUID(), crypto.randomUUID()];
   const source = { label: "Trail guide", url: "https://example.test/trail" };
+  const url = "https://media.example/bridge.png";
   const surface = composedSurface([{ id: "root", component: "ImageGallery", data: {
-    title: "Trail", items: ids.map((artifactId, index) => ({ artifactId, alt: `Bridge ${index + 1}`, caption: `Stop ${index + 1}`, source })),
+    title: "Trail", items: [
+      { artifactId: ids[0], alt: "Bridge 1", caption: "Stop 1", source },
+      { url, alt: "Bridge 2", caption: "Stop 2" },
+    ],
   } }]);
+  surface.resolvedMedia = [{ artifactId: ids[1]!, kind: "image", url }];
   const view = await mount(createElement(SurfaceContent, { surface }));
   try {
     expect(view.container.querySelector("img")?.getAttribute("src")).toBe(`/api/artifacts/${ids[0]}/content?inline=1`);
@@ -140,6 +145,7 @@ test("shows gallery captions and sources and advances between owned images", asy
     act(() => view.container.querySelector<HTMLButtonElement>('[aria-label="Next image"]')!.click());
     expect(view.container.querySelector("img")?.getAttribute("src")).toBe(`/api/artifacts/${ids[1]}/content?inline=1`);
     expect(view.container.querySelector("figcaption")?.textContent).toBe("Stop 2");
+    expect(view.container.querySelector("figure a")?.getAttribute("href")).toBe(url);
   } finally { view.unmount(); }
 });
 
@@ -295,14 +301,17 @@ test("renders artifact video and audio through the authenticated content route",
 
 test("a standalone Image fills the card and opens larger in a dialog", async () => {
   const surfaceId = crypto.randomUUID();
+  const artifactId = crypto.randomUUID();
+  const url = "https://images.example/peak.jpg";
   const surface: A2uiSurface = {
     surfaceId, catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1", revision: 1,
     summary: "A mountain view.", botName: "Scout", anchorMessageId: "display-anchor", toolCallId: "show-call",
+    resolvedMedia: [{ kind: "image", url, artifactId }],
     a2ui_operations: [
       { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_CATALOG } },
       { version: "v0.9", updateComponents: { surfaceId, components: [
         { id: "root", component: "Column", children: ["peak"] },
-        { id: "peak", component: "Image", url: "https://images.example/peak.jpg", alt: "Núi Fronalpstock" },
+        { id: "peak", component: "Image", url, alt: "Núi Fronalpstock" },
       ] } },
       { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: {} } },
     ],
@@ -319,9 +328,32 @@ test("a standalone Image fills the card and opens larger in a dialog", async () 
     expect(shown.className).not.toContain("max-h-48");
     await act(async () => button(mounted.container, "View larger: Núi Fronalpstock").click());
     const large = document.querySelector<HTMLImageElement>("[role='dialog'] img");
-    expect(large?.getAttribute("src")).toBe("https://images.example/peak.jpg");
+    expect(large?.getAttribute("src")).toBe(`/api/artifacts/${artifactId}/content?inline=1`);
     expect(large?.getAttribute("referrerpolicy")).toBe("no-referrer");
   } finally { mounted.unmount(); }
+});
+
+test("unresolved media uses skeletons in a preview and source links on a committed surface", () => {
+  const url = "https://media.example/sample";
+  const surface = composedSurface([
+    { id: "root", component: "Column", children: ["image", "video", "audio", "gallery"] },
+    { id: "image", component: "Image", url, alt: "Peak" },
+    { id: "video", component: "Video", url },
+    { id: "audio", component: "AudioPlayer", url, description: "Narration" },
+    { id: "gallery", component: "ImageGallery", data: { title: "Photos", items: [{ url, alt: "A bridge", caption: "First stop" }] } },
+  ]);
+  const committed = JSDOM.fragment(renderToStaticMarkup(createElement(SurfaceContent, { surface })));
+  expect(committed.querySelectorAll("img, video, audio, iframe")).toHaveLength(0);
+  expect(committed.querySelectorAll(`a[href="${url}"]`)).toHaveLength(4);
+  expect(committed.textContent?.match(/Could not load this media/g)).toHaveLength(4);
+  expect(committed.textContent).toContain("A bridge");
+  expect(committed.textContent).toContain("Narration");
+
+  const { anchorMessageId: _anchor, toolCallId: _tool, ...preview } = surface;
+  const partial = JSDOM.fragment(renderToStaticMarkup(createElement(SurfaceContent, { surface: preview })));
+  expect(partial.querySelectorAll('[aria-label="Loading media"]')).toHaveLength(4);
+  expect(partial.querySelectorAll("img, video, audio, iframe")).toHaveLength(0);
+  expect(partial.textContent).not.toContain("Could not load this media");
 });
 
 test("replays the latest revision in one slot and renders the closed summary", async () => {

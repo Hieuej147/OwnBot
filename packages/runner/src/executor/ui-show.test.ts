@@ -741,3 +741,32 @@ test("replaces an owned page with a new artifact under the original anchor and r
   await ui.discard(next.artifact!, false);
   expect(await store.get({ userId, storageKey: artifact.storageKey })).not.toBeNull();
 });
+
+test("resolves bound media on show and update while keeping the source binding available", async () => {
+  const first = "https://media.example/first.png";
+  const second = "https://media.example/second.png";
+  const artifactId = crypto.randomUUID();
+  const resolveMedia = vi.fn<NonNullable<Parameters<typeof createUiShowRun>[0]["resolveMedia"]>>()
+    .mockResolvedValueOnce({ kind: "image", url: first, artifactId })
+    .mockResolvedValueOnce(undefined);
+  const ui = createUiShowRun({ db: {} as Db, userId, threadId, botName: "Scout", resolveMedia });
+  const composed = {
+    components: [{ id: "root", component: "Image", alt: "Trail view", url: { path: "/photo" } }],
+    data: { photo: first }, summary: "A photo from the trail.",
+  };
+  const anchorMessageId = crypto.randomUUID();
+  ui.begin("show", JSON.stringify(composed));
+  expect(await ui.show("show", anchorMessageId, composed)).toMatchObject({ status: "shown" });
+  const surface = ui.take("show", true)!.frame.content as A2uiSurface;
+  expect(surface.resolvedMedia).toEqual([{ kind: "image", url: first, artifactId }]);
+  expect(readA2uiSurfaceInput(surface)).toEqual(composed);
+
+  vi.mocked(getThreadSurface).mockResolvedValueOnce({ anchorMessageId, surface, currentContext: true });
+  const update = { surfaceId: surface.surfaceId, expectedRevision: 1, dataUpdates: [{ path: "/photo", value: second }] };
+  ui.begin("update", JSON.stringify(update));
+  expect(await ui.update("update", update)).toMatchObject({ status: "shown", revision: 2 });
+  const revised = ui.take("update", true)!.frame.content as A2uiSurface;
+  expect(revised.resolvedMedia).toBeUndefined();
+  expect(readA2uiSurfaceInput(revised)).toEqual({ ...composed, data: { photo: second } });
+  expect(resolveMedia.mock.calls).toEqual([[first, "image", "show"], [second, "image", "update"]]);
+});

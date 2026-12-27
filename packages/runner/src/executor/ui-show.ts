@@ -6,7 +6,7 @@ import {
   HTML_PAGE_OPERATION_PREFIX, HTML_RENDER_MAX_BYTES, HtmlRenderInputSchema, UI_SHOW_ARGUMENT_MAX_BYTES,
   a2uiBytes, a2uiCompositionCatalog, applyA2uiDataUpdates, A2uiSurfaceSchema, HtmlPageSurfaceSchema, isInlineArtifactMedia, holdsCredential, readA2uiSurfaceInput, redactCliOutput, resolveA2uiComposition,
   UI_SHOWN_NOTE, UiCloseInputSchema, UiShowCompositionInputSchema, UiShowHelpSchema, UiShowInputSchema, UiShowTemplateInputSchema, UiUpdateInputSchema,
-  type A2uiImage, type A2uiSurface, type RichUiSurface, type UiShowFailure, type UiShowInput, type UiShowTemplateInput,
+  type A2uiMediaResolution, type A2uiImage, type A2uiSurface, type RichUiSurface, type UiShowFailure, type UiShowInput, type UiShowTemplateInput,
 } from "@ownbot/contracts";
 import { ArtifactError, getArtifact, getArtifacts, getArtifactByOperation, getThreadSurface, type ArtifactVersionInput, type Db } from "@ownbot/db";
 import type { ZodError, ZodIssue, ZodType } from "zod";
@@ -27,16 +27,15 @@ function templateImages(input: UiShowTemplateInput) {
   }
 }
 
-type ArtifactField = { id: string; kind: "image" | "audio" | "video"; path: (string | number)[] };
+type MediaField = { kind: A2uiMediaResolution["kind"]; path: (string | number)[] } & ({ id: string } | { url: string });
 
-function artifactFields(input: UiShowInput): ArtifactField[] {
-  const fields: ArtifactField[] = [];
-  const add = (id: string | undefined, kind: ArtifactField["kind"], path: ArtifactField["path"]) => {
-    if (id) fields.push({ id: id.toLowerCase(), kind, path });
+function mediaFields(input: UiShowInput): MediaField[] {
+  const fields: MediaField[] = [];
+  const add = (media: { artifactId?: string | undefined; url?: string | undefined } | undefined, kind: MediaField["kind"], path: MediaField["path"]) => {
+    if (media?.artifactId) fields.push({ id: media.artifactId.toLowerCase(), kind, path });
+    else if (media?.url) fields.push({ url: media.url, kind, path });
   };
-  const addImage = (image: A2uiImage | undefined, path: ArtifactField["path"]) => {
-    if (image && "artifactId" in image) add(image.artifactId, "image", path);
-  };
+  const addImage = (image: A2uiImage | undefined, path: MediaField["path"]) => add(image, "image", path);
   if ("template" in input) {
     for (const { image, path } of templateImages(input)) addImage(image, path);
     return fields;
@@ -48,26 +47,18 @@ function artifactFields(input: UiShowInput): ArtifactField[] {
     pending.push(...children);
     const path = ["components", indices.get(component.id)!];
     switch (component.component) {
-      case "Image":
-        add(component.artifactId, "image", path);
-        break;
-      case "Video":
-        add(component.artifactId, "video", path);
-        break;
-      case "AudioPlayer":
-        add(component.artifactId, "audio", path);
-        break;
+      case "Image": add(component, "image", path); break;
+      case "Video": add(component, "video", path); break;
+      case "AudioPlayer": add(component, "audio", path); break;
       case "Table":
         component.data.items.forEach(({ image }, index) => addImage(image, [...path, "data", "items", index, "image"]));
         break;
       case "Itinerary":
         component.data.stops.forEach(({ image }, index) => addImage(image, [...path, "data", "stops", index, "image"]));
         break;
-      case "Stats":
-        addImage(component.data.image, [...path, "data", "image"]);
-        break;
+      case "Stats": addImage(component.data.image, [...path, "data", "image"]); break;
       case "ImageGallery":
-        component.data.items.forEach(({ artifactId }, index) => add(artifactId, "image", [...path, "data", "items", index, "artifactId"]));
+        component.data.items.forEach((item, index) => add(item, "image", [...path, "data", "items", index, "artifactId"]));
         break;
     }
   }
@@ -121,8 +112,9 @@ function uiArgumentIssues(issues: ZodIssue[]) {
 
 const SURFACE_LIMIT_MESSAGE = `This run already shows ${A2UI_MAX_SURFACES} visuals. Update an open visual with ui_update, or answer in text.`;
 
-export function createUiShowRun({ db, userId, threadId, botName, pages }: {
+export function createUiShowRun({ db, userId, threadId, botName, pages, resolveMedia }: {
   db: Db; userId: string; threadId: string; botName: string;
+  resolveMedia?: (url: string, kind: MediaField["kind"], toolCallId: string) => Promise<A2uiMediaResolution | undefined>;
   pages?: { store: ArtifactStore; botId: string; threadId: string; runId: string; signal: AbortSignal; maxBytes: number };
 }) {
   let failures = 0;
@@ -203,7 +195,8 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
     if (sensitive || input.summary !== redactCliOutput(input.summary)) {
       return failure("invalid_arguments", retriesLeft(), "Remove sensitive values from the surface.");
     }
-    const attachments = artifactFields(input);
+    const media = mediaFields(input);
+    const attachments = media.filter((field) => "id" in field);
     if (attachments.length) {
       const ids = [...new Set(attachments.map(({ id }) => id))];
       const owned = new Map((await getArtifacts(db, userId, ids)).filter((row) => !row.pendingChatUpload).map(({ id, mediaType }) => [id, mediaType]));
@@ -226,9 +219,26 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
         })),
       };
     }
-    const surface = { ...fields, a2ui_operations, summary: input.summary, ...(input.width ? { width: input.width } : {}) };
+    const surface: A2uiSurface = { ...fields, a2ui_operations, summary: input.summary, ...(input.width ? { width: input.width } : {}) };
+    delete surface.resolvedMedia;
     if (a2uiBytes(surface) > A2UI_MAX_BYTES) return failure("invalid_arguments", retriesLeft(), "The surface exceeds 256 KiB.");
     if (!readA2uiSurfaceInput(surface)) return failure("invalid_arguments", retriesLeft(), "Check the resulting surface data and component bindings.");
+    if (resolveMedia) {
+      const resolved = new Map<string, A2uiMediaResolution>();
+      for (const field of media) {
+        if (!("url" in field)) continue;
+        const result = await resolveMedia(field.url, field.kind, toolCallId);
+        if (result) resolved.set(result.kind + ":" + result.url, result);
+      }
+      if (resolved.size) {
+        surface.resolvedMedia = [];
+        for (const item of resolved.values()) {
+          surface.resolvedMedia.push(item);
+          if (a2uiBytes(surface) > A2UI_MAX_BYTES) surface.resolvedMedia.pop();
+        }
+        if (!surface.resolvedMedia.length) delete surface.resolvedMedia;
+      }
+    }
     return stage(toolCallId, surface);
   }
 

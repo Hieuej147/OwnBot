@@ -109,6 +109,18 @@ The owner can review **Visited hosts** for each member in **People**. OwnBot sam
 
 The computer boundary blocks the host, private or LAN destinations, cloud metadata, and multicast. The rules apply to network requests made by the browser and shell. Tools and connector calls that execute in the host have their own endpoint checks and policies.
 
+### Linked media in chat
+
+A2UI file downloads run inside the bot’s computer. They use its routed public Web access or its egress proxy, including the bot and operator host allowlists when Web access is off. Every HTTPS redirect uses the same destination checks. The browser and mobile app receive the file through the user’s authenticated OwnBot artifact endpoint. The audit records the fetch decision for the source host before the computer connects.
+
+| Media | Accepted formats | Maximum per file |
+| --- | --- | --- |
+| Image | PNG, JPEG, GIF, WebP, AVIF | 10 MiB |
+| Video | MP4, WebM | 50 MiB |
+| Audio | MPEG, Ogg, WAV, WebM, MP4, AAC | 25 MiB |
+
+OwnBot checks the file signatures and applies any lower operator or member artifact limit. A run attempts at most 12 distinct URLs and reads up to 100 MiB of media in total. Repeated URLs share the first result within the run. Each download has 15 seconds and follows up to three HTTPS redirects. SVG and HTTP file URLs are outside the download contract.
+
 ## Install the host firewall
 
 Use Linux Docker Engine with the iptables firewall backend. The script expects Docker’s `DOCKER-USER` chain. Run it on the Docker host from the checkout root.

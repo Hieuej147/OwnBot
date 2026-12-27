@@ -1,4 +1,4 @@
-import { lazy, Suspense, useContext, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useContext, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import {
   IconAlertTriangle, IconArrowDown, IconArrowRight, IconArrowUp, IconBell, IconCalendar, IconChartBar,
@@ -8,8 +8,8 @@ import {
 } from "@tabler/icons-react";
 import { applyA2uiOperations, convertSurfaceToUISpec } from "@assistant-ui/generative-ui/a2ui";
 import {
-  a2uiCatalog, a2uiDisplayTitle, comparisonColumns, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
-  type A2uiFlow, type A2uiImage, type A2uiImageGallery, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
+  a2uiCatalog, a2uiDisplayTitle, a2uiMediaSource, comparisonColumns, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
+  type A2uiMediaResolution, type A2uiFlow, type A2uiImage, type A2uiImageGallery, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
 } from "@ownbot/contracts";
 import { layoutFlow, videoEmbedUrl } from "@ownbot/client-core";
 import { artifactContentUrl } from "../../lib/chat/artifacts";
@@ -25,6 +25,18 @@ import { ToolRenderBoundary } from "./tool-boundary";
 import { PageReplyContext } from "./page-reply";
 import { VisualFallback } from "./visual-fallback";
 
+const MediaContext = createContext<{ resolutions?: A2uiMediaResolution[] | undefined; preview: boolean }>({ preview: false });
+
+function MediaPlaceholder({ title, alt }: { title?: string | undefined; alt?: string | undefined }) {
+  const { preview } = useContext(MediaContext);
+  return <div className="text-sm text-muted-foreground">
+    {title && <p>{title}</p>}
+    {alt && <p>{alt}</p>}
+    {preview ? <div role="status" aria-label="Loading media" className="mt-1 h-24 w-full animate-pulse rounded-md bg-muted" />
+      : <p>Could not load this media</p>}
+  </div>;
+}
+
 const ChartPlot = lazy(() => import("./a2ui-chart"));
 
 type Comparison = ReturnType<typeof a2uiCatalog.comparison.data.parse>;
@@ -39,7 +51,7 @@ type Itinerary = ReturnType<typeof a2uiCatalog.itinerary.data.parse>;
 function SurfaceImage({ image, src, fill }: { image: A2uiImage; src: string; fill: boolean }) {
   const [broken, setBroken] = useState(false);
   const [open, setOpen] = useState(false);
-  if (broken) return <span className="block text-sm font-normal text-muted-foreground">{image.alt}</span>;
+  if (broken) return <MediaPlaceholder alt={image.alt} />;
   return <>
     <button type="button" aria-label={`View larger: ${image.alt}`} onClick={() => setOpen(true)}
       className={`mt-1 block cursor-zoom-in rounded-md focus-visible:outline-2 focus-visible:outline-ring ${fill ? "w-full" : "max-w-full"}`}>
@@ -56,9 +68,12 @@ function SurfaceImage({ image, src, fill }: { image: A2uiImage; src: string; fil
 }
 
 function Media({ image, link, fill = false }: { image?: A2uiImage | undefined; link?: { label: string; url: string } | undefined; fill?: boolean }) {
-  const src = image ? "artifactId" in image ? artifactContentUrl(image.artifactId, true) : image.url : undefined;
+  const { resolutions } = useContext(MediaContext);
+  const { artifactId, source } = a2uiMediaSource(resolutions, "image", image ?? {});
+  const src = artifactId && artifactContentUrl(artifactId, true);
   return <>
-    {image && src && <SurfaceImage key={src} image={image} src={src} fill={fill} />}
+    {image && (src ? <SurfaceImage key={src} image={image} src={src} fill={fill} /> : <MediaPlaceholder alt={image.alt} />)}
+    {source && source.url !== link?.url && <SurfaceLink {...source} className="mt-1 block text-sm underline" />}
     {link && <SurfaceLink {...link} className="mt-1 block break-words text-sm font-normal underline underline-offset-2" />}
   </>;
 }
@@ -124,10 +139,10 @@ function FlowView({ data }: { data: A2uiFlow }) {
 function ImageGallery({ data }: { data: A2uiImageGallery }) {
   const [selected, setSelected] = useState(0);
   const index = Math.min(selected, data.items.length - 1);
-  const { artifactId, alt, caption, source } = data.items[index]!;
+  const { caption, source, ...image } = data.items[index]!;
   return <TitledBlock title={data.title}>
     <figure className="min-w-0">
-      <Media image={{ artifactId, alt }} link={source} fill />
+      <Media image={image} link={source} fill />
       <figcaption className="mt-1 text-sm wrap-anywhere">{caption}</figcaption>
     </figure>
     {data.items.length > 1 && <div className="flex flex-wrap items-center gap-2">
@@ -354,21 +369,8 @@ export const a2uiRenderers: CatalogRenderers = {
     : <hr className="w-full border-border" />,
   Image: ({ component: { alt, artifactId, url } }) => artifactId
     ? <Media image={{ alt, artifactId }} fill /> : url ? <Media image={{ alt, url }} fill /> : null,
-  Video: ({ component: { url, artifactId } }) => {
-    const embed = !artifactId && url ? videoEmbedUrl(url) : undefined;
-    // The player keeps its own origin; the sandbox only adds what YouTube and Vimeo need to play and go full screen.
-    return embed
-      ? <iframe src={embed} title="Video" loading="lazy" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen
-        allow="encrypted-media; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
-        className="aspect-video w-full max-w-2xl rounded-md border-0 bg-black" />
-      : <video src={artifactId ? artifactContentUrl(artifactId, true) : url} controls preload="none" crossOrigin="anonymous"
-        aria-label="Video" className="aspect-video max-h-80 w-full rounded-md object-contain" />;
-  },
-  AudioPlayer: ({ component: { url, artifactId, description } }) => <div className="min-w-0 space-y-1">
-    {description && <p className="wrap-anywhere text-sm">{description}</p>}
-    <audio src={artifactId ? artifactContentUrl(artifactId, true) : url} controls preload="none" crossOrigin="anonymous"
-      aria-label={description ?? "Audio"} className="w-full max-w-full" />
-  </div>,
+  Video: ({ component }) => <PlaybackMedia kind="video" media={component} />,
+  AudioPlayer: ({ component }) => <PlaybackMedia kind="audio" media={component} description={component.description} />,
   Icon: ({ component }) => {
     const Icon = icons[component.name];
     return <Icon aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" />;
@@ -434,6 +436,36 @@ function TitledBlock({ title, children }: { title: string; children: ReactNode }
   return <div className="min-w-0 space-y-2"><h3 className="text-sm font-semibold wrap-anywhere">{title}</h3>{children}</div>;
 }
 
+function PlaybackMedia({ kind, media, description }: {
+  kind: "video" | "audio"; media: { url?: string | undefined; artifactId?: string | undefined }; description?: string | undefined;
+}) {
+  const { resolutions } = useContext(MediaContext);
+  const { artifactId, source } = a2uiMediaSource(resolutions, kind, media);
+  const embed = kind === "video" && !artifactId && media.url ? videoEmbedUrl(media.url) : undefined;
+  if (embed) return <iframe src={embed} title="Video" loading="lazy" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen
+    allow="encrypted-media; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+    className="aspect-video w-full max-w-2xl rounded-md border-0 bg-black" />;
+  const title = kind === "video" ? "Video" : "Audio";
+  return <div className="min-w-0 space-y-1">
+    {artifactId ? <ArtifactPlayback key={artifactId} kind={kind} id={artifactId} title={title} description={description} />
+      : <MediaPlaceholder title={title} alt={description} />}
+    {source && <SurfaceLink {...source} className="block text-sm underline" />}
+  </div>;
+}
+
+function ArtifactPlayback({ kind, id, title, description }: {
+  kind: "video" | "audio"; id: string; title: string; description?: string | undefined;
+}) {
+  const [broken, setBroken] = useState(false);
+  if (broken) return <MediaPlaceholder title={title} alt={description} />;
+  const Tag = kind;
+  return <>
+    {description && <p className="wrap-anywhere text-sm">{description}</p>}
+    <Tag src={artifactContentUrl(id, true)} controls preload="none" crossOrigin="anonymous" onError={() => setBroken(true)}
+      aria-label={description ?? title} className={kind === "video" ? "aspect-video max-h-80 w-full rounded-md object-contain" : "w-full max-w-full"} />
+  </>;
+}
+
 function A2uiNodeView(node: A2uiRenderNode) {
   // The catalog type pairs each renderer with the props for its discriminant.
   const Renderer = a2uiRenderers[node.component.component] as ComponentType<CatalogProps>;
@@ -443,6 +475,13 @@ function A2uiNodeView(node: A2uiRenderNode) {
 export default function SurfaceContent({ surface, threadId, viewer, submitAction, fallbackTitle }: {
   surface: A2uiSurface | A2uiPreviewSurface; fallbackTitle?: string | undefined; threadId?: string | undefined; viewer?: string | undefined; submitAction?: SubmitSurfaceAction | undefined;
 }) {
+  const media = "anchorMessageId" in surface ? { preview: false, resolutions: surface.resolvedMedia } : { preview: true };
+  return <MediaContext.Provider value={media}>
+    <SurfaceBody surface={surface} threadId={threadId} viewer={viewer} submitAction={submitAction} fallbackTitle={fallbackTitle} />
+  </MediaContext.Provider>;
+}
+
+function SurfaceBody({ surface, threadId, viewer, submitAction, fallbackTitle }: Parameters<typeof SurfaceContent>[0]) {
   const input = "anchorMessageId" in surface ? readA2uiSurfaceInput(surface) : readA2uiPreviewInput(surface);
   const root = input && "components" in input ? resolveA2uiComposition(input) : null;
   const title = (input && a2uiDisplayTitle(input, root)) || fallbackTitle;

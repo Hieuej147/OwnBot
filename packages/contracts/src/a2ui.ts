@@ -6,6 +6,7 @@ import {
   invalidA2uiText as invalidText, invalidIdentifier, isA2uiCall, pointer, pointerSegments, readPointer, safeModelValue,
   applyA2uiLocalAction, setA2uiModelValue, unsafeKey, type A2uiLocalAction,
 } from "./a2ui-functions.ts";
+import { VisualMediaKindSchema, VISUAL_MEDIA_LIMITS, visualMediaUrl } from "./visual-media.ts";
 import { holdsCredential, redactCliOutput } from "./step-label.ts";
 
 export { A2UI_MAX_BYTES, A2UI_MAX_FUNCTION_DEPTH, A2UI_MAX_FUNCTIONS, applyA2uiLocalAction, evaluateA2uiValue, type A2uiLocalAction } from "./a2ui-functions.ts";
@@ -175,8 +176,11 @@ export function partialA2uiFlow(value: unknown): A2uiFlow | undefined {
 }
 
 const flowData = flow.superRefine(checkFlow);
-// Media resolution belongs to the host. Source URLs below are user-opened citations.
-const galleryImage = z.object({ alt: title, artifactId: uuid, caption: detail, source: link.optional() }).strict();
+const galleryFields = { alt: title, caption: detail, source: link.optional() };
+const galleryImage = z.union([
+  z.object({ ...galleryFields, artifactId: uuid }).strict(),
+  z.object({ ...galleryFields, url: RichUiLinkUrlSchema }).strict(),
+]);
 const imageGallery = z.object({ title, items: z.array(galleryImage).min(1).max(10) }).strict();
 export type A2uiImageGallery = z.infer<typeof imageGallery>;
 
@@ -713,7 +717,9 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
     if (partial && "artifactId" in resolved && resolved.artifactId) return null;
     if (partial && resolved.component === "ImageGallery") {
       const { id, weight, data } = resolved;
-      return { component: { id, component: "Text", weight, text: galleryPreviewText(data) }, children: [] };
+      const remoteItems = data.items.filter((item) => "url" in item);
+      if (!remoteItems.length) return { component: { id, component: "Text", weight, text: galleryPreviewText(data) }, children: [] };
+      resolved.data = { ...data, items: remoteItems };
     }
     if (partial && resolved.component === "FollowUpChips") return null;
     bytes += a2uiBytes(resolved);
@@ -995,7 +1001,8 @@ export function buildA2uiCompositionPreview(
         if (flow) node = { ...node, data: flow };
       } else if (node.component === "ImageGallery" && "id" in node) {
         const gallery = partialGallery(node.data);
-        if (gallery) node = { id: node.id, component: "Text", text: galleryPreviewText(gallery) };
+        if (gallery) node = gallery.items.some((item) => "url" in item)
+          ? { ...node, data: gallery } : { id: node.id, component: "Text", text: galleryPreviewText(gallery) };
       }
     }
     const parsed = componentSchema.safeParse(node);
@@ -1188,14 +1195,30 @@ const a2uiCatalogHeader = surfaceHeader.extend({
   schemaVersion: z.string().min(1).max(24),
   width,
 });
+const visualMediaResolution = z.object({
+  kind: VisualMediaKindSchema, url: RichUiLinkUrlSchema, artifactId: uuid,
+}).strict();
+export type A2uiMediaResolution = z.infer<typeof visualMediaResolution>;
+
+/** Apply the host's rewrite after resolving bindings, so later revisions can still edit the data model. */
+export function a2uiMediaSource(
+  resolutions: readonly A2uiMediaResolution[] | undefined, kind: A2uiMediaResolution["kind"], media: { url?: string | undefined; artifactId?: string | undefined },
+) {
+  const url = media.url && RichUiLinkUrlSchema.safeParse(media.url).data;
+  const canonicalUrl = url && resolutions?.length ? visualMediaUrl(url)?.href : undefined;
+  const artifactId = media.artifactId ?? resolutions?.find((item) => item.kind === kind && item.url === canonicalUrl)?.artifactId;
+  return { artifactId: artifactId || undefined, source: url ? { label: "Source", url } : undefined };
+}
+
 // The header is readable even when a newer catalog needs a renderer this client does not have.
 export const A2uiSurfaceSchema = a2uiCatalogHeader.extend({
   a2ui_operations: z.array(z.unknown()),
+  resolvedMedia: z.array(visualMediaResolution).max(VISUAL_MEDIA_LIMITS.runUrls).optional(),
   closed: z.literal(true).optional(),
   mutationToolCallId: a2uiCatalogHeader.shape.toolCallId.optional(),
 }).strict();
 export type A2uiSurface = z.infer<typeof A2uiSurfaceSchema>;
-const previewSurface = A2uiSurfaceSchema.omit({ anchorMessageId: true, toolCallId: true, closed: true, mutationToolCallId: true })
+const previewSurface = A2uiSurfaceSchema.omit({ anchorMessageId: true, toolCallId: true, closed: true, mutationToolCallId: true, resolvedMedia: true })
   .extend({ title: title.optional() });
 export type A2uiPreviewSurface = z.infer<typeof previewSurface>;
 const previewHeader = z.object({ surfaceId: uuid, runId: uuid });

@@ -8,7 +8,7 @@ export const CUSTOM_REPLY_TEXT = "Which seats are accessible?";
 export const UPDATE_FORM_PROMPT = "Show the editable plans fixture.";
 export const PLAN_NOTE_REPLY = "The plan note was saved.";
 export const IMAGE_CARD_PROMPT = "Show the mountain photo fixture.";
-export const IMAGE_CARD_URL = "https://images.example/fronalpstock.svg";
+export const IMAGE_CARD_URL = "https://images.example/fronalpstock.png";
 
 export const IMAGE_CARD = {
   summary: "A mountain photo.",

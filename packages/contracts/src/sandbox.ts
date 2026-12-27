@@ -1,6 +1,7 @@
 import { ModelGatewayModeSchema, ModelGatewayProviderSchema, PiGatewayBackendSchema } from "./providers.ts";
 import { PersonalProviderHomeSchema } from "./personal-providers.ts";
 import { z } from "zod";
+import { VisualMediaKindSchema, VISUAL_MEDIA_LIMITS, visualMediaUrl } from "./visual-media.ts";
 import { ARTIFACT_MAX_BYTES, ATTACHMENTS_MAX_COUNT } from "./artifacts.ts";
 import { HTML_RENDER_ARGUMENT_MAX_BYTES, UI_SHOW_ARGUMENT_MAX_BYTES } from "./a2ui.ts";
 import { BOT_MESSAGE_MAX_ARGUMENT_BYTES } from "./bot-messaging.ts";
@@ -281,6 +282,10 @@ export const ListRequestSchema = z.object({ ...Signed, path: SandboxPathSchema }
 export const VerifyNativePathRequestSchema = ListRequestSchema.extend({ allowMissing: z.boolean() });
 export const VerifyNativePathResponseSchema = z.object({ ok: z.literal(true) }).strict();
 export const ReadRequestSchema = z.object({ ...Signed, path: SandboxPathSchema, maxBytes: z.number().int().min(1).max(SANDBOX_READ_MAX_BYTES) }).strict();
+export const VisualMediaRequestSchema = z.object({
+  ...Signed, url: z.string().refine((url) => !!visualMediaUrl(url)),
+  kind: VisualMediaKindSchema, maxBytes: z.number().int().min(1).max(VISUAL_MEDIA_LIMITS.video),
+}).strict().refine(({ kind, maxBytes }) => maxBytes <= VISUAL_MEDIA_LIMITS[kind]);
 export const ReadRawRequestSchema = z.object({ ...Signed, path: z.string(), maxBytes: z.number().int().min(1).max(ARTIFACT_MAX_BYTES) }).strict();
 export const FileTransferRenewalSchema = z.object({ ...Signed, transferId: SandboxAuthoritySchema.shape.operationId }).strict();
 export const WriteRawRequestSchema = z.object({ ...Signed, path: z.string() }).strict();

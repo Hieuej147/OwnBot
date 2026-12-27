@@ -1,5 +1,5 @@
 import { KUBERNETES_CLI_SIGNIN_UNAVAILABLE, PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
-import type { ComputerProviderKind, AgentRelayResponse, AgentStdioFailure, AgentStdioOutput, ComputerError, EgressPolicy, FileEntry, ProcessFrame, SandboxAuthority, SandboxProfile, StopRequest } from "@ownbot/contracts";
+import type { ComputerProviderKind, AgentRelayResponse, AgentStdioFailure, AgentStdioOutput, ComputerError, EgressPolicy, FileEntry, ProcessFrame, SandboxAuthority, SandboxProfile, StopRequest, VisualMediaKind } from "@ownbot/contracts";
 import type { ActionPermit } from "./interfaces.ts";
 import type { DesktopDispatch, DesktopResult } from "@ownbot/contracts";
 import type { NativeSkillSnapshot } from "@ownbot/contracts";
@@ -167,6 +167,8 @@ export interface SandboxProvider {
   /** UTF-8 text of a regular file, at most `maxBytes`. */
   readFile(computer: ComputerRef, path: string, options: { maxBytes: number }, permit: ActionPermit, context: SandboxContext): Promise<{ content: string; truncated: boolean }>;
   writeFile(computer: ComputerRef, file: { path: string; content: string; append: boolean }, permit: ActionPermit, context: SandboxContext): Promise<{ bytes: number }>;
+  fetchVisualMedia?(computer: ComputerRef, input: { url: string; kind: VisualMediaKind; maxBytes: number },
+    permit: ActionPermit, context: SandboxContext): Promise<ReadableStream<Uint8Array>>;
   readFileBytes(computer: ComputerRef, path: string, options: { maxBytes: number }, permit: ActionPermit, context: SandboxContext): Promise<{ sizeBytes: number; stream: ReadableStream<Uint8Array> }>;
   writeFileBytes(computer: ComputerRef, file: { path: string; bytes: AsyncIterable<Uint8Array>; sizeBytes: number }, permit: ActionPermit, context: SandboxContext): Promise<{ bytes: number }>;
   /** Removes the computer of this generation (processes and container), keeps the workspace. Idempotent. */
@@ -229,6 +231,7 @@ export {
   type SandboxAuthority,
   type ComputerError,
   type ProviderUsageWindow,
+  type VisualMediaKind,
   type DesktopDispatch,
   type DesktopOperation,
 } from "@ownbot/contracts";
@@ -236,3 +239,4 @@ export { logEvent } from "../../contracts/src/logging/logger.ts";
 export { skillContentDigest, skillsDigest, verifySkillPackage } from "../../contracts/src/skills.node.ts";
 export { computerOwnerKey, signSupervisorRequest, teamComputerKey } from "../../contracts/src/sandbox-supervisor.node.ts";
 export { desktopKey, sealDesktopFill, signDesktopOperation } from "../../contracts/src/sandbox-desktop.node.ts";
+export { classifyAddress, hostAddress, type AddressClass } from "../../contracts/src/network-address.node.ts";

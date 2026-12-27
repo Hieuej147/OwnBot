@@ -1,5 +1,5 @@
 import type { ArtifactStore } from "@ownbot/adapter-kit";
-import { ARTIFACT_INLINE_MAX_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, fileTransferIdle, ArtifactMediaTypeSchema, ArtifactNameSchema, ArtifactListSchema, type ArtifactListQuery, ArtifactSummarySchema, AttachmentSchema, CHAT_UPLOAD_OPERATION_PREFIX, ChatUploadConfigSchema, HTML_PAGE_OPERATION_PREFIX, HTML_RENDER_MAX_BYTES, isInlineArtifactMedia } from "@ownbot/contracts";
+import { ARTIFACT_INLINE_MAX_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, fileTransferIdle, ArtifactMediaTypeSchema, ArtifactNameSchema, ArtifactListSchema, type ArtifactListQuery, ArtifactSummarySchema, AttachmentSchema, CHAT_UPLOAD_OPERATION_PREFIX, ChatUploadConfigSchema, HTML_PAGE_OPERATION_PREFIX, HTML_RENDER_MAX_BYTES, VISUAL_MEDIA_LIMITS, VISUAL_MEDIA_OPERATION_PREFIX, isInlineArtifactMedia } from "@ownbot/contracts";
 import { ArtifactError, type Db, artifactNameAndType, attachmentFromArtifact, chatUploadOperationKey, getAccessibleBot, getArtifact, getHostOwnerId, listLibraryArtifacts, isArtifactText, removePendingChatUpload } from "@ownbot/db";
 import { createArtifactVersion } from "@ownbot/runner/services/artifacts.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
@@ -9,6 +9,44 @@ function disposition(name: string, inline: boolean): string {
   const fallback = name.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^\x20-\x7e]|["\\/]/g, "_");
   const encoded = encodeURIComponent(name).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
   return `${inline ? "inline" : "attachment"}; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
+function mediaRange(range: string, size: number): { start: number; end: number } | null | undefined {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (!match || (!match[1] && !match[2])) return;
+  const first = Number(match[1]);
+  const last = Number(match[2]);
+  const start = match[1] ? first : Math.max(0, size - last);
+  const end = match[1] && match[2] ? Math.min(size - 1, last) : size - 1;
+  return start <= end && start < size ? { start, end } : null;
+}
+
+/** Serve the selected bytes through the same authorized storage stream and cancel once complete. */
+function rangeStream(body: ReadableStream<Uint8Array>, start: number, end: number): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let offset = 0;
+  const cancel = (reason?: unknown) => reader.cancel(reason);
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.error(new Error("Artifact ended before the requested range."));
+          return;
+        }
+        const chunkStart = offset;
+        offset += value.byteLength;
+        if (offset <= start) continue;
+        controller.enqueue(value.subarray(Math.max(0, start - chunkStart), Math.min(end + 1 - chunkStart, value.length)));
+        if (offset > end) {
+          controller.close();
+          await cancel().catch(() => {});
+        }
+        return;
+      }
+    },
+    cancel,
+  });
 }
 
 async function* uploadBytes(body: ReadableStream<Uint8Array> | null, signal: AbortSignal) {
@@ -166,18 +204,36 @@ export function createArtifactService(db: Db, store?: ArtifactStore, operatorMax
         nextCursor: rows.length > query.limit ? page.at(-1)!.id : null,
       });
     },
-    async content(userId: string, id: string, mode: "download" | "inline" | "preview") {
+    async content(userId: string, id: string, mode: "download" | "inline" | "preview", range?: string) {
       const { row, blob } = await open(userId, id);
       if (mode === "preview") return filePreviewResponse(blob.stream, row.name, row.sizeBytes, disposition(row.name, false));
-      return new Response(blob.stream, {
-        headers: {
-          ...fileContentSafetyHeaders,
-          "content-type": row.mediaType + (isArtifactText(row.mediaType) ? "; charset=utf-8" : ""),
-          "content-length": String(row.sizeBytes),
-          "content-disposition": disposition(row.name, mode === "inline" && row.sizeBytes <= ARTIFACT_INLINE_MAX_BYTES && isInlineArtifactMedia(row.mediaType)),
-          "cache-control": "private, no-store",
-        },
+      const isVideo = isInlineArtifactMedia(row.mediaType, "video");
+      const isVisual = row.operationKey.startsWith(VISUAL_MEDIA_OPERATION_PREFIX);
+      const inlineLimit = isVisual && isVideo ? VISUAL_MEDIA_LIMITS.video : ARTIFACT_INLINE_MAX_BYTES;
+      const inline = mode === "inline" && row.sizeBytes <= inlineLimit && isInlineArtifactMedia(row.mediaType);
+      const ranges = inline && isVisual && (isVideo || isInlineArtifactMedia(row.mediaType, "audio"));
+      const requested = ranges && range ? mediaRange(range, row.sizeBytes) : undefined;
+      const headers = new Headers({
+        ...fileContentSafetyHeaders,
+        "content-type": row.mediaType + (isArtifactText(row.mediaType) ? "; charset=utf-8" : ""),
+        "content-length": String(row.sizeBytes),
+        "content-disposition": disposition(row.name, inline),
+        "cache-control": "private, no-store",
+        ...(ranges ? { "accept-ranges": "bytes" } : {}),
       });
+      if (requested === null) {
+        await blob.stream.cancel();
+        headers.set("content-range", `bytes */${row.sizeBytes}`);
+        headers.set("content-length", "0");
+        return new Response(null, { headers, status: 416 });
+      }
+      if (requested) {
+        const { start, end } = requested;
+        headers.set("content-range", `bytes ${start}-${end}/${row.sizeBytes}`);
+        headers.set("content-length", String(end - start + 1));
+        return new Response(rangeStream(blob.stream, start, end), { headers, status: 206 });
+      }
+      return new Response(blob.stream, { headers });
     },
   };
 }

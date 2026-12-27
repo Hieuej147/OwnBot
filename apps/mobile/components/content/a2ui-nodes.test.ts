@@ -1,18 +1,18 @@
 import type { A2uiRenderNode } from "@ownbot/contracts";
 import { expect, test, vi } from "vitest";
+import type { A2uiMediaResolution } from "@ownbot/contracts";
+import { ArtifactPlayer } from "./artifact-player";
+import { Media, MediaPlaceholder } from "./a2ui-blocks";
 import { A2uiNode } from "./a2ui-nodes";
 import { WebLink } from "./primitives";
 import { VideoPlayer } from "./video-player";
 
-const state = vi.hoisted(() => ({ failed: false }));
-vi.mock("react", async (load) => ({
-  ...await load<typeof import("react")>(),
-  useState: () => [state.failed, (failed: boolean) => { state.failed = failed; }],
-}));
+const media = vi.hoisted(() => ({ resolutions: [] as A2uiMediaResolution[], preview: false }));
+vi.mock("./visual-scope", () => ({ useVisualMedia: () => media }));
+vi.mock("./artifact-player", () => ({ ArtifactPlayer: () => null }));
 vi.mock("react-native", () => ({ Image: "Image", Pressable: "Pressable", ScrollView: "ScrollView", Text: "Text", View: "View" }));
-vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "9.9.9" } } }));
 vi.mock("../shared/icon", () => ({ Icon: () => null }));
-vi.mock("./a2ui-blocks", () => ({ ArtifactImage: () => null, CatalogBlock: () => null }));
+vi.mock("./a2ui-blocks", () => ({ Media: () => null, MediaPlaceholder: () => null, CatalogBlock: () => null }));
 vi.mock("./a2ui-form", () => ({}));
 const drafts = vi.hoisted(() => vi.fn());
 vi.mock("./html-view", () => ({ useDraftReply: () => drafts }));
@@ -30,34 +30,38 @@ test("shows an event's date and progress in Steps", () => {
   expect(JSON.stringify(view?.props.children)).toContain("Current");
 });
 
-test.each(["https", "http"])("renders a linked %s image and offers its link if loading fails", (scheme) => {
-  state.failed = false;
-  const url = `${scheme}://example.test/chart.png`;
-  const view = render({ id: "image", component: "Image", alt: "Sales chart", url });
-  const linkedImage = view!.type;
-  const image = linkedImage(view!.props);
-  expect(image.type).toBe("Image");
-  // Image hosts such as Wikimedia refuse the HTTP client's default user agent.
-  expect(image.props).toMatchObject({ source: { uri: url, headers: { "User-Agent": "OwnBot/9.9.9" } }, accessibilityLabel: "Sales chart", resizeMode: "contain" });
-  image.props.onError();
-  expect(linkedImage(view!.props)).toMatchObject({ type: WebLink, props: { label: "Sales chart", url } });
-});
-
-test("ignores non-HTTP image sources", () => {
-  expect(render({ id: "image", component: "Image", alt: "Local chart", url: "file:///chart.png" })).toBeNull();
-});
-
-test.each(["https://www.youtube.com/watch?v=example", "https://example.test/clip.mp4"])("keeps a video no player can frame as a link to %s", (url) => {
-  expect(render({ id: "video", component: "Video", url })?.props.children[1]).toMatchObject({
-    type: WebLink, props: { label: "Open video", url },
+test("routes an image through the artifact-only media renderer", () => {
+  const url = "https://media.example/chart.png";
+  expect(render({ id: "image", component: "Image", alt: "Sales chart", url })).toMatchObject({
+    type: Media, props: { image: { url, alt: "Sales chart" } },
   });
+});
+
+test.each(["https://www.youtube.com/watch?v=example", "https://media.example/clip.mp4"])("shows an unresolved video with its source link", (url) => {
+  const block = render({ id: "video", component: "Video", url })!;
+  const [fallback, source] = block.type(block.props).props.children;
+  expect(fallback).toMatchObject({ type: MediaPlaceholder, props: { title: "Video" } });
+  expect(source).toMatchObject({ type: WebLink, props: { label: "Source", url } });
+});
+
+test("passes a proxied video to the player by artifact ID", () => {
+  const url = "https://media.example/clip.mp4";
+  const artifactId = crypto.randomUUID();
+  media.resolutions = [{ url, kind: "video", artifactId }];
+  try {
+    const block = render({ id: "video", component: "Video", url })!;
+    const [player, source] = block.type(block.props).props.children;
+    expect(player).toMatchObject({ type: ArtifactPlayer, props: { id: artifactId, kind: "video" } });
+    expect(source).toMatchObject({ type: WebLink, props: { url } });
+  } finally { media.resolutions = []; }
 });
 
 test.each([
   ["https://www.youtube.com/watch?v=aqz-KE-bpKQ", "https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ"],
   ["https://vimeo.com/12345", "https://player.vimeo.com/video/12345?dnt=1"],
 ])("plays a %s video in its privacy-enhanced player", (url, embed) => {
-  expect(render({ id: "video", component: "Video", url })).toMatchObject({ type: VideoPlayer, props: { embed, url } });
+  const block = render({ id: "video", component: "Video", url })!;
+  expect(block.type(block.props)).toMatchObject({ type: VideoPlayer, props: { embed, url } });
 });
 
 test("follow-up chips place their reply in the composer", () => {

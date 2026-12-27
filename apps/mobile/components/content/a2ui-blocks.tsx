@@ -1,4 +1,4 @@
-import { ARTIFACT_INLINE_MAX_BYTES, comparisonColumns, isArtifactImage, type A2uiFlow, type A2uiImage,
+import { ARTIFACT_INLINE_MAX_BYTES, a2uiMediaSource, comparisonColumns, isArtifactImage, type A2uiFlow, type A2uiImage,
   type A2uiImageGallery, type a2uiCatalog } from "@ownbot/contracts";
 import { layoutFlow } from "@ownbot/client-core";
 import { useQuery } from "@tanstack/react-query";
@@ -13,6 +13,7 @@ import { Icon } from "../shared/icon";
 import { Button } from "../shared/button";
 import { ChartView, Trend } from "./a2ui-chart";
 import { DataTable } from "./data-table";
+import { useVisualMedia } from "./visual-scope";
 import { Disclosure, WebLink } from "./primitives";
 
 export function Title({ title }: { title: string }) {
@@ -39,13 +40,25 @@ export function ArtifactImage({ id, alt }: { id: string; alt: string }) {
   });
   return image.data
     ? <Image accessible accessibilityLabel={alt} source={{ uri: image.data }} resizeMode="contain" className="h-40 w-full" />
-    : <Text className="text-muted-foreground">{alt}</Text>;
+    : <MediaPlaceholder alt={alt} loading={!image.isError} />;
+}
+
+export function MediaPlaceholder({ title, alt, loading }: { title?: string | undefined; alt?: string | undefined; loading?: boolean }) {
+  const { preview } = useVisualMedia();
+  return <View className="gap-1">
+    {title && <Text className="text-muted-foreground">{title}</Text>}
+    {alt && <Text className="text-muted-foreground">{alt}</Text>}
+    {preview || loading ? <View accessible accessibilityLabel="Loading media" className="h-24 rounded-md bg-muted" />
+      : <Text className="text-muted-foreground">Could not load this media</Text>}
+  </View>;
 }
 
 export function Media({ image, link }: { image?: A2uiImage | undefined; link?: { label: string; url: string } | undefined }) {
+  const { resolutions } = useVisualMedia();
+  const { artifactId, source } = a2uiMediaSource(resolutions, "image", image ?? {});
   return <>
-    {image && ("artifactId" in image ? <ArtifactImage id={image.artifactId} alt={image.alt} />
-      : <WebLink label={image.alt} url={image.url} />)}
+    {image && (artifactId ? <ArtifactImage id={artifactId} alt={image.alt} /> : <MediaPlaceholder alt={image.alt} />)}
+    {source && source.url !== link?.url && <WebLink {...source} />}
     {link && <WebLink {...link} />}
   </>;
 }
@@ -100,11 +113,10 @@ function FlowView({ data }: { data: A2uiFlow }) {
 export function ImageGallery({ data }: { data: A2uiImageGallery }) {
   const [selected, setSelected] = useState(0);
   const index = Math.min(selected, data.items.length - 1);
-  const { artifactId, alt, caption, source } = data.items[index]!;
+  const { caption, source, ...image } = data.items[index]!;
   return <View className="gap-2">
     <Title title={data.title} />
-    <ArtifactImage id={artifactId} alt={alt} />
-    {source && <WebLink {...source} />}
+    <Media image={image} link={source} />
     <Text className="text-foreground">{caption}</Text>
     {data.items.length > 1 && <View className="flex-row flex-wrap items-center gap-2">
       <Button label="Previous image" secondary disabled={index === 0} onPress={() => setSelected(index - 1)} />

@@ -1,7 +1,7 @@
 import type { userComputerForRun } from "../services/user-computer-gateway.ts";
 import { userComputerTurnNote, type UserComputerTurnState } from "./user-computer-turn.ts";
 import { getProviderNativeToolMode, getProviderAccount, getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
-import { computerTurnLane, supportsOwnBotOnly, type ProviderNativeToolMode } from "@ownbot/contracts";
+import { VISUAL_MEDIA_LIMITS, computerTurnLane, supportsOwnBotOnly, type ProviderNativeToolMode } from "@ownbot/contracts";
 import { taskContext, taskReportsContext } from "./task-context.ts";
 import { taskNoticeGateway } from "./task-notice-policy.ts";
 import { createTaskNoticeReply } from "./task-notice-reply.ts";
@@ -11,6 +11,7 @@ import type { AttachmentStorage } from "../services/attachment-delivery.ts";
 import { toolPolicyMode } from "../gateway/mode.ts";
 import { createRunPersistence } from "./run-persistence.ts";
 import { createReplyAttachments } from "./reply-attachments.ts";
+import { createVisualMediaResolver } from "./visual-media.ts";
 import { createUiShowRun } from "./ui-show.ts";
 import { createRichUiPreview } from "./rich-ui-preview.ts";
 import { createFrameGate } from "./frame-gate.ts";
@@ -459,13 +460,6 @@ function playRun(
   const { toolArgs, storedArguments, argsStored, argsFit, releaseToolCalls, privateArgs, forgetPrivateArgs } = createToolArguments();
   let preview: ReturnType<typeof createRichUiPreview> | undefined;
   const attachmentStorage = deps.attachmentStorage;
-  const ui = createUiShowRun({
-    db, userId: actorId, threadId: thread.id, botName: input.bot.name ?? "Assistant",
-    ...(attachmentStorage?.store ? { pages: {
-      store: attachmentStorage.store, maxBytes: attachmentStorage.maxBytes, botId: thread.botId, threadId: thread.id, runId,
-      signal: AbortSignal.any([signal, stop.signal]),
-    } } : {}),
-  });
 
   const logged = (frames: readonly BaseEvent[]) => frames.map((frame) => loggedFrame(runId, frame));
   const projectMessages = createRunMessageProjection();
@@ -566,6 +560,25 @@ function playRun(
     redeem: (permit) => baseGateway.redeem(permit),
   } : baseGateway;
   const gateway = taskNotice ? taskNoticeGateway(fencedGateway) : fencedGateway;
+  const mediaComputer = !remote && attachmentStorage?.sandbox;
+  const resolveMedia = mediaComputer && attachmentStorage?.store && deps.lease ? createVisualMediaResolver({
+    db, store: attachmentStorage.store, maxBytes: attachmentStorage.maxBytes, memberMaxBytes: attachmentStorage.memberMaxBytes,
+    scope: actionScope, gateway, signal: toolSignal, lease: deps.lease,
+    fetch: (media, permit, signal, save) => mediaComputer.run({
+      ...actionScope, signal, ttlMs: VISUAL_MEDIA_LIMITS.timeoutMs, reuseAgent: true, runLease: deps.lease,
+    }, permit, async ({ provider, computer, context }) => {
+      if (!provider.fetchVisualMedia) throw new Error("Media downloads are unavailable on this computer.");
+      return save(await provider.fetchVisualMedia(computer, media, permit, context));
+    }),
+  }) : undefined;
+  const ui = createUiShowRun({
+    ...(resolveMedia ? { resolveMedia } : {}),
+    db, userId: actorId, threadId: thread.id, botName: input.bot.name ?? "Assistant",
+    ...(attachmentStorage?.store ? { pages: {
+      store: attachmentStorage.store, maxBytes: attachmentStorage.maxBytes, botId: thread.botId, threadId: thread.id, runId,
+      signal: toolSignal,
+    } } : {}),
+  });
 
   /**
    * Answers the calls the run resumes, each with a TOOL_CALL_RESULT of this run:

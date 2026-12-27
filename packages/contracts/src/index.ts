@@ -79,3 +79,6 @@ export { untrustedJson } from "./untrusted-json.ts";
 
 export * from "./user-computer.ts";
 export * from "./prometheus.ts";
+
+export * from "./video-embed.ts";
+export * from "./visual-media.ts";

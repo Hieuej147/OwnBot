@@ -1,9 +1,12 @@
 import { isValidElement, type ReactElement } from "react";
 import { expect, test, vi } from "vitest";
-import { ArtifactImage, CatalogBlock, ImageGallery } from "./a2ui-blocks";
+import type { A2uiMediaResolution } from "@ownbot/contracts";
+import { ArtifactImage, CatalogBlock, ImageGallery, Media, MediaPlaceholder } from "./a2ui-blocks";
 import { Disclosure, WebLink } from "./primitives";
 
 const state = vi.hoisted(() => ({ index: 0, width: undefined as number | undefined }));
+const media = vi.hoisted(() => ({ resolutions: [] as A2uiMediaResolution[], preview: false }));
+vi.mock("./visual-scope", () => ({ useVisualMedia: () => media }));
 vi.mock("react", async (load) => ({
   ...await load<typeof import("react")>(),
   useState: (initial?: number) => initial === undefined
@@ -82,13 +85,41 @@ test("uses an artifact image and a user-opened source link for the selected gall
   const source = { label: "Trail guide", url: "https://example.test/trail" };
   const data = { title: "Trail", items: ids.map((artifactId, index) =>
     ({ artifactId, alt: `Bridge ${index + 1}`, caption: `Stop ${index + 1}`, source })) };
-  const before = elements(ImageGallery({ data }));
+  const slide = () => {
+    const gallery = elements(ImageGallery({ data }));
+    const image = gallery.find((element) => element.type === Media)!;
+    return [...gallery, ...elements(Media(image.props as Parameters<typeof Media>[0]))];
+  };
+  const before = slide();
   expect(before.find((element) => element.type === ArtifactImage)?.props).toEqual({ id: ids[0], alt: "Bridge 1" });
   expect(before.find((element) => element.type === WebLink)?.props).toEqual(source);
   const next = before.find((element) => element.props.label === "Next image");
   expect(next?.props.disabled).toBe(false);
   (next?.props.onPress as () => void)();
-  const after = elements(ImageGallery({ data }));
+  const after = slide();
   expect(after.find((element) => element.type === ArtifactImage)?.props).toEqual({ id: ids[1], alt: "Bridge 2" });
   expect(after.some((element) => element.props.children === "Stop 2")).toBe(true);
+});
+
+test("uses the proxied image ID and keeps the linked source for the viewer", () => {
+  const image = { url: "https://media.example/bridge.png", alt: "Bridge" };
+  const artifactId = crypto.randomUUID();
+  media.resolutions = [{ kind: "image", url: image.url, artifactId }];
+  try {
+    const rendered = elements(Media({ image }));
+    expect(rendered.find((element) => element.type === ArtifactImage)?.props).toEqual({ id: artifactId, alt: image.alt });
+    expect(rendered.find((element) => element.type === WebLink)?.props).toEqual({ label: "Source", url: image.url });
+  } finally { media.resolutions = []; }
+});
+
+test("shows a media skeleton in previews and a failure message in committed visuals", () => {
+  const unresolved = Media({ image: { url: "https://media.example/bridge.png", alt: "Bridge" } });
+  const placeholder = elements(unresolved).find((element) => element.type === MediaPlaceholder)!;
+  expect(elements(unresolved).some((element) => element.type === "Image" || element.type === ArtifactImage)).toBe(false);
+  expect(placeholder.props).toEqual({ alt: "Bridge" });
+  media.preview = true;
+  try {
+    expect(elements(MediaPlaceholder({ alt: "Bridge" })).some((element) => element.props.accessibilityLabel === "Loading media")).toBe(true);
+  } finally { media.preview = false; }
+  expect(elements(MediaPlaceholder({ alt: "Bridge" })).some((element) => element.props.children === "Could not load this media")).toBe(true);
 });
