@@ -2,6 +2,8 @@
 
 Set `SANDBOX_PROVIDER=kubernetes` on the API and worker to run computers as pods. Use `SANDBOX_COMPUTER_MODE=private` for private computers or `team` to mount read-only Team files on the owner’s eligible computers. Both use the service account in the manifests or a trusted `KUBECONFIG`. The standard single-server deployment continues to use the Docker supervisor when Docker computers are enabled.
 
+Follow the [two-node Kubernetes runbook](self-host-kubernetes-cluster.md) to pair a Contabo k3s server with an Oracle Cloud Ampere agent over WireGuard.
+
 ## Prepare k3s and storage
 
 1. Install a pinned k3s release on the first server using the [k3s quick-start guide](https://docs.k3s.io/quick-start) and containerd. The server needs a routed IPv4 pod network, an IPv4 Service CIDR, and reachable Postgres. Keep k3s's network policy controller enabled when using its default Flannel setup.
@@ -68,6 +70,45 @@ The terminal and governed shell and file tools are available independently of th
 Join a new k3s agent using the server URL and the join credential stored by your deployment. Install the gVisor runtime and node firewall, label the node after verification, and update any CIDR policy that must cover the node before scheduling computers. [K3s agent setup](https://docs.k3s.io/cli/agent)
 
 For maintenance, cordon the node and use OwnBot to stop its computers after active work finishes. Then run `kubectl drain NODE --ignore-daemonsets --delete-emptydir-data`. The bare sandbox pods are intentionally unmanaged. If the drain reports one, verify its owner, finish or stop the work, and remove it through the provider. Uncordon the node after maintenance. PVC-backed workspace state remains with its storage class. A local PVC stays on the original node and cannot be moved by this provider.
+
+## Back up and update
+
+Run these commands from the OwnBot checkout on one maintenance host with Python 3.10 or later and an operator kubeconfig. The account needs permission to apply the site overlay, watch Deployment rollouts, exec into workers, and manage maintenance Jobs and read claims and pods in both namespaces. Workspace recovery also needs permission to patch the selected PVC annotations. Keep Secret provisioning separate from this overlay. For the release overlay layout and edge requirements, see [Kubernetes operator setup](../infra/kubernetes/README.md#back-up-and-update).
+
+```bash
+OVERLAY=/srv/ownbot-k8s
+BACKUPS=/srv/ownbot-backups
+export OWNBOT_BACKUP_AGE_RECIPIENTS_FILE=/etc/ownbot/backup-recipients.txt
+
+python3 -B infra/kubernetes/ops.py --overlay "$OVERLAY" backup --backup-dir "$BACKUPS"
+python3 -B infra/kubernetes/ops.py --overlay "$OVERLAY" check
+python3 -B infra/kubernetes/ops.py --overlay "$OVERLAY" update v0.2.3 --backup-dir "$BACKUPS"
+```
+
+Choose an actual published version for `update`. `apply` also accepts an optional version and defaults to the latest stable release. The updater uses the Compose manifest parser and checks the five GHCR version tags and digest-qualified references. Use the same context, overlay and state file for subsequent operations. Keep the local state file out of the resources applied to Kubernetes.
+
+An update waits up to 30 minutes for active runs by default, takes a local backup, runs the production migration command in the new app image, and checks the API, worker, gateway when installed, and edge rollouts. New computer and proxy pods use the new ConfigMap pins. Stop existing computers through OwnBot during maintenance if they must all switch together. If the switch fails, the tool reapplies the previous pins and attempts to release its drain. Run `python3 -B infra/kubernetes/ops.py --overlay "$OVERLAY" rollback` to recover an interrupted switch or finish drain cleanup. Review the release migration notes before updating. An image rollback leaves database migrations in place.
+
+### Take and retain a backup
+
+The Postgres client Job reads `DATABASE_URL` from `ownbot-secrets`. The default client is the Postgres 16 image used by Compose. For a newer external Postgres server, specify a compatible digest-pinned image with `--postgres-image` before the subcommand. Use a pgvector Debian image with the PostgreSQL client tools and GNU tar. Ensure that the Job can reach the database and that the connection's TLS requirements can be met from the Job.
+
+The snapshot includes the database dump and provisioned gateway and edge claims. Add `--include-workspaces` to include this deployment's computer workspace, revision, and desktop claims. Pause writes to backed-up PVCs for a consistent archive. Stop computers through OwnBot before taking workspace backups. The tool mounts each claim read-only in its own Job. Stop its consumer first if the storage driver requires exclusive attachment. Back up external artifact storage such as Garage, Team files, direct CLI homes, runtime inputs, Kubernetes Secrets, and the PVC definitions through their own workflows.
+
+Each completed snapshot has a `SHA256SUMS` file. Set the recipients file as shown above or pass `--recipients` to encrypt the snapshot with `age`. Store the corresponding identity separately. With no recipients, the backup directory contains plaintext database and credential data. Use a private backup destination with enough room for staged plaintext and, when configured, encrypted data.
+
+### Restore a backup
+
+Block incoming requests and stop all writers to the target database and backed-up claims. Scale the API and worker to zero and wait for their pods to stop before restoring to an empty external database. Stop the gateway, edge and computers that mount any destination claim. Provision empty PVCs with the same names and, for workspace claims, the original OwnBot labels and scope annotations. Keep the workloads stopped until the whole restore has been verified.
+
+An in-place database restore can also run while the API and worker are up under an existing host drain with zero active runs. Keep incoming requests and other database writers blocked for the entire maintenance window. This mode replaces dumped database objects in a single transaction, retaining the destination's drain until the operator releases it. Use an empty database with the workloads scaled down when recovering across schema versions. Both modes require empty destination PVCs.
+
+```bash
+python3 -B infra/kubernetes/ops.py --overlay "$OVERLAY" restore \
+  /srv/ownbot-backups/ownbot-YYYYMMDDTHHMMSSZ-ID --identity /etc/ownbot/backup-identity.txt
+```
+
+Use the completed snapshot directory. Supply `--identity` for encrypted snapshots. Restore verifies the snapshot before writing and refuses unrecognized claims. The database transaction and PVC writes complete independently. If restore fails after a write, keep the workloads stopped and prepare empty destinations before retrying.
 
 ## Disposable cluster
 
