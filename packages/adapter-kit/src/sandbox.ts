@@ -1,5 +1,5 @@
-import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
-import type { AgentRelayResponse, AgentStdioFailure, AgentStdioOutput, ComputerError, EgressPolicy, FileEntry, ProcessFrame, SandboxAuthority, SandboxProfile, StopRequest } from "@ownbot/contracts";
+import { KUBERNETES_CLI_SIGNIN_UNAVAILABLE, PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
+import type { ComputerProviderKind, AgentRelayResponse, AgentStdioFailure, AgentStdioOutput, ComputerError, EgressPolicy, FileEntry, ProcessFrame, SandboxAuthority, SandboxProfile, StopRequest } from "@ownbot/contracts";
 import type { ActionPermit } from "./interfaces.ts";
 import type { DesktopDispatch, DesktopResult } from "@ownbot/contracts";
 import type { NativeSkillSnapshot } from "@ownbot/contracts";
@@ -10,7 +10,7 @@ import type { CommandJobStatus, SupervisorJobRequest, WorkspaceRequest } from "@
  * preparation. The port streams command results and provides file, desktop and stop operations.
  */
 
-export type ComputerKind = "docker" | "fake" | "none";
+export type ComputerKind = ComputerProviderKind | "none";
 
 /** A bot's computer as the provider knows it. Holds no token or endpoint: it may reach logs and the database. */
 export interface ComputerRef {
@@ -54,6 +54,8 @@ export interface ProvisionRequest {
   botId: string;
   /** sha256 of (deployment, user, bot): what the supervisor labels and checks ownership by. */
   ownerKey: string;
+  /** Kubernetes chooses the owner or member runtime before looking up the pod. */
+  requiredRuntime?: "owner" | "member";
   sharedWorkspace?: true;
   memberComputer?: true;
   /** Team machine identity and the shared mount authorized by the actor's Team bot access. */
@@ -106,12 +108,14 @@ export class AgentStdioError extends Error {
 
 /** No computer can be reached (provider none, Docker or the supervisor down): nothing ran. Fixed message. */
 export class SandboxUnavailableError extends Error {
-  constructor(readonly reason?: "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_private_only" | "backup_failed") {
+  constructor(readonly reason?: "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_private_only" | "backup_failed" | "kubernetes_takeover_unavailable" | "kubernetes_cli_signin_unavailable") {
     super(reason === "egress_firewall_required" ? PROVIDER_RUN_ERROR_MESSAGES.egressFirewallRequired
       : reason === "skills_snapshot_invalid" ? PROVIDER_RUN_ERROR_MESSAGES.skillsSnapshotInvalid
       : reason === "provider_config_invalid" ? PROVIDER_RUN_ERROR_MESSAGES.providerConfigInvalid
       : reason === "provider_not_installed" ? PROVIDER_RUN_ERROR_MESSAGES.notInstalled
       : reason === "provider_private_only" ? PROVIDER_RUN_ERROR_MESSAGES.providerPrivateOnly
+      : reason === "kubernetes_takeover_unavailable" ? "Agent-requested desktop takeover is unavailable on Kubernetes."
+      : reason === "kubernetes_cli_signin_unavailable" ? KUBERNETES_CLI_SIGNIN_UNAVAILABLE
       : PROVIDER_RUN_ERROR_MESSAGES.sandboxUnavailable);
     this.name = "SandboxUnavailableError";
   }
@@ -172,6 +176,18 @@ export interface SandboxProvider {
 /** The sandbox wire contracts adapters need (adapters depend on adapter-kit only). */
 export {
   CommandJobStatusSchema,
+  SupervisorJobRequestSchema,
+  WorkspaceRequestSchema,
+  WorkspaceRevisionsSchema,
+  OwnerFileListSchema,
+  WORKSPACE_PREVIEW_MAX_BYTES,
+  TEAM_COMPUTER_BOTS,
+  TEAM_COMPUTER_SHARED,
+  CLAUDE_SKILL_PLUGIN_NAME,
+  CLAUDE_SKILLS_PATH,
+  NativeSkillSnapshotSchema,
+  PROVIDER_SKILLS_MODE,
+  ProviderIdSchema,
   WORKSPACE_OPERATION_TIMEOUT_MS,
   type SupervisorJobRequest,
   type WorkspaceRequest,
@@ -195,6 +211,7 @@ export {
   ComputerHealthSchema,
   SupervisorErrorSchema,
   EnsureResponseSchema,
+  EgressPolicySchema,
   InventoryEntrySchema,
   ListResponseSchema,
   ProcessFrameSchema,
@@ -215,5 +232,7 @@ export {
   type DesktopDispatch,
   type DesktopOperation,
 } from "@ownbot/contracts";
-export { signSupervisorRequest } from "../../contracts/src/sandbox-supervisor.node.ts";
+export { logEvent } from "../../contracts/src/logging/logger.ts";
+export { skillContentDigest, skillsDigest, verifySkillPackage } from "../../contracts/src/skills.node.ts";
+export { computerOwnerKey, signSupervisorRequest, teamComputerKey } from "../../contracts/src/sandbox-supervisor.node.ts";
 export { desktopKey, sealDesktopFill, signDesktopOperation } from "../../contracts/src/sandbox-desktop.node.ts";

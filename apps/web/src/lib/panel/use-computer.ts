@@ -120,8 +120,13 @@ export function useComputer(botId: string) {
         });
       }
       return canCommit() ? next ?? undefined : undefined;
-    } catch {
+    } catch (error) {
       if (!canCommit()) return;
+      if (error instanceof ApiError && typeof error.body === "object" && error.body !== null &&
+          "error" in error.body && error.body.error === "kubernetes_takeover_unavailable") {
+        setError("Agent-requested desktop takeover is unavailable on Kubernetes.");
+        return;
+      }
       if (action === "refresh" && current?.mode === "control") {
         try {
           const view = await viewScreenIfAttached(botId);

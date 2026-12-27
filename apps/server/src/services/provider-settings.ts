@@ -39,6 +39,7 @@ export function createProviderSettings(
   },
   // With the model gateway, owner credential edits hold the gateway's refresh lease so only one writer changes the home.
   credentialLease?: <T>(provider: OwnerGatewayProvider, edit: () => Promise<T>) => Promise<T>,
+  kubernetesSignIn?: () => never,
 ) {
   const conflict = () => new ProviderSettingsError("provider_conflict");
   const unavailable = () => new ProviderSettingsError("provider_unavailable");
@@ -98,7 +99,9 @@ export function createProviderSettings(
       return result.data;
     },
     async list() {
-      if (!options) return { providers: ProviderIdSchema.options.map((id): ProviderSetting => ({ id, version: null, status: "unavailable", versions: [], acceptsKey: false })) };
+      if (!options) return { providers: ProviderIdSchema.options.map((id): ProviderSetting => ({ id, version: null, status: "unavailable", versions: [], acceptsKey: false,
+        ...(kubernetesSignIn ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
+      })) };
       const access = options.account;
       const id = await access?.ownerId();
       const before = access && id ? await listProviderAccounts(access.db, id) : [];
@@ -140,6 +143,7 @@ export function createProviderSettings(
       return result.data;
     },
     async command(id: keyof typeof PROVIDER_NAMES, command: ProviderCommand) {
+      if (authCommands.has(command.action)) kubernetesSignIn?.();
       return ownerCommand(id, command, async () => {
         const provider = OwnerGatewayProviderSchema.safeParse(id);
         const apply = () => request(`/providers/${id}`, command);

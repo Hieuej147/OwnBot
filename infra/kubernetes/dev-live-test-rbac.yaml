@@ -1,0 +1,47 @@
+# Disposable-cluster fixture only (dev-cluster.sh test). Not part of the Kustomize base.
+# The live test reads RuntimeClasses and runs a private HTTP pod in the control namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ownbot-live-test-runtimeclasses
+rules:
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ownbot-live-test-runtimeclasses
+subjects:
+  - kind: ServiceAccount
+    name: ownbot-controller
+    namespace: ownbot
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ownbot-live-test-runtimeclasses
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ownbot-live-test-fixture
+  namespace: ownbot
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ownbot-live-test-fixture
+  namespace: ownbot
+subjects:
+  - kind: ServiceAccount
+    name: ownbot-controller
+    namespace: ownbot
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ownbot-live-test-fixture

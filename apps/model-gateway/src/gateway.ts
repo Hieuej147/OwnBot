@@ -1,3 +1,4 @@
+import { createServer as createTlsServer, type ServerOptions as TlsServerOptions } from "node:https";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -202,6 +203,7 @@ export function createModelGateway(options: {
   authorize(scope: OwnerProviderRunScope, admit?: boolean): Promise<boolean>;
   authorizeProbe?(scope: OwnerProviderRunScope): Promise<boolean>;
   fetchUpstream?: typeof fetch;
+  tls?: Pick<TlsServerOptions, "key" | "cert">;
 }) {
   const fetchUpstream = options.fetchUpstream ?? fetch;
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -349,7 +351,9 @@ export function createModelGateway(options: {
     }
   }
 
-  return createServer({ requestTimeout: 30_000, headersTimeout: 5_000, maxHeaderSize: 16 * 1024 }, (request, response) => {
+  const limits = { requestTimeout: 30_000, headersTimeout: 5_000, maxHeaderSize: 16 * 1024 };
+  const handler = (request: IncomingMessage, response: ServerResponse) => {
     void handle(request, response).catch(() => error(response, 502));
-  });
+  };
+  return options.tls ? createTlsServer({ ...limits, ...options.tls }, handler) : createServer(limits, handler);
 }

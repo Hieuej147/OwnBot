@@ -29,9 +29,12 @@ export interface PersonalProviderExecutor {
   usage(id: ProviderId, home: PersonalProviderHome): Promise<ProviderUsageWindow[]>;
 }
 
-export function createPersonalProviderExecutor(options?: { url: string; token: string; fetch?: typeof fetch }): PersonalProviderExecutor {
+export function createPersonalProviderExecutor(options?: { url: string; token: string; fetch?: typeof fetch }, kubernetesSignIn?: () => never): PersonalProviderExecutor {
   async function request(path: string, command?: PersonalProviderExecutorCommand | PersonalProviderHome) {
-    if (!options) throw unavailable();
+    if (!options) {
+      kubernetesSignIn?.();
+      throw unavailable();
+    }
     const response = await (options.fetch ?? fetch)(new URL(path, options.url), {
       method: command ? "POST" : "GET",
       headers: { authorization: `Bearer ${options.token}`, ...(command ? { "content-type": "application/json" } : {}) },
@@ -69,10 +72,11 @@ export function createPersonalProviderExecutor(options?: { url: string; token: s
   };
 }
 
-export function createPersonalProviders({ db, executor, signingKey, ownerCatalog, now = Date.now }: {
+export function createPersonalProviders({ db, executor, signingKey, ownerCatalog, kubernetesSignIn, now = Date.now }: {
   db: Db;
   executor: ReturnType<typeof createPersonalProviderExecutor>;
   signingKey: string;
+  kubernetesSignIn?: (() => never) | undefined;
   /** The models the owner's account offers through the model gateway. */
   ownerCatalog: (provider: ModelGatewayProvider, mode?: ModelGatewayMode) => Promise<ProviderModels | undefined>;
   now?: () => number;
@@ -150,6 +154,7 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
       return { windows };
     },
     async start(actor: Actor, provider: ProviderId) {
+      kubernetesSignIn?.();
       return db.transaction(async (tx) => {
         const scope = { userId: actor.userId, provider };
         let account = (await lockProviderAccount(tx, scope, true))!;

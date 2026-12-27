@@ -2531,6 +2531,7 @@ export const botComputers = pgTable(
     foreignKey({ columns: [table.botId], foreignColumns: [bots.id] }).onDelete("cascade"),
     foreignKey({ columns: [table.userId], foreignColumns: [users.id] }).onDelete("cascade"),
     check("bot_computers_state_check", oneOf(table.state, COMPUTER_STATES)),
+    // Keep persisted provider names aligned with the sandbox lifecycle.
     check("bot_computers_provider_kind_check", oneOf(table.providerKind, COMPUTER_PROVIDER_KINDS)),
     check("bot_computers_generation_check", sql`${table.generation} >= 0 and ${table.fence} >= 0`),
     check("bot_computers_lease_check", sql`(${table.leaseOwner} is null) = (${table.leaseUntil} is null)`),

@@ -13,6 +13,7 @@ import { readBootstrapKey } from "./bootstrap-key.ts";
 import { connectDesktop } from "./desktop.ts";
 import { probeShellIsolation } from "./shell.ts";
 import { ensureTerminalRunDirectory } from "./terminal.ts";
+import { computerOffline } from "./offline-probe.ts";
 
 const PORT = 4100;
 
@@ -32,21 +33,6 @@ function defaultGateway(): string | null {
   return null;
 }
 
-/** Whether a TCP connection to host:port fails without an answer from it (timeout or no route). */
-function blocked(host: string, port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = connect({ host, port, timeout: 1_500 });
-    const done = (result: boolean) => {
-      socket.destroy();
-      resolve(result);
-    };
-    socket.on("connect", () => done(false));
-    socket.on("timeout", () => done(true));
-    // A refusal is an answer: that host is reachable.
-    socket.on("error", (error: NodeJS.ErrnoException) => done(error.code !== "ECONNREFUSED"));
-  });
-}
-
 /** Whether a TCP connection to host:port is accepted (bounded). */
 function reachable(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -59,17 +45,6 @@ function reachable(host: string, port: number): Promise<boolean> {
     socket.on("timeout", () => done(false));
     socket.on("error", () => done(false));
   });
-}
-
-/**
- * The computer has no direct route out: a public address and the network's gateway (the host) are
- * not reachable; its only way out is its own egress proxy. Checked at startup; the worker
- * refuses a computer that is not (prepare).
- */
-async function offline(): Promise<boolean> {
-  const gateway = defaultGateway();
-  const probes = [blocked("1.1.1.1", 443), blocked("8.8.8.8", 53), ...(gateway ? [blocked(gateway, 22), blocked(gateway, 4300)] : [])];
-  return (await Promise.all(probes)).every(Boolean);
 }
 
 async function main(): Promise<void> {
@@ -93,11 +68,12 @@ async function main(): Promise<void> {
   if (team) {
     if (!isSameMountedDirectory(rootFd, SANDBOX_WORKSPACE, `${TEAM_COMPUTER_BOTS}/${botId}`)) throw new Error("Team workspace mount is invalid");
     if (process.env.OWNBOT_TEAM_SHARED === "1") accessSync(TEAM_COMPUTER_SHARED, constants.R_OK | constants.W_OK | constants.X_OK);
+    if (process.env.OWNBOT_TEAM_READ_ONLY === "1") accessSync(TEAM_COMPUTER_SHARED, constants.R_OK | constants.X_OK);
   }
   const workspace = createWorkspace(guard, rootFd);
   ensureTerminalRunDirectory();
   const shellIsolation = probeShellIsolation();
-  const isOffline = process.env.OWNBOT_WEB_ACCESS !== "true" && await offline();
+  const isOffline = process.env.OWNBOT_WEB_ACCESS !== "true" && await computerOffline({ gateway: defaultGateway(), nodeIp: process.env.OWNBOT_KUBERNETES_NODE_IP || undefined });
   // The supervisor starts the desktop on first use, then asks this process to attach to it.
   let screen: Record<ScreenMode, string> | undefined;
   let attaching: Promise<boolean> | undefined;

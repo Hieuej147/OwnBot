@@ -25,6 +25,7 @@ Read [Architecture](docs/overview.md) for the system map and [Development](docs/
 | `packages/contracts` | Shared wire schemas. [Contract rules](packages/contracts/AGENTS.md) |
 | `apps/supervisor`, `apps/agent-computer` | Host-side orchestration and the isolated runtime. [Supervisor rules](apps/supervisor/AGENTS.md), [Computer rules](apps/agent-computer/AGENTS.md) |
 | `packages/agent-kit` | Python remote agent library. [Agent Kit rules](packages/agent-kit/AGENTS.md) |
+| `infra/kubernetes` | Kubernetes sandbox and control-plane deployment. [Kubernetes manifests](infra/kubernetes/README.md) |
 | `packages/testkit`, `infra/compose` | Test fixtures and harnesses, and [production deployment](infra/compose/README.md). |
 
 ## Code and tests

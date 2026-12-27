@@ -1,4 +1,4 @@
-import { PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
+import { KUBERNETES_CLI_SIGNIN_UNAVAILABLE, PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
 import { ownerUsageText, personalProviderRow } from "@ownbot/client-core";
 import { useEffect, useState } from "react";
 import { answerPersonalProvider, cancelPersonalProvider, disconnectPersonalProvider, pollPersonalProvider, startPersonalProvider } from "../../lib/providers/personal";
@@ -98,6 +98,8 @@ export default function WorkspaceProvidersPage() {
   return <PageShell title="Providers" description="Provider access for your workspace." onOpenSidebar={openSidebar}>
     {providers.isPending ? <p role="status">Loading providers…</p> : providers.isError ? <p role="alert">Could not load providers.</p> :
       <SettingsGroup label="Workspace providers">
+        {providers.data.some(({ signInUnavailableReason }) => signInUnavailableReason) &&
+          <p className="px-4 py-3 text-sm text-muted-foreground">{KUBERNETES_CLI_SIGNIN_UNAVAILABLE}</p>}
         {providers.data.map((provider) => provider.personal && provider.personal !== "unavailable"
           ? <PersonalProviderRow key={provider.id} provider={provider} changed={providers.refetch} />
           : <WorkspaceAccessRow key={provider.id} provider={provider} />)}

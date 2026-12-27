@@ -246,7 +246,9 @@ export function strayProcesses(exclude: ReadonlySet<number> = terminalBridges): 
 export function shellJail(options: string[]): string[] {
   const jailed = process.env.NODE_ENV !== "test" || import.meta.url.startsWith("file:///opt/ownbot/");
   if (!jailed) return [];
-  return [SHELL_JAIL, ...options, ...(process.env.OWNBOT_TEAM_SHARED === "1" ? ["--write", TEAM_COMPUTER_SHARED] : []), "--"];
+  if (process.env.OWNBOT_TEAM_SHARED === "1") options.push("--write", TEAM_COMPUTER_SHARED);
+  if (process.env.OWNBOT_TEAM_READ_ONLY === "1") options.push("--read", TEAM_COMPUTER_SHARED);
+  return [SHELL_JAIL, ...options, "--"];
 }
 
 /** Programs expect TMPDIR to exist, and a command may have cleared the cache. */

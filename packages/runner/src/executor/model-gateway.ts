@@ -1,4 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { request as httpsRequest } from "node:https";
 import { request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
 import { ProviderModelsSchema, ModelGatewayProviderSchema, ModelGatewayModeSchema, PiGatewayBackendSchema, RunLeaseSchema, type ModelGatewayProvider, type ModelGatewayMode } from "@ownbot/contracts";
@@ -65,15 +67,25 @@ export function modelGatewaySettings(source = process.env) {
   if (!key || Buffer.byteLength(key) < 32 || !/^[a-z0-9-]{1,24}$/.test(deployment) || !socketPath.startsWith("/")) {
     throw new Error("Invalid model gateway configuration");
   }
-  return { key, deployment, socketPath };
+  const service = source.MODEL_GATEWAY_URL;
+  const caPath = source.MODEL_GATEWAY_CA_FILE;
+  let url: URL | undefined;
+  if (service) {
+    try { url = new URL(service); } catch { throw new Error("Invalid model gateway URL"); }
+    if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash || !caPath?.startsWith("/")) {
+      throw new Error("Invalid model gateway TLS configuration");
+    }
+  }
+  return { key, deployment, socketPath, url, caPath };
 }
 
-function send(socketPath: string, input: { method: string; path: string; headers?: Record<string, string>; body?: Buffer; signal: AbortSignal }) {
+function send(settings: NonNullable<ReturnType<typeof modelGatewaySettings>>, input: { method: string; path: string; headers?: Record<string, string>; body?: Buffer; signal: AbortSignal }) {
   return new Promise<Response>((resolve, reject) => {
-    const upstream = httpRequest({
-      socketPath, method: input.method, path: input.path, signal: input.signal, agent: false,
+    const options = {
+      method: input.method, path: input.path, signal: input.signal, agent: false,
       headers: { ...input.headers, ...(input.body ? { "content-length": String(input.body.length) } : {}) },
-    }, (response) => {
+    };
+    const receive = (response: import("node:http").IncomingMessage) => {
       const status = response.statusCode ?? 502;
       const headers = new Headers();
       for (const name of ["content-type", "retry-after"]) {
@@ -82,7 +94,10 @@ function send(socketPath: string, input: { method: string; path: string; headers
       }
       resolve(new Response(status === 204 || status === 304 ? null : Readable.toWeb(response) as ReadableStream, { status, headers }));
       if (status === 204 || status === 304) response.resume();
-    });
+    };
+    const upstream = settings.url
+      ? httpsRequest(settings.url, { ...options, ca: readFileSync(settings.caPath!) }, receive)
+      : httpRequest({ ...options, socketPath: settings.socketPath }, receive);
     upstream.once("error", reject);
     upstream.end(input.body);
   });
@@ -91,7 +106,7 @@ function send(socketPath: string, input: { method: string; path: string; headers
 export async function listModelGatewayCatalog(provider: ModelGatewayProvider, mode?: ModelGatewayMode) {
   const settings = modelGatewaySettings();
   if (!settings) return;
-  const response = await send(settings.socketPath, {
+  const response = await send(settings, {
     method: "GET", path: "/catalog/" + provider + (mode ? "/" + mode : ""), signal: AbortSignal.timeout(30_000),
     headers: { authorization: "Bearer " + modelGatewayServiceToken(settings.key, settings.deployment) },
   });
@@ -109,7 +124,7 @@ export async function openModelGateway(
   const settings = modelGatewaySettings();
   if (!settings) throw new Error("Model gateway is unavailable");
   const setupSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-  const discovered = await send(settings.socketPath, {
+  const discovered = await send(settings, {
     method: "POST", path: `/credential/${provider}/${mode}`, signal: setupSignal,
     headers: { authorization: "Bearer " + modelGatewayServiceToken(settings.key, settings.deployment) },
   });
@@ -122,7 +137,7 @@ export async function openModelGateway(
   if (mode !== "auto" && selected.mode !== mode) throw new Error("Owner provider credential is unavailable");
   const claims = { ...scope, deployment: settings.deployment, provider, mode: selected.mode, credentialRevision: selected.revision };
   if (!probe) {
-    const admitted = await send(settings.socketPath, {
+    const admitted = await send(settings, {
       method: "POST", path: "/admit", signal: setupSignal,
       headers: { authorization: "Bearer " + modelCapability(settings.key, { ...claims, action: "admit" }) },
     });
@@ -133,7 +148,7 @@ export async function openModelGateway(
     mode: selected.mode,
     piBackend: selected.piBackend,
     forward(request: { method: string; path: string; headers: Record<string, string>; body?: Buffer; signal: AbortSignal }) {
-      return send(settings.socketPath, {
+      return send(settings, {
         ...request, path: (probe ? "/probe" : "/inference") + request.path,
         headers: { ...request.headers, authorization: "Bearer " + modelCapability(settings.key, { ...claims, action: probe ? "probe" : "inference" }) },
       });

@@ -507,7 +507,7 @@ export const SupervisorErrorSchema = z.object({ error: z.enum(SUPERVISOR_ERRORS)
 export const COMPUTER_STATES = ["stopped", "booting", "running", "suspending", "suspended", "error"] as const;
 export type ComputerState = (typeof COMPUTER_STATES)[number];
 /** The providers a computer row may name ("none" never makes one). */
-export const COMPUTER_PROVIDER_KINDS = ["docker", "fake"] as const;
+export const COMPUTER_PROVIDER_KINDS = ["docker", "kubernetes", "fake"] as const;
 export type ComputerProviderKind = (typeof COMPUTER_PROVIDER_KINDS)[number];
 export type AgentRelayResponse = Extract<z.infer<typeof AgentStdioInputSchema>, { type: "mcp_response" }>;
 

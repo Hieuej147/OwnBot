@@ -20,6 +20,7 @@ import {
   VerifyNativePathRequestSchema,
   WriteRequestSchema,
   WriteRawRequestSchema,
+  WORKSPACE_OPERATION_TIMEOUT_MS,
 } from "../../../packages/contracts/src/sandbox.ts";
 import { fileTransferIdle } from "../../../packages/contracts/src/artifacts.ts";
 import type { z } from "zod";
@@ -27,6 +28,7 @@ import { sameSecret } from "./authority.ts";
 import { createSessionRegistry } from "./session-registry.ts";
 import { type AgentProfile, serveAgentStdio } from "./agent-stdio.ts";
 import { createShellJobs, runCommand, strayProcesses } from "./shell.ts";
+import { createScreenControl } from "./screen-control.ts";
 import { computerScreenAsset, computerScreenSocket } from "./screen.ts";
 import { SCREEN_TTL_MS, type ScreenMode } from "../../../packages/contracts/src/sandbox-screen.ts";
 import { OWNER_UPLOAD_SIZE_HEADER, OwnerFilePathSchema, OwnerUploadPathSchema, SCREENSHOT_MAX_BYTES, ownerUploadSize } from "../../../packages/contracts/src/sandbox-owner.ts";
@@ -169,6 +171,8 @@ export function readBody(request: IncomingMessage, max: number = SANDBOX_BODY_MA
  * deadline or authority expires or when the caller disconnects. Errors are fixed codes.
  */
 export function createComputerServer(options: ComputerApiOptions): Server {
+  const kubernetes = process.env.OWNBOT_KUBERNETES === "1";
+  const control = kubernetes ? createScreenControl(options.token) : undefined;
   const ownerUploads = new Map<string, { expiresAt: number; renew(expiresAt: number): void }>();
   const transfers = new Map<string, { authority: SandboxAuthority; renew(expiresAt: number): void }>();
   const beginTransfer = (authority: SandboxAuthority, response: ServerResponse) => {
@@ -196,6 +200,10 @@ export function createComputerServer(options: ComputerApiOptions): Server {
   let retired = false;
   const strays = options.strays ?? strayProcesses;
   const jobs = createShellJobs(() => sessions.agentsActive || executing ? [] : strays());
+  let maintenance: { id: string; expiresAt: number } | undefined;
+  const maintaining = () => Boolean(maintenance && maintenance.expiresAt > Date.now());
+  const busyForMaintenance = () => jobs.active || sessions.active || executing || terminalActive ||
+    ownerUploads.size > 0 || transfers.size > 0 || Boolean(control?.inUse() || control?.busy());
   const retireIfIdle = () => {
     if (!retired && sessions.retiring && !sessions.active && !terminalActive) {
       retired = true;
@@ -215,6 +223,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
   };
 
   const authorized = <T extends z.ZodTypeAny>(schema: T, body: unknown): z.output<T> => {
+    if (maintaining()) throw new RequestError("busy");
     const parsed = schema.safeParse(body);
     if (!parsed.success) throw new RequestError("invalid_request");
     if (!options.checkAuthority(parsed.data.authority, parsed.data.signature)) throw new RequestError("authority_refused");
@@ -225,6 +234,18 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     const path = request.url ?? "";
     if (request.method === "GET" && path === "/health") return send(response, 200, await options.health());
     if (!hasToken(request)) return refuse(response, "unauthorized");
+    if (kubernetes && request.method === "POST" && path === "/v1/workspace/maintenance") {
+      const body = await readBody(request, 1024).catch(() => null) as { id?: unknown; action?: unknown } | null;
+      if (typeof body?.id !== "string" || !/^[a-f0-9-]{36}$/.test(body.id)) return refuse(response, "invalid_request");
+      if (body.action === "release") {
+        if (maintenance?.id === body.id) maintenance = undefined;
+      } else if (body.action === "hold") {
+        if ((maintaining() && maintenance?.id !== body.id) || busyForMaintenance()) return refuse(response, "busy");
+        maintenance = { id: body.id, expiresAt: Date.now() + WORKSPACE_OPERATION_TIMEOUT_MS };
+      } else return refuse(response, "invalid_request");
+      return send(response, 200, { ok: true });
+    }
+    if (maintaining() && path !== "/jobs/activity") return refuse(response, "busy");
     if (request.method === "POST" && path === "/files/renew") {
       try {
         const { authority, transferId } = authorized(FileTransferRenewalSchema, await readBody(request, 8192));
@@ -241,9 +262,14 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         return refuse(response, error instanceof RequestError ? error.code : "failed");
       }
     }
+    if (control && options.desktop?.screen() && request.method === "POST" && path === "/v1/screen/control-lease") {
+      const body = await readBody(request, 1024).catch(() => null);
+      if (maintaining()) return refuse(response, "busy");
+      return control.change(body) ? send(response, 200, { ok: true }) : refuse(response, "busy");
+    }
     if (request.method === "GET" && path === "/jobs/activity") {
       response.setHeader(COMPUTER_SESSIONS_HEADER, String(capacity));
-      return send(response, 200, { active: jobs.active || sessions.active || (sessions.retiring && terminalActive) });
+      return send(response, 200, { active: jobs.active || sessions.active || ((sessions.retiring || kubernetes) && terminalActive) || Boolean(control?.busy()), ...(control ? { screenControl: control.inUse() } : {}) });
     }
     if (request.method === "POST" && (path === "/jobs/status" || path === "/jobs/cancel")) {
       try {
@@ -298,6 +324,8 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       }
     }
     if (request.method === "POST" && path === "/v1/owner-files/upload") {
+      const lease = control?.lease(request.headers["x-ownbot-screen-session"]);
+      if (control && !lease) return refuse(response, "authority_refused");
       const size = ownerUploadSize(request.headers[OWNER_UPLOAD_SIZE_HEADER]);
       const expiresAt = Number(request.headers["x-ownbot-expires-at"]);
       const remaining = expiresAt - Date.now();
@@ -313,13 +341,16 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         }
         const disconnected = new AbortController();
         response.once("close", () => disconnected.abort());
+        const onRevoke = () => disconnected.abort();
+        lease?.abort.signal.addEventListener("abort", onRevoke, { once: true });
         const control = { expiresAt, renew: (expiry: number) => {
           control.expiresAt = expiry;
           clearTimeout(deadline);
           deadline = setTimeout(() => disconnected.abort(), Math.max(1, expiry - Date.now()));
         } };
         let deadline: ReturnType<typeof setTimeout>;
-        control.renew(expiresAt);
+        control.renew(Math.min(expiresAt, lease?.expiresAt ?? expiresAt));
+        lease?.renewals.add(control.renew);
         if (uploadId) ownerUploads.set(uploadId, control);
         const idle = fileTransferIdle(disconnected.signal);
         const { signal } = idle;
@@ -331,6 +362,8 @@ export function createComputerServer(options: ComputerApiOptions): Server {
           });
           send(response, 200, result);
         } finally {
+          lease?.abort.signal.removeEventListener("abort", onRevoke);
+          lease?.renewals.delete(control.renew);
           clearTimeout(deadline!);
           if (uploadId) ownerUploads.delete(uploadId);
           idle.close();
@@ -361,6 +394,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     if (options.desktop?.screen() && request.method === "POST" && path === "/teach") {
       const body = CaptureCommandSchema.safeParse(await readBody(request, 512).catch(() => null));
       if (!body.success) return refuse(response, "invalid_request");
+      if (control) return send(response, 200, await control.capture(request.headers["x-ownbot-screen-session"], body.data));
       const result = await teachingRequest(options.token, body.data).catch(() => ({ status: "unavailable" }));
       return send(response, 200, result);
     }
@@ -370,11 +404,15 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       const disconnected = new AbortController();
       response.once("close", () => disconnected.abort());
       if (response.destroyed) disconnected.abort();
-      const result = await protectedTeachingRequest(options.token, body.data, disconnected.signal).catch(() => ({ status: "unavailable" }));
+      const lease = control?.lease(request.headers["x-ownbot-screen-session"]);
+      if (control && (!lease || lease.teaching?.id !== body.data.id || lease.teaching.expiresAt <= Date.now())) return refuse(response, "authority_refused");
+      const signal = lease ? AbortSignal.any([lease.abort.signal, disconnected.signal]) : disconnected.signal;
+      const result = await protectedTeachingRequest(options.token, body.data, signal).catch(() => ({ status: "unavailable" }));
       return send(response, 200, result);
     }
     if (options.desktop?.screen() && request.method === "POST" && DESKTOP_ROUTES.some((route) => path === `/${route}`)) {
       const body = DesktopEnvelopeSchema.safeParse(await readBody(request, DESKTOP_BODY_LIMIT).catch(() => null));
+      if (maintaining()) return refuse(response, "busy");
       if (!body.success || `/${desktopRoute(body.data.operation)}` !== path) return refuse(response, "invalid_request");
       const key = desktopKey(options.token);
       if (!verifyDesktopOperation(key, body.data)) return refuse(response, "authority_refused");
@@ -382,6 +420,8 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       response.once("close", () => disconnected.abort());
       if (response.destroyed) disconnected.abort();
       const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(Math.max(0, body.data.authority.expiresAt - Date.now()))]);
+      const finishOperation = control?.beginOperation();
+      if (control && !finishOperation) return send(response, 200, { error: "busy" });
       try {
         const result = await withBrowserWorkspace(options.workspace, key, body.data, signal,
           () => desktopRequest(options.token, path, body.data, signal));
@@ -396,6 +436,8 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         return send(response, 200, result);
       } catch {
         return refuse(response, "unavailable");
+      } finally {
+        finishOperation?.();
       }
     }
     const readRaw = path === "/files/read-raw";
@@ -528,7 +570,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     (request, response) => handle(request, response).catch(() => refuse(response, "failed")));
   server.on("upgrade", (request, socket, head) => {
     if (request.url === "/v1/terminal") {
-      if (terminalActive || !hasToken(request)) {
+      if (terminalActive || maintaining() || !hasToken(request)) {
         socket.on("error", () => socket.destroy());
         socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
@@ -540,10 +582,16 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       });
       return;
     }
+    if (maintaining()) return void socket.destroy();
     const screen = options.desktop?.screen();
     if (screen && request.url?.startsWith("/v1/screen/")) {
-      if (hasToken(request)) computerScreenSocket(request, socket, head, screen);
-      else socket.destroy();
+      if (!hasToken(request)) return void socket.destroy();
+      if (control && request.url !== "/v1/screen/view") {
+        const id = /^\/v1\/screen\/control\/([a-f0-9-]{36})$/.exec(request.url)?.[1];
+        const lease = id && control.lease(id);
+        if (!lease) return void socket.destroy();
+        computerScreenSocket(request, socket, head, screen, "control", lease.abort.signal);
+      } else computerScreenSocket(request, socket, head, screen);
       return;
     }
     socket.on("error", () => socket.destroy());

@@ -5,6 +5,11 @@ export function computerOwnerKey(deployment: string, userId: string, botId: stri
   return createHash("sha256").update(`ownbot.owner.v1|${deployment}|${userId}|${botId.toLowerCase()}`).digest("hex");
 }
 
+/** The owner-scoped Team workspace shared by eligible bots in a deployment. */
+export function teamComputerKey(deployment: string, userId: string): string {
+  return createHash("sha256").update(`ownbot.team-computer.v1|${deployment}|${userId}`).digest("hex");
+}
+
 /** Binds the signed request to one narrow supervisor route, body and short admission window. */
 export function signSupervisorRequest(key: string, path: string, body: string, issuedAt = Date.now()) {
   const mac = createHmac("sha256", key).update(`ownbot.supervisor.v1\n${issuedAt}\n${path}\n${body}`).digest("hex");

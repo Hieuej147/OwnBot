@@ -1,5 +1,4 @@
 import type { PersonalProviderHome } from "@ownbot/contracts";
-import { createHash } from "node:crypto";
 import { OwnerSubscriptionProviderSchema } from "@ownbot/contracts";
 import { modelGatewayEnabled } from "../executor/model-gateway.ts";
 import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError, type ActionPermit, type AgentStdioSession, type ComputerRef, type SandboxContext, type SandboxProvider } from "@ownbot/adapter-kit";
@@ -15,7 +14,7 @@ import { createAgentRenewal } from "./agent-renewal.ts";
 import { PROVIDER_SKILLS_MODE, ProviderIdSchema } from "@ownbot/contracts";
 import { loadEnabledSkills, type EnabledSkill } from "@ownbot/db";
 import { skillsDigest } from "../../../contracts/src/skills.node.ts";
-import { computerOwnerKey } from "../../../contracts/src/sandbox-supervisor.node.ts";
+import { computerOwnerKey, teamComputerKey } from "../../../contracts/src/sandbox-supervisor.node.ts";
 
 export { computerOwnerKey };
 
@@ -275,6 +274,7 @@ export function createSandboxLifecycle(options: {
       if (ownsBot && bot.webAccess &&
           (bot.memberPrivate ? await getMemberWebAccess(db, scope.userId) : !bot.memberEdited)) egress.mode = "open";
       const hostOwner = options.computerMode === "team" ? await getHostOwnerId(db) : undefined;
+      const runtimeOwner = provider.kind === "kubernetes" ? hostOwner ?? await getHostOwnerId(db) : undefined;
       const startingCli = "action" in source && bot.runtimeKind === "cli" && bot.provider;
       const ownerAgent = startingCli && !bot.memberPrivate && !bot.memberEdited && await options.canUseAgentProfile?.(scope.userId);
       const ownerProvider = ownerAgent ? bot.provider : undefined;
@@ -286,7 +286,7 @@ export function createSandboxLifecycle(options: {
       const teamOwner = hostOwner ?? bot.userId;
       const teamStorage = options.computerMode === "team" && ownsBot && !bot.memberEdited && !bot.memberPrivate && teamOwner === scope.userId;
       const teamKey = teamStorage
-        ? createHash("sha256").update(`ownbot.team-computer.v1|${deployment}|${teamOwner}`).digest("hex")
+        ? teamComputerKey(deployment, teamOwner)
         : undefined;
       const providerId = ProviderIdSchema.safeParse(agentProvider);
       const skillMode = providerId.success ? PROVIDER_SKILLS_MODE[providerId.data] : undefined;
@@ -301,6 +301,7 @@ export function createSandboxLifecycle(options: {
       computer = await provider.provision({
         botId: scope.botId, ownerKey: computerOwnerKey(deployment, scope.userId, scope.botId), generation: row.generation, fence,
         ...(bot.memberPrivate ? { memberComputer: true } : {}),
+        ...(provider.kind === "kubernetes" ? { requiredRuntime: runtimeOwner === scope.userId && !bot.memberPrivate && !bot.memberEdited ? "owner" : "member" } : {}),
         ...(bot.userId !== scope.userId ? { sharedWorkspace: true } : {}),
         ...(teamKey ? { teamKey, ...(teamStorage ? { teamShared: true } : {}) } : {}),
         ...(gatewayAgent ? { modelGateway: true } : {}),
@@ -439,9 +440,9 @@ export function createSandboxLifecycle(options: {
     },
 
     async run(scope, permit, operation) {
-      if (scope.ownSignIn === undefined && (!scope.hostAccount || provider.kind !== "docker")) return runComputer(scope, permit, operation);
+      if (scope.ownSignIn === undefined && (!scope.hostAccount || provider.kind === "fake")) return runComputer(scope, permit, operation);
       const parsed = ProviderIdSchema.safeParse(scope.agentProvider);
-      if (!parsed.success || provider.kind !== "docker") throw new SandboxUnavailableError();
+      if (!parsed.success || provider.kind === "fake") throw new SandboxUnavailableError();
       const accountScope = { userId: scope.userId, provider: parsed.data };
       // The account remains fenced past the latest authority the computer could have accepted.
       const admittedAt = now();
@@ -472,7 +473,7 @@ export function createSandboxLifecycle(options: {
       if (!provider.workspaceOperation) throw new SandboxUnavailableError();
       const owner = crypto.randomUUID();
       const leaseMs = WORKSPACE_OPERATION_TIMEOUT_MS + 30_000;
-      const claim = await claimBotComputerForMaintenance(db, { ...scope, owner, leaseMs, now: now() });
+      const claim = await claimBotComputerForMaintenance(db, { ...scope, owner, leaseMs, now: now(), providerKind: provider.kind === "kubernetes" ? "kubernetes" : "docker" });
       if (claim === "busy") throw new SandboxBusyError();
       if (claim === "not_found") throw new SandboxRequestError("not_found");
       const { generation } = claim.row;
@@ -579,7 +580,7 @@ export function createSandboxLifecycle(options: {
         return [];
       }) ?? [];
       if (signal.aborted) return 0;
-      const claims = await claimIdleBotComputers(db, { owner, idleBefore: new Date(now().getTime() - idleMs), leaseMs: STOP_LEASE_MS, limit: 50, now: now(), exited });
+      const claims = await claimIdleBotComputers(db, { owner, idleBefore: new Date(now().getTime() - idleMs), leaseMs: STOP_LEASE_MS, limit: 50, now: now(), providerKind: provider.kind, exited });
       let removed = 0;
       for (const { row, fence } of claims) {
         const claim = { userId: row.userId, botId: row.botId, owner, fence };

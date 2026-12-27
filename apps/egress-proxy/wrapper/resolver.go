@@ -78,6 +78,7 @@ type lookup interface {
 type GuardResolver struct {
 	Next lookup
 	Open bool
+	Deny []*net.IPNet
 }
 
 // refusal is a resolution failure: Smokescreen answers 502 and dials nothing.
@@ -86,7 +87,15 @@ func refusal(host string) error {
 }
 
 func (r GuardResolver) denies(ip net.IP) bool {
-	return AddressDenied(ip) || (r.Open && retiredRelayRange.Contains(ip))
+	if AddressDenied(ip) || (r.Open && retiredRelayRange.Contains(ip)) {
+		return true
+	}
+	for _, network := range r.Deny {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r GuardResolver) LookupPort(ctx context.Context, network, service string) (int, error) {

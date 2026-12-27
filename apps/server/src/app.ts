@@ -29,7 +29,7 @@ import { createMessagingService } from "./services/messaging.ts";
 import { messagingIngressRoutes, messagingRoutes } from "./routes/messaging.ts";
 import { Hono } from "hono";
 import type { ArtifactStore, MessagingSurface, SecretStore } from "@ownbot/adapter-kit";
-import { type ComposioSettings, type McpSettings, type MemoryEmbedder, PROVIDER_SESSIONS, createMessagingSurface, createComposioClient, createMemoryEmbedder, createSecretStore, parseAllowedOrigins } from "@ownbot/adapters";
+import { type ComposioSettings, type McpSettings, type MemoryEmbedder, KubernetesSandboxProvider, PROVIDER_SESSIONS, createMessagingSurface, createComposioClient, createMemoryEmbedder, createSecretStore, parseAllowedOrigins } from "@ownbot/adapters";
 import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
 import { createTeachSessionRepo, getBotForUser, insertUsageRecord, type Db } from "@ownbot/db";
 import { createHostOwnerCheck } from "@ownbot/runner/executor/host-owner.ts";
@@ -264,11 +264,13 @@ export function createApp(deps: AppDeps): Hono {
   const cliOwner = createHostOwnerCheck(deps.db, auth.mode === "single_user"
     ? { singleUser: true, ownerEmail: undefined }
     : { singleUser: false, ownerEmail: auth.settings.initialAdminEmails[0] });
+  const kubernetesSignIn = env.sandbox.provider === "kubernetes" ? KubernetesSandboxProvider.requireInAppCliSignIn : undefined;
   const personalProviders = createPersonalProviders({
     db: deps.db, signingKey: secretsKey ?? env.sandbox.supervisorToken ?? crypto.randomUUID(),
     executor: deps.personalProviderExecutor ?? createPersonalProviderExecutor(env.sandbox.provider === "docker" ? {
       url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
-    } : undefined),
+    } : undefined, kubernetesSignIn),
+    kubernetesSignIn,
     ownerCatalog: deps.ownerProviderCatalog ?? listModelGatewayCatalog,
   });
   app.get("/api/me/providers", async (c) => {
@@ -285,6 +287,7 @@ export function createApp(deps: AppDeps): Hono {
       const ownerUsage = usage.find(({ provider }) => provider === id);
       const teamUsage = access === "shared" ? sharedUsage.find(({ provider }) => provider === id) : undefined;
       return { id, name: PROVIDER_NAMES[id], access, ...(personal ? { personal } : {}),
+        ...(kubernetesSignIn ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
         ...(ownerUsage ? { ownerUsage } : {}), ...(teamUsage ? { sharedUsage: teamUsage } : {}) };
     }));
     return c.json(WorkspaceProvidersSchema.parse({ providers }));
@@ -293,7 +296,7 @@ export function createApp(deps: AppDeps): Hono {
   const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
     url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
     account: { db: deps.db, ownerId: async () => (await getHostOwnerId(deps.db)) ?? (auth.mode === "single_user" ? DEV_USER_ID : undefined) },
-  } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit));
+  } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit), kubernetesSignIn);
   app.route("/api/provider-settings", providerSettingsRoutes(providerSettings, providerNativeToolPreferences(deps.db)));
   const templates = createBotTemplateService({ db: deps.db, readyProviders: deps.readyTemplateProviders ?? (async () => {
     try {

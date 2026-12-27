@@ -1,0 +1,2 @@
+ALTER TABLE "bot_computers" DROP CONSTRAINT "bot_computers_provider_kind_check";--> statement-breakpoint
+ALTER TABLE "bot_computers" ADD CONSTRAINT "bot_computers_provider_kind_check" CHECK ("bot_computers"."provider_kind" in ('docker', 'kubernetes', 'fake'));

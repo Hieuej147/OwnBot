@@ -591,3 +591,49 @@ describe("owner computer routes", () => {
     expect(auditDownload).toHaveBeenCalledExactlyOnceWith({ botId, userId }, 8, path);
   });
 });
+
+test("Kubernetes owner uploads and Teach use the live control lease", async () => {
+  const actor = { userId, botId };
+  const desktopEndpoint = { instance, origin: "http://10.42.0.13:4100", authorization: "Bearer fixture-computer-key" };
+  const ownerKey = computerOwnerKey("test", userId, botId);
+  const auditUpload = vi.fn(async () => {});
+  const screenTarget = vi.fn(async () => desktopEndpoint);
+  const screenControl = vi.fn(async () => ({ instance }));
+  const request = vi.fn<typeof fetch>(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    const headers = new Headers(init?.headers);
+    expect(headers.get("authorization")).toBe(desktopEndpoint.authorization);
+    expect(headers.get("x-ownbot-screen-session")).toMatch(/^[a-f0-9-]{36}$/);
+    if (path === "/v1/owner-files/upload") {
+      expect(Buffer.from(headers.get("x-ownbot-path")!, "base64url").toString()).toBe("upload.txt");
+      expect(await new Response(init?.body).text()).toBe("test");
+      return Response.json({ bytes: 4 });
+    }
+    if (path === "/teach/protected-input") {
+      expect(String(init?.body)).not.toContain("fixture-value");
+    } else expect(path).toBe("/teach");
+    return Response.json({ status: "ok" });
+  });
+  const generation = vi.fn(async () => 8);
+  const service = createSandboxScreenService({
+    ownsBot: async ({ userId: id }) => id === userId, generation,
+    panelStatus: async () => ({ state: "running", generation: 8 }),
+    audit: async () => {}, auditDownload: async () => {}, auditScreenshot: async () => {},
+    markUploadPending: async () => {}, auditUpload, commandEvents: async () => [], fetch: request, now: () => now,
+  }, { key, origin, deployment: "test", kubernetes: { screenTarget, screenControl } });
+  const session = await service.session(actor, "control");
+  const capability = new URL(session.url).pathname.split("/")[2]!;
+  expect(screenControl).toHaveBeenCalledWith(expect.objectContaining({ ownerKey, instance, generation: 8 }), "acquire", expect.any(AbortSignal));
+  const lease = await service.teachingLease(actor, capability);
+  const id = crypto.randomUUID();
+  await expect(service.captureTeaching(actor, lease, { action: "start", id })).resolves.toEqual({ status: "ok" });
+  await expect(service.protectedTeachInput(actor, lease, id, "fixture-value")).resolves.toEqual({ status: "ok" });
+  const upload = () => new Request("https://screen.example.test", { method: "POST", headers: { [OWNER_UPLOAD_SIZE_HEADER]: "4" }, body: "test" });
+  await service.uploadFile(actor, capability, "upload.txt", upload());
+  expect(auditUpload).toHaveBeenCalledWith(actor, 8, "upload.txt");
+
+  generation.mockResolvedValue(9);
+  await expect(service.uploadFile(actor, capability, "upload.txt", upload())).rejects.toMatchObject({ code: "not_found" });
+  await expect(service.captureTeaching(actor, lease, { action: "discard", id })).resolves.toEqual({ status: "not_found" });
+  expect(request).toHaveBeenCalledTimes(3);
+});

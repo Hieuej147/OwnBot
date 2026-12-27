@@ -168,7 +168,7 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 
 | Variable | Default | Accepted values and effect |
 | --- | --- | --- |
-| `SANDBOX_PROVIDER` | `none` | `none` disables computer tools. `docker` uses the supervisor. `fake` is for tests and startup rejects it in production. |
+| `SANDBOX_PROVIDER` | `none` | `none` disables computer tools. `docker` uses the supervisor. `kubernetes` uses the cluster API. `fake` is for tests and startup rejects it in production. |
 | `SANDBOX_IDLE_MINUTES` | `30` | Integer from `5` to `240`. Sets how long an idle bot computer stays running after use, including screen activity. Set the same value on the worker and supervisor. |
 | `SANDBOX_MAX_SESSIONS` | `3` | Integer from `1` to `8`. Sets the number of concurrent provider CLI sessions on each computer. Set the same value on the API, worker, and supervisor. The container picks it up on its next boot. |
 | `SANDBOX_SHELL_ISOLATION` | `best-effort` | Set on the supervisor. `best-effort` allows shell commands when neither Landlock nor namespace isolation is available. `required` returns exit status `126` in that case. See [Shell command isolation](computers.md#shell-command-isolation). |
@@ -176,7 +176,7 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 | `SANDBOX_SUPERVISOR_TOKEN` | Unset | At least 32 characters for `docker`. Must match the supervisor’s `SUPERVISOR_TOKEN`. |
 | `SANDBOX_DEPLOYMENT` | `dev` | `[a-z0-9-]{1,24}`. Stable namespace matching `SUPERVISOR_DEPLOYMENT`. The Compose overlay sets `production`. |
 | `SANDBOX_EGRESS_ALLOWED_HOSTS` | Empty | Comma-separated exact hosts. Upper bound for additional destinations a bot can allow with Web access off. |
-| `SANDBOX_SCREEN_KEY` | Unset | Shared screen key of at least 32 characters. Set on API and supervisor. Use a value distinct from the supervisor credentials. Enables the relay with Docker and a loopback supervisor. |
+| `SANDBOX_SCREEN_KEY` | Unset | Shared screen key of at least 32 characters. Set on API and supervisor. Use a value distinct from the supervisor credentials. Enables the relay with Docker and a loopback supervisor or with Kubernetes. On Kubernetes set it on the API only and keep it distinct from the sandbox master key. |
 | `SANDBOX_SCREEN_ORIGIN` | `http://127.0.0.1:4301` with the default port | API-only screen origin. HTTPS or loopback HTTP. In production it must be the HTTPS app origin. |
 | `SANDBOX_SCREEN_PORT` | `4301` | API-only loopback relay port from `1024` to `65535`. Proxy `/screen/` including WebSockets. |
 | `SANDBOX_COMPUTER_MODE` | `private` | `private` or `team`. Optional setting forwarded by the production overlay. See [Computer ownership](computers.md#choose-who-uses-the-computer). |
@@ -212,6 +212,31 @@ The pinned Vibe browser sign-in uses `VIBE_CLI_OIDC_ENABLED=0` inside its login 
 | `SUPERVISOR_EGRESS_PROBE_RESULT_TIMEOUT_MS` | `5000` | Integer milliseconds, at least the default. Time allowed for the started probe to report. Both values together must not exceed `30000`. |
 
 Build or pull both pinned images before startup. See [Computers](computers.md) for host firewall setup.
+
+### Kubernetes computers
+
+Set `SANDBOX_PROVIDER=kubernetes` on the API and worker. The provider uses Kubernetes in-cluster service account credentials or a trusted `KUBECONFIG`. See the [Kubernetes deployment guide](self-host-kubernetes.md).
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `KUBERNETES_SANDBOX_NAMESPACE` | `ownbot-sandboxes` | Namespace for computer and proxy pods, volumes, and policies. |
+| `KUBERNETES_SANDBOX_CONTROL_NAMESPACE` | `ownbot` | Namespace for the authorized API and worker pods. |
+| `KUBERNETES_SANDBOX_COMPUTER_IMAGE`, `KUBERNETES_SANDBOX_PROXY_IMAGE` | Required | Digest-pinned computer and egress proxy images. |
+| `KUBERNETES_SANDBOX_MASTER_KEY` | Required | Shared API and worker secret of at least 32 bytes for per-pod computer keys. |
+| `KUBERNETES_SANDBOX_RUNTIME_CLASS_NAME` | `gvisor` | RuntimeClass selected for `runsc`. |
+| `KUBERNETES_SANDBOX_OWNER_RUNTIME`, `KUBERNETES_SANDBOX_MEMBER_RUNTIME` | `runc`, `runsc` | Owner and member runtime requirements. |
+| `KUBERNETES_SANDBOX_EXCLUDED_CIDRS` | Required | Comma-separated IPv4 pod, Service, LAN and node CIDRs. |
+| `KUBERNETES_SANDBOX_NODE_EGRESS_ISOLATED` | Required | Set to `true` after deploying the node firewall or host-aware CNI policy. |
+| `KUBERNETES_SANDBOX_DNS` | `1.1.1.1` | Up to three comma-separated public IPv4 proxy resolvers. |
+| `KUBERNETES_SANDBOX_STORAGE_CLASS` | Cluster default | Storage class for workspaces, revisions, browser profiles, Team files, and provider homes. |
+| `KUBERNETES_SANDBOX_STORAGE_SIZE`, `KUBERNETES_SANDBOX_HOME_STORAGE_SIZE` | `10Gi`, `2Gi` | Storage requested by each workspace, revision, browser profile, or Team claim and by each provider home. |
+| `KUBERNETES_SANDBOX_CPU_LIMIT`, `KUBERNETES_SANDBOX_MEMORY_LIMIT` | `1`, `1Gi` for tool profiles and `2`, `2Gi` for CLI profiles | Kubernetes resource limits of the computer container. |
+| `KUBERNETES_SANDBOX_READY_TIMEOUT_MS` | `120000` | Maximum time to provision the proxy and wait for computer readiness. The caller's lease can impose an earlier deadline. |
+| `KUBERNETES_SANDBOX_POD_LABELS`, `KUBERNETES_SANDBOX_POD_ANNOTATIONS` | `{}` | Additional computer metadata as JSON string maps. |
+| `KUBERNETES_SANDBOX_PROVIDER_RUNTIMES` | `{}` | Operator-prepared provider runtime claims and pinned releases. |
+| `KUBERNETES_SANDBOX_SCREEN` | Off | Set to `true` to add the pod's desktop container for viewing, control, Teach, screenshots, and owner uploads. |
+| `MODEL_GATEWAY_URL`, `MODEL_GATEWAY_CA_FILE` | Unset | Private HTTPS gateway origin and absolute path to its CA certificate. When unset, the gateway uses the Unix socket. |
+
 
 ## Set production-only values
 

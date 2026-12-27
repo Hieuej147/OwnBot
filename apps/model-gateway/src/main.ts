@@ -1,4 +1,4 @@
-import { chmod, lstat, unlink } from "node:fs/promises";
+import { chmod, lstat, readFile, unlink } from "node:fs/promises";
 import { connect } from "node:net";
 import { ModelGatewayProviderSchema } from "@ownbot/contracts";
 import { createDb, authorizeOwnerProviderRun, authorizeOwnerProviderProbe, withOwnerProviderRefreshLease } from "@ownbot/db";
@@ -10,34 +10,44 @@ import { ownerCredentials } from "./credentials.ts";
 async function main() {
   const settings = modelGatewaySettings();
   if (!settings) throw new Error("Model gateway is disabled");
+  const tls = settings.url ? {
+    key: await readFile("/run/ownbot-gateway-tls/tls.key"),
+    cert: await readFile("/run/ownbot-gateway-tls/tls.crt"),
+  } : undefined;
   const { db, close } = createDb();
   const credentials = ownerCredentials(Object.fromEntries(ModelGatewayProviderSchema.options.map((provider) => [provider, `/credentials/${provider}`])),
     (provider, refresh) => withOwnerProviderRefreshLease(db, provider, refresh));
   const server = createModelGateway({
-    ...settings, credentials, authorize: (claims, admit) => authorizeOwnerProviderRun(db, claims, admit),
+    ...settings, tls, credentials, authorize: (claims, admit) => authorizeOwnerProviderRun(db, claims, admit),
     authorizeProbe: (claims) => authorizeOwnerProviderProbe(db, claims),
   });
-  const socket = await lstat(settings.socketPath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
-  if (socket) {
-    if (!socket.isSocket()) throw new Error("Model gateway socket path is occupied");
+  if (settings.url) {
     await new Promise<void>((resolve, reject) => {
-      const active = connect(settings.socketPath);
-      active.once("connect", () => {
-        active.destroy();
-        reject(new Error("Model gateway socket is already in use"));
-      });
-      active.once("error", (error: NodeJS.ErrnoException) => {
-        if (error.code === "ECONNREFUSED") resolve();
-        else reject(error);
-      });
+      server.once("error", reject).listen(Number(settings.url!.port || 443), "0.0.0.0", resolve);
     });
-    await unlink(settings.socketPath);
+  } else {
+    const socket = await lstat(settings.socketPath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+    if (socket) {
+      if (!socket.isSocket()) throw new Error("Model gateway socket path is occupied");
+      await new Promise<void>((resolve, reject) => {
+        const active = connect(settings.socketPath);
+        active.once("connect", () => {
+          active.destroy();
+          reject(new Error("Model gateway socket is already in use"));
+        });
+        active.once("error", (error: NodeJS.ErrnoException) => {
+          if (error.code === "ECONNREFUSED") resolve();
+          else reject(error);
+        });
+      });
+      await unlink(settings.socketPath);
+    }
+    process.umask(0o077);
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject).listen(settings.socketPath, resolve);
+    });
+    await chmod(settings.socketPath, 0o600);
   }
-  process.umask(0o077);
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject).listen(settings.socketPath, resolve);
-  });
-  await chmod(settings.socketPath, 0o600);
   logEvent({ event: "model_gateway.ready" });
   const stop = () => {
     server.close(() => void close());
