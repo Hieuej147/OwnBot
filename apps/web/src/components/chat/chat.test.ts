@@ -1,7 +1,8 @@
-import { createElement, type ReactNode } from "react";
+import { createContext, createElement, useContext, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
-import type { ThreadHistoryResponse } from "@ownbot/contracts";
+import type { BotMailboxEntry, SkillQuestion, ThreadHistoryResponse } from "@ownbot/contracts";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { mount, type Mounted } from "../bots/connectors/test-dom";
 import Chat from "./chat";
@@ -10,22 +11,29 @@ import { clearLiveSteered, noteSteeredFrame } from "../../lib/chat/live-steered"
 
 const { passthrough } = vi.hoisted(() => ({ passthrough: ({ children }: { children?: ReactNode }) => children ?? null }));
 const threadId = "thread";
+const MessageId = createContext("");
+let shown: { id: string; createdAt: Date }[] = [];
 vi.mock("@assistant-ui/react", () => ({
   AuiIf: () => null,
-  ThreadPrimitive: { Root: passthrough, Viewport: ({ children, className }: { children: ReactNode; className: string }) =>
-    createElement("div", { "data-viewport": "", className }, children) },
-  useAuiState: (select: (state: { threadListItem: { remoteId: string }; thread: { messages: unknown[] } }) => unknown) =>
-    select({ threadListItem: { remoteId: threadId }, thread: { messages: [] } }),
+  ThreadPrimitive: {
+    Root: passthrough,
+    Viewport: ({ children, className }: { children: ReactNode; className: string }) =>
+      createElement("div", { "data-viewport": "", className }, children),
+    Messages: ({ children }: { children: () => ReactNode }) =>
+      shown.map(({ id }) => createElement(MessageId.Provider, { key: id, value: id }, children())),
+  },
+  useAuiState: (select: (state: { threadListItem: { remoteId: string }; thread: { messages: typeof shown }; message: { id: string } }) => unknown) =>
+    select({ threadListItem: { remoteId: threadId }, thread: { messages: shown }, message: { id: useContext(MessageId) } }),
 }));
 vi.mock("../reactions/thread-reactions", () => ({ ThreadReactionsProvider: passthrough }));
 vi.mock("./tool-card", () => ({ TranscriptPartsProvider: passthrough }));
 vi.mock("./chat-skeleton", () => ({ default: () => null }));
 vi.mock("./composer", () => ({ default: () => createElement("textarea", { "aria-label": "Message" }) }));
 vi.mock("./empty-chat", () => ({ default: () => null }));
-vi.mock("./context-dividers", () => ({ default: () => null }));
+vi.mock("./message", () => ({ default: () => createElement("p", null, useContext(MessageId)) }));
+vi.mock("./turn-anchor", () => ({ TurnAnchor: () => null }));
 vi.mock("./run-error-notice", () => ({ default: () => null }));
 vi.mock("./thread-activity", () => ({ default: () => null }));
-vi.mock("./skill-question-card", () => ({ default: () => null }));
 vi.mock("../approvals/waiting", () => ({
   default: ({ liveThreadId }: { liveThreadId?: string }) => createElement("section", { "aria-label": "Needs you" }, liveThreadId),
 }));
@@ -35,6 +43,7 @@ const runId = "run";
 afterEach(() => {
   mounted?.unmount();
   mounted = undefined;
+  shown = [];
   clearLiveSteered(threadId, runId);
 });
 
@@ -42,11 +51,17 @@ const bot = (runtime: Bot["runtime"]) => ({ id: "bot", name: "Ledger", runtime }
 const needsYou = (container: HTMLElement) => container.querySelector('[aria-label="Needs you"]')?.textContent ?? null;
 const remoteRuntime = { kind: "agui_remote", endpointUrl: "https://agent.example/" } as const;
 
-function mountChat(runtime: Bot["runtime"], history: ThreadHistoryResponse = { messages: [], headId: null }) {
+async function mountChat(runtime: Bot["runtime"], history: ThreadHistoryResponse = { messages: [], headId: null }) {
   const client = new QueryClient();
   client.setQueryData(queryKeys.threadMessages(threadId), history);
-  return mount(createElement(QueryClientProvider, { client },
-    createElement(Chat, { bot: bot(runtime), motion: "idle", threadId })));
+  shown = history.messages.map(({ id, createdAt }) => ({ id, createdAt: new Date(createdAt) }));
+  const render = () => createElement(QueryClientProvider, { client },
+    createElement(MemoryRouter, {}, createElement(Chat, { bot: bot(runtime), motion: "idle", threadId })));
+  const chat = await mount(render());
+  return { ...chat, showMessage: (message: typeof shown[number]) => {
+    shown = [...shown, message];
+    return chat.rerender(render());
+  } };
 }
 
 test.each([
@@ -57,35 +72,60 @@ test.each([
   expect(needsYou(mounted.container)).toBe(threadId);
 });
 
-test("shows the mailbox, awaiting replies and live steered messages for a remote agent", async () => {
+test("keeps skill cards and mailbox groups between messages while showing live activity", async () => {
   noteSteeredFrame(threadId, runId, {
     type: "CUSTOM",
     name: "ownbot.steered",
     value: { messageId: crypto.randomUUID(), text: "Use the updated ledger" },
   });
-  mounted = await mountChat(remoteRuntime, {
-    messages: [],
-    headId: null,
-    routineEvents: [{ seq: 1, createdAt: "2026-11-26T09:00:00.000Z", type: "routine.created", routineId: crypto.randomUUID(), name: "Morning" }],
-    mailbox: [{
-      deliveryId: crypto.randomUUID(),
-      senderBotId: crypto.randomUUID(),
-      senderName: "Ledger",
-      recipientBotId: crypto.randomUUID(),
-      recipientName: "Reviewer",
-      direction: "outbound",
-      status: "queued",
-      progress: "asked",
-      expectsReply: true,
-      text: "Check the totals",
-      createdAt: "2026-11-26T10:00:00.000Z",
-      discardReason: null,
-    }],
+  const at = (minute: number) => new Date(Date.UTC(2026, 10, 26, 10, minute)).toISOString();
+  const question: SkillQuestion = {
+    id: crypto.randomUUID(), kind: "create", status: "saved", createdAt: at(10),
+    draft: {
+      name: "weekly-report", description: "Prepare the weekly report", whenToUse: "On reporting day",
+      steps: ["Verify dates"], checks: [], askFirst: [],
+      source: { threadId: crypto.randomUUID(), turnIds: [crypto.randomUUID()] },
+    },
+  };
+  const delivery: BotMailboxEntry = {
+    deliveryId: crypto.randomUUID(),
+    senderBotId: crypto.randomUUID(),
+    senderName: "Ledger",
+    recipientBotId: crypto.randomUUID(),
+    recipientName: "Reviewer",
+    direction: "outbound",
+    status: "queued",
+    progress: "asked",
+    expectsReply: true,
+    text: "Check the totals",
+    createdAt: at(10),
+    discardReason: null,
+  };
+  const earlier = { ...delivery, deliveryId: crypto.randomUUID(), createdAt: at(0), expectsReply: false };
+  const grouped = { ...delivery, deliveryId: crypto.randomUUID(), createdAt: at(12), expectsReply: false };
+  const chat = await mountChat(remoteRuntime, {
+    messages: [
+      { id: "First exchange", parentId: null, role: "assistant", content: "First exchange", reactions: [], createdAt: at(5) },
+    ],
+    headId: "First exchange",
+    activeRun: { runId, startSeq: 1 },
+    skillLearning: { canSave: true, questions: [question, { ...question, id: crypto.randomUUID(), kind: "update" }] },
+    mailbox: [earlier, delivery, grouped],
+    readTarget: { kind: "delivery", id: delivery.deliveryId },
+    readPosition: { seq: 1, manualUnreadSeq: 0, unread: true },
   });
+  mounted = chat;
 
   const { container } = mounted;
-  expect(container.textContent).not.toContain("Routine activity");
-  expect.soft(container.querySelector("summary")?.textContent).toBe("Bot messages (1)");
+  const viewport = container.querySelector("[data-viewport]")!;
+  const timeline = () => [...viewport.querySelectorAll("summary, [data-chat-message-id] > p")].map((node) => node.textContent);
+  const firstExchange = ["Bot messages (1)", "First exchange", "Skill created weekly-report", "Skill updated weekly-report", "Bot messages (2)"];
+  expect(timeline()).toEqual(firstExchange);
+  await chat.showMessage({ id: "Next message", createdAt: new Date(at(15)) });
+  expect(timeline()).toEqual([...firstExchange, "Next message"]);
+  const target = viewport.querySelector(`[data-chat-delivery-id="${delivery.deliveryId}"]`);
+  expect(target?.closest("details")?.open).toBe(true);
+  expect(viewport.querySelector<HTMLDetailsElement>("details")?.open).toBe(false);
   expect.soft(container.querySelector('[aria-label="Awaiting replies"] [data-awaiting="asked"]')?.textContent ?? "").toContain("Check the totals");
   expect.soft(container.querySelector("[data-live-steered]")?.textContent).toBe("Use the updated ledger");
 });

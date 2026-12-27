@@ -67,6 +67,23 @@ describe("ThreadHistoryResponseSchema", () => {
     expect(parsed).toEqual(input);
   });
 
+  test("requires an ISO creation timestamp on strict skill questions", () => {
+    const question = {
+      id: crypto.randomUUID(), kind: "create", status: "saved",
+      draft: {
+        name: "weekly-report", description: "Prepare the weekly report", whenToUse: "On reporting day",
+        steps: ["Verify dates"], checks: [], askFirst: [],
+        source: { threadId: crypto.randomUUID(), turnIds: [crypto.randomUUID()] },
+      },
+    };
+    const history = (entry: unknown) => ({ ...response(), skillLearning: { canSave: true, questions: [entry] } });
+    const timed = { ...question, createdAt: "2026-11-26T10:00:00.000Z" };
+    expect(ThreadHistoryResponseSchema.parse(history(timed)).skillLearning?.questions).toEqual([timed]);
+    expect(ThreadHistoryResponseSchema.safeParse(history(question)).success).toBe(false);
+    expect(ThreadHistoryResponseSchema.safeParse(history({ ...timed, createdAt: "yesterday" })).success).toBe(false);
+    expect(ThreadHistoryResponseSchema.safeParse(history({ ...timed, extra: true })).success).toBe(false);
+  });
+
   test.each([
     ["messages", { headId: null }],
     ["headId", { messages: [] }],

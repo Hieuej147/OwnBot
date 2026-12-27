@@ -18,12 +18,12 @@ import { clearLiveReasoning, reasoningFlags } from "@ownbot/client-core";
 import ChatWorkspace from "../components/chat/chat-workspace";
 import Message from "../components/chat/message";
 import LiveSteered from "../components/chat/live-steered";
-import BotMailbox from "../components/chat/bot-mailbox";
+import ContextTimeline from "../components/chat/context-dividers";
 import { ThreadReactionsProvider } from "../components/reactions/thread-reactions";
 import { A2uiSurfacePart } from "../components/chat/a2ui-surface";
 import SurfaceContent from "../components/chat/a2ui-content";
 import Chat from "../components/chat/chat";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
 import type { Bot } from "../lib/bots/types";
 import * as historyAdapter from "./history-adapter";
 
@@ -57,8 +57,7 @@ test("an open idle chat refreshes queued and settled bot messages from history",
     createElement(ChatWorkspace, { botId, initialThreadId: threadId,
       children: createElement(ThreadReactionsProvider, {
         children: [
-          createElement(ThreadPrimitive.Messages, { key: "messages", children: () => createElement(Message) }),
-          createElement(BotMailbox, { key: "mailbox" }),
+          createElement(MemoryRouter, { key: "timeline" }, createElement(ContextTimeline, { threadId })),
           createElement(LiveSteered, { key: "live" }),
         ],
       }),

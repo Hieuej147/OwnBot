@@ -405,7 +405,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
         listMemoryChangeThreadEvents(db, userId, threadId),
         getThreadContextCompaction(db, { userId, threadId }),
         listContextCompactionMarkers(db, { userId, threadId }),
-        query.scope === "current" ? threadSkillLearning(db, { userId, threadId }) : undefined,
+        threadSkillLearning(db, { userId, threadId }),
         listTaskReports(db, { userId, threadId }),
       ]);
       const activeRun = query.scope === "current" && history.runId
@@ -440,6 +440,11 @@ export function createThreadService({ db, runRequests, artifacts }: {
         && (context.runtimeKind === "agui_remote" || providerCompaction(context.provider) !== "none");
       const resetSeq = history.reset?.resetSeq ?? 0;
       const inContext = (seq: number) => query.scope === "earlier" ? seq < resetSeq : seq > resetSeq;
+      const clearedAt = history.reset?.clearedAt;
+      const inContextByTime = ({ createdAt }: { createdAt: string }) => query.scope === "earlier"
+        ? clearedAt !== undefined && createdAt <= clearedAt
+        : clearedAt === undefined || createdAt > clearedAt;
+      const questions = skillLearning?.questions.filter(inContextByTime);
       const markers = contextMarkers.filter(({ seq }) => inContext(seq)).flatMap(({ seq, payload }) => {
         const marker = ContextCompactionMarkerSchema.safeParse({ ...(payload as { value: object }).value, seq });
         return marker.success ? [marker.data] : [];
@@ -448,7 +453,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
         ...assembled,
         ...(readState ? { readPosition: readState.readPosition } : {}),
         ...(readTarget ? { readTarget } : {}),
-        ...(skillLearning ? { skillLearning } : {}),
+        ...(skillLearning && questions?.length ? { skillLearning: { ...skillLearning, questions } } : {}),
         ...(taskReports.length ? { taskReports: taskReports.filter(({ seq }) => inContext(seq)) } : {}),
         ...(lastRunError ? { lastRunError } : {}),
         // A chat whose bot cannot compact and that never compacted keeps the history response it had.
@@ -473,9 +478,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
           return view ? { ...message, botMessage: view } : message;
         }),
       };
-      const entries = mailbox.filter((entry) => (query.scope === "earlier"
-        ? !!history.reset && entry.createdAt <= history.reset.clearedAt
-        : !history.reset || entry.createdAt > history.reset.clearedAt)
+      const entries = mailbox.filter((entry) => inContextByTime(entry)
         && (entry.direction === "outbound" || !admitted.has(entry.deliveryId)));
       return entries.length ? { ...result, mailbox: entries } : result;
     },

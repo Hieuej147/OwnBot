@@ -6,7 +6,7 @@ import { expect, test } from "vitest";
 import SkillQuestionCard from "./skill-question-card";
 
 const id = (n: number) => `30000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const question: SkillQuestion = { id: id(1), kind: "create", status: "pending",
+const question: SkillQuestion = { id: id(1), kind: "create", status: "pending", createdAt: "2026-11-26T10:00:00.000Z",
   draft: { name: "weekly-report", description: "Prepare the weekly report", whenToUse: "On reporting day",
     steps: ['<img src="example" onerror="run()">'], checks: ["Verify dates"], askFirst: ["The period is missing"],
     source: { threadId: id(2), turnIds: [id(3)] } } };

@@ -97,12 +97,14 @@ export async function stageSkillQuestion(tx: DbTransaction, scope: ThreadScope &
   return row;
 }
 
-export function skillQuestionView({ id, kind, draft, status }: SkillQuestionRow): SkillQuestion {
-  return { id, kind, draft, status };
+export function skillQuestionView({ id, kind, draft, status, createdAt }: Pick<SkillQuestionRow, keyof SkillQuestion>): SkillQuestion {
+  return { id, kind, draft, status, createdAt: createdAt.toISOString() };
 }
 
 export async function listSkillQuestions(db: Db, scope: ThreadScope) {
-  const rows = await db.select().from(skillQuestions).where(byThread(scope)).orderBy(...questionOrder).limit(THREAD_QUESTION_LIMIT);
+  const { id, kind, draft, status, createdAt } = skillQuestions;
+  const rows = await db.select({ id, kind, draft, status, createdAt }).from(skillQuestions)
+    .where(byThread(scope)).orderBy(...questionOrder).limit(THREAD_QUESTION_LIMIT);
   return rows.reverse().map(skillQuestionView);
 }
 

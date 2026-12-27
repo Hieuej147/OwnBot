@@ -16,12 +16,10 @@ import ContextTimeline from "./context-dividers";
 import RunErrorNotice from "./run-error-notice";
 import { TurnAnchor } from "./turn-anchor";
 import ThreadActivity from "./thread-activity";
-import BotMailbox from "./bot-mailbox";
 import AwaitingReplies from "./awaiting-replies";
 import LiveSteered from "./live-steered";
 import { TranscriptPartsProvider } from "./tool-card";
 import WaitingForYou from "../approvals/waiting";
-import SkillQuestionCard from "./skill-question-card";
 import { SecretRequestCard } from "../approvals/secret-request-card";
 import { useSecretRequests } from "../../lib/governance/vault-queries";
 import { useApprovalInboxQuery } from "../../lib/governance/queries";
@@ -70,7 +68,6 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
   const viewport = useRef<HTMLDivElement>(null);
   // The runtime shows an empty draft until it has fetched the thread. A message sent there is lost.
   const opening = useAuiState((state) => threadId !== undefined && state.threadListItem.remoteId !== threadId);
-  const skillLearning = data?.skillLearning;
   return (
     <ThreadReactionsProvider><PageReplyContext.Provider value={pageReply}>
       <ThreadPrimitive.Root data-chat-drop className="flex min-h-0 flex-1 flex-col">
@@ -89,11 +86,7 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
               </AuiIf>}
               <TranscriptPartsProvider waitingApproval={waitingApproval}>
                 <ContextTimeline threadId={threadId} />
-                {threadId && skillLearning?.questions.map((question) => (
-                  <SkillQuestionCard key={question.id} question={question} canSave={skillLearning.canSave} threadId={threadId} />
-                ))}
                 <LiveSteered />
-                <BotMailbox />
                 <ThreadActivity bot={bot} threadId={threadId} waitingApproval={waitingApproval} />
               </TranscriptPartsProvider>
               {!taskThread && <RunErrorNotice />}
