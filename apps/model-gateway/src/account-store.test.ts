@@ -199,7 +199,10 @@ test("disconnect and cleanup safely repeat and remove both final and temporary f
   await gateway.replace(account, 0, credential);
   const file = pathFor(current().blobId!);
   await writeFile(file + ".tmp", Buffer.from("fixture ciphertext"));
+  await expect(gateway.disconnect(account, 0)).resolves.toBeUndefined();
+  await expect(gateway.read(account)).resolves.toMatchObject({ revision: 1 });
   await expect(gateway.disconnect(account)).resolves.toEqual({ generation: 2, revision: 2 });
+  await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(gateway.disconnect(account)).resolves.toBeUndefined();
   await gateway.cleanup();
   await gateway.cleanup();
@@ -218,11 +221,10 @@ test("cleanup logs only normalized codes and account identifiers", async () => {
   const gateway = store();
   await gateway.replace(account, 0, credential);
   const file = pathFor(current().blobId!);
-  await gateway.disconnect(account);
   const log = captureLogs();
   try {
     vi.mocked(rm).mockRejectedValueOnce(new Error(`${file} ${credential.toString()} fixture-ciphertext`));
-    await gateway.cleanup();
+    await gateway.disconnect(account);
     expect(log.events).toEqual([{
       event: "model_gateway.account_store_failed", code: "blob_cleanup_failed", ...account,
     }]);

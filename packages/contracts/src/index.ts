@@ -33,6 +33,7 @@ export * from "./runtime.ts";
 export * from "./providers.ts";
 export * from "./provider-settings.ts";
 export * from "./personal-providers.ts";
+export * from "./gateway-sign-in.ts";
 export * from "./secrets.ts";
 export * from "./schedules.ts";
 export * from "./threads.ts";

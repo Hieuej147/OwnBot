@@ -2,11 +2,12 @@ import { createServer as createTlsServer, type ServerOptions as TlsServerOptions
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, COPILOT_GATEWAY_MODEL, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, PersonalGatewayProviderSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
+import { GATEWAY_SIGN_IN_BODY_MAX_BYTES, GatewaySignInCommandSchema, ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, COPILOT_GATEWAY_MODEL, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, PersonalGatewayProviderSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { verifyModelCapability, verifyModelGatewayServiceToken, verifyPersonalCatalogCapability } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import type { ownerCredentials, personalCredentials } from "./credentials.ts";
+import type { createGatewaySignIn } from "./gateway-sign-in.ts";
 
 type Credentials = ReturnType<typeof ownerCredentials>;
 const anthro = "https://api.anthropic.com";
@@ -152,12 +153,12 @@ function error(response: ServerResponse, status: number) {
   response.end(JSON.stringify({ type: "error", error: { type, message: "Model gateway request could not be completed." } }));
 }
 
-async function requestBody(request: IncomingMessage) {
+async function requestBody(request: IncomingMessage, maxBytes = MODEL_REQUEST_MAX_BYTES) {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > MODEL_REQUEST_MAX_BYTES) return;
+    if (size > maxBytes) return;
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
@@ -210,7 +211,9 @@ export function createModelGateway(options: {
   personal?: {
     credentials: ReturnType<typeof personalCredentials>;
     authorizeCatalog(scope: NonNullable<ReturnType<typeof verifyPersonalCatalogCapability>>): Promise<boolean>;
+    rejectClaudeToken?(userId: string, revision: number): Promise<unknown>;
   };
+  accountSignIn?: ReturnType<typeof createGatewaySignIn>;
   fetchUpstream?: typeof fetch;
   tls?: Pick<TlsServerOptions, "key" | "cert">;
 }) {
@@ -219,6 +222,32 @@ export function createModelGateway(options: {
     const path = request.url ?? "";
     const catalogPath = /^\/catalog\/([a-z]+)(?:\/(owner_subscription|owner_api_key|shared|personal_gateway))?$/.exec(path);
     const service = () => verifyModelGatewayServiceToken(options.key, options.deployment, request.headers.authorization);
+    if (request.method === "POST" && path === "/accounts/sign-in") {
+      const hidden = () => response.writeHead(404, { "content-type": "application/json", "cache-control": "no-store" })
+        .end('{"error":"not_found"}');
+      if (!service()) { error(response, 401); return; }
+      if (!options.accountSignIn) { hidden(); return; }
+      const controller = new AbortController();
+      response.once("close", () => controller.abort());
+      const body = await requestBody(request, GATEWAY_SIGN_IN_BODY_MAX_BYTES);
+      if (!body) { error(response, 413); return; }
+      let raw: unknown;
+      try { raw = JSON.parse(body.toString("utf8")); }
+      catch { error(response, 400); return; }
+      const command = GatewaySignInCommandSchema.safeParse(raw);
+      if (!command.success) { error(response, 400); return; }
+      const reply = await options.accountSignIn.execute(command.data, controller.signal);
+      if (reply.status === 200) {
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(reply.payload));
+      } else if (reply.status === 204) {
+        response.writeHead(204, { "cache-control": "no-store" }).end();
+      } else if (reply.status === 404) {
+        hidden();
+      } else {
+        error(response, reply.status);
+      }
+      return;
+    }
     if (request.method === "GET" && catalogPath) {
       const personal = catalogPath[2] === "personal_gateway";
       const header = request.headers.authorization;
@@ -364,6 +393,10 @@ export function createModelGateway(options: {
       const type = declared || (method === "POST" && claims.provider === "codex" ? "text/event-stream" : "");
       if (!result.ok || !successTypes.has(type) || !result.body) {
         await result.body?.cancel();
+        if (personal && claims.provider === "claude" && typeof claims.credentialRevision === "number" &&
+          !credential.refresh && result.status === 401) {
+          await options.personal?.rejectClaudeToken?.(claims.userId, claims.credentialRevision).catch(() => undefined);
+        }
         const retry = result.headers.get("retry-after");
         if (retry && /^\d{1,6}$/.test(retry)) response.setHeader("retry-after", retry);
         outcome("upstream_error", result.status);

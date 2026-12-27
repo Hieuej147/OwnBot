@@ -143,6 +143,14 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
   }
 
   return {
+    metadata: (account: Account) => guarded("gateway_account_metadata_failed", () => {
+      const scope = scopeFor(account);
+      return withGatewayAccountLease(db, scope, async (tx, allowed) => {
+        if (!allowed) return;
+        const current = await recoverExpired(tx, scope, await getGatewayProviderAccount(tx, scope));
+        return { generation: current?.generation ?? 0, status: current?.status ?? "needs_reconnect" as const };
+      });
+    }),
     read: (account: Account) => guarded("gateway_account_read_failed", () => {
       const scope = scopeFor(account);
       return withGatewayAccountLease(db, scope, async (tx, allowed) => {
@@ -189,11 +197,26 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
       }
       return finishWrite(scope, attempt, rotated);
     }),
-    disconnect: (account: Account) => guarded("gateway_account_disconnect_failed", () => {
+    disconnect: (account: Account, expectedRevision?: number) => guarded("gateway_account_disconnect_failed", async () => {
       const scope = scopeFor(account);
-      return withGatewayAccountLease(db, scope, async (tx, allowed) => {
-        if (allowed) return disconnectGatewayAccount(tx, scope);
+      const disconnected = await withGatewayAccountLease(db, scope, async (tx, allowed) => {
+        if (!allowed) return;
+        const current = await getGatewayProviderAccount(tx, scope);
+        if (expectedRevision !== undefined && current?.revision !== expectedRevision) return;
+        const blobId = current?.blobId;
+        return { revision: await disconnectGatewayAccount(tx, scope), blobId };
       });
+      const blobId = disconnected?.blobId;
+      if (blobId) {
+        // Commit the revision before unlinking. The durable cleanup queue can retry a failed unlink.
+        await withGatewayAccountLease(db, scope, async (tx) => {
+          const blob = { ...scope, blobId };
+          if (!await isGatewayAccountBlobPending(tx, blob)) return;
+          await removeBlob(blobId);
+          await finishGatewayAccountBlobCleanup(tx, blob);
+        }).catch(() => logEvent({ event: "model_gateway.account_store_failed", code: "blob_cleanup_failed", userId: scope.userId, provider: scope.provider }));
+      }
+      return disconnected?.revision;
     }),
     cleanup: () => guarded("gateway_account_cleanup_failed", async () => {
       let after: string | undefined;

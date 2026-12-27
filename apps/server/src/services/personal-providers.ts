@@ -1,14 +1,15 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
-  ModelGatewayProviderSchema, OwnerGatewayProviderSchema, PersonalGatewayProviderSchema, PERSONAL_PROVIDER_LOGIN_TTL_MS, PersonalProviderExecutorResultSchema, ProviderIdSchema, ProviderModelsSchema, ProviderUsageWindowSchema,
-  type ModelGatewayProvider, type ModelGatewayMode, type PersonalProviderAnswer, type PersonalProviderExecutorCommand, type PersonalProviderExecutorResult, type PersonalProviderFlow, type PersonalProviderHome, type ProviderId, type ProviderModels, type ProviderUsageWindow,
+  GatewaySignInResultSchema, GatewaySignInStatusResultSchema, ModelGatewayProviderSchema, OwnerGatewayProviderSchema, PersonalGatewayProviderSchema, PERSONAL_PROVIDER_LOGIN_TTL_MS, PersonalProviderExecutorResultSchema, ProviderIdSchema, ProviderModelsSchema, ProviderUsageWindowSchema,
+  type GatewaySignInAnswer, type GatewaySignInCommand, type GatewaySignInFlow, type GatewaySignInStatusResult,
+  type ModelGatewayProvider, type PersonalGatewayProvider, type ModelGatewayMode, type PersonalProviderAnswer, type PersonalProviderExecutorCommand, type PersonalProviderExecutorResult, type PersonalProviderFlow, type PersonalProviderHome, type ProviderId, type ProviderModels, type ProviderUsageWindow,
 } from "@ownbot/contracts";
 import {
   claimProviderAccountWriter, getReadyPersonalGatewayRevision, getOwnerProviderGrant, hasMemberProvider, releaseProviderAccountWriter, consumeProviderLoginNonce, deleteProviderLoginFlow, getProviderAccount, getProviderLoginFlow, insertProviderLoginFlow,
   lockProviderAccount, personalProviderHome, updateProviderAccount,
   type Db, type DbTransaction, type ProviderAccount, type ProviderLoginFlowRecord,
 } from "@ownbot/db";
-import { listPersonalGatewayCatalog, modelGatewayDeployment, modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
+import { listPersonalGatewayCatalog, modelGatewayDeployment, modelGatewayEnabled, sendGatewaySignIn } from "@ownbot/runner/executor/model-gateway.ts";
 import { z } from "zod";
 import { ProviderSettingsError } from "./provider-settings.ts";
 
@@ -233,3 +234,63 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
 }
 
 export type PersonalProviders = ReturnType<typeof createPersonalProviders>;
+
+export function createPersonalGatewaySignIn(send = sendGatewaySignIn) {
+  // Login flows stop with this API process. The gateway compares this binding on every flow action.
+  const key = randomBytes(32);
+  const digest = (value: string[]) => createHmac("sha256", key).update(JSON.stringify(value)).digest("hex");
+  const session = (actor: Actor) => digest(["session", actor.userId, actor.credentialId]);
+  const nonce = (binding: string, provider: PersonalGatewayProvider, flowId: string) =>
+    digest(["answer", binding, provider, flowId]);
+
+  async function request(command: GatewaySignInCommand, signal: AbortSignal) {
+    const response = await send(command, signal).catch(() => undefined);
+    if (!response?.ok) {
+      await response?.body?.cancel().catch(() => undefined);
+      if (response?.status === 404) throw hidden();
+      if (response?.status === 409) throw conflict();
+      throw unavailable();
+    }
+    return response;
+  }
+
+  async function flowRequest(actor: Actor, provider: PersonalGatewayProvider,
+    action: "start" | "poll" | GatewaySignInAnswer, signal: AbortSignal, flowId?: string): Promise<GatewaySignInFlow> {
+    if (!await actor.checkCredential()) throw hidden();
+    const binding = session(actor);
+    const scope = { userId: actor.userId, provider, session: binding };
+    let command: GatewaySignInCommand;
+    if (action === "start") command = { ...scope, action };
+    else if (!flowId) throw hidden();
+    else if (action === "poll") command = { ...scope, action, flowId };
+    else {
+      if (!matchesPersonalProviderNonce({ answeredAt: null }, nonce(binding, provider, flowId), action.nonce)) throw hidden();
+      command = { ...scope, action: "answer", flowId, answer: action };
+    }
+    const response = await request(command, signal);
+    const parsed = GatewaySignInResultSchema.safeParse(await response.json().catch(() => null));
+    if (!parsed.success) throw unavailable();
+    const flow = parsed.data;
+    return flow.state === "connecting" && flow.challenge?.kind === "claude_setup_token"
+      ? { ...flow, nonce: nonce(binding, provider, flow.id) } : flow;
+  }
+
+  return {
+    async status(actor: Actor, signal: AbortSignal): Promise<GatewaySignInStatusResult> {
+      const response = await request({ action: "status", userId: actor.userId, session: session(actor) }, signal).catch(() => undefined);
+      const parsed = GatewaySignInStatusResultSchema.safeParse(await response?.json().catch(() => null));
+      return parsed.data ?? {};
+    },
+    start: (actor: Actor, provider: PersonalGatewayProvider, signal: AbortSignal) => flowRequest(actor, provider, "start", signal),
+    flow: (actor: Actor, provider: PersonalGatewayProvider, flowId: string, action: "poll" | GatewaySignInAnswer, signal: AbortSignal) =>
+      flowRequest(actor, provider, action, signal, flowId),
+    async cancel(actor: Actor, provider: PersonalGatewayProvider, flowId: string, signal: AbortSignal) {
+      if (!await actor.checkCredential()) throw hidden();
+      await request({ action: "cancel", userId: actor.userId, provider, session: session(actor), flowId }, signal);
+    },
+    async disconnect(actor: Actor, provider: PersonalGatewayProvider, signal: AbortSignal) {
+      if (!await actor.checkCredential()) throw hidden();
+      await request({ action: "disconnect", userId: actor.userId, provider, session: session(actor) }, signal);
+    },
+  };
+}

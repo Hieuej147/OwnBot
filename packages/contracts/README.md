@@ -228,6 +228,14 @@ A session can report `user_takeover_unavailable` when the compositor lacks idle 
 `GET /api/me/providers` includes the current actor's personal connection status when the provider supports personal sign-in on the host. Send `POST /api/me/providers/:provider/login` to begin or resume sign-in, and poll `GET /api/me/providers/:provider/login/:flowId` for the provider challenge. Send `{ nonce, code }` for a paste-code challenge or `{ nonce, key }` for a key challenge by posting to the flow's `/answer` endpoint. A key challenge with `named: true` expects `NAME=value`. A flow belongs to one browser session or device and expires after ten minutes. Use `POST` on the flow's `/cancel` endpoint or the provider's `/disconnect` endpoint to end access. Responses in this API use `Cache-Control: private, no-store`.
 
 Read `GET /api/me/providers/:provider/models` for the personal account's model catalog and `GET /api/me/providers/:provider/usage` for the usage windows reported by that account's CLI. Both require a ready personal account.
+### Gateway subscription sign-in
+
+For supported providers, `GET /api/me/providers` includes `gatewaySignIn` with `canConnect` and a state of `connecting`, `ready`, or `needs_reconnect`. The owner and members can manage their own accounts.
+
+Send `POST /api/me/providers/:provider/gateway/login` to start or resume sign-in. A Codex challenge includes a verification URL, user code, expiry, and `pollAfterMs`. Send `POST` to the flow's `/login/:flowId/poll` path after that delay. For a Claude challenge, use the returned RSA-OAEP SHA-256 public key to wrap a fresh AES-GCM key, encrypt the token with a fresh 12-byte IV and `gatewaySignInAnswerContext(flowId, nonce)` as additional data, and post the base64 fields and nonce in `GatewaySignInAnswerSchema` to `/login/:flowId/answer`. Each nonce can be used once.
+
+Use `POST` on the gateway flow's `/login/:flowId/cancel` or the gateway account's `/disconnect` path to end access. Both return 204. Invalid, unknown, or unauthorized flow IDs return `404 {"error":"not_found"}`. Responses use `Cache-Control: private, no-store`.
+
 ### Owner-shared provider access
 
 With the model gateway enabled, `GET /api/admin/people` includes `ownerProviders` for the owner. The owner can set access with `PUT /api/admin/people/:personId/owner-providers/:provider` using `OwnerProviderGrantBodySchema`, or revoke it with `DELETE` on the same path. Both operations return 204. `GET /api/me/providers` reports the member's access mode and `ownerUsage` when granted. Usage includes the daily and concurrent run counts, optional limits, and the daily reset time.

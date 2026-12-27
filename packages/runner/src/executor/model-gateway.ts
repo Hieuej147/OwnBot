@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
-import { GatewayAccountRevisionSchema, ModelGatewayDeploymentSchema, PersonalGatewayProviderSchema, ProviderModelsSchema, ModelGatewayProviderSchema, ModelGatewayModeSchema, PiGatewayBackendSchema, RunLeaseSchema, type ModelGatewayProvider, type ModelGatewayMode } from "@ownbot/contracts";
+import { GatewayAccountRevisionSchema, ModelGatewayDeploymentSchema, PersonalGatewayProviderSchema, ProviderModelsSchema, ModelGatewayProviderSchema, ModelGatewayModeSchema, PiGatewayBackendSchema, RunLeaseSchema, type GatewaySignInCommand, type ModelGatewayProvider, type ModelGatewayMode } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { z } from "zod";
 
@@ -131,6 +131,17 @@ function send(settings: NonNullable<ReturnType<typeof modelGatewaySettings>>, in
       : httpRequest({ ...options, socketPath: settings.socketPath }, receive);
     upstream.once("error", reject);
     upstream.end(input.body);
+  });
+}
+
+/** The authenticated API forwards the current actor's account commands over the host transport. */
+export async function sendGatewaySignIn(command: GatewaySignInCommand, signal: AbortSignal) {
+  const settings = modelGatewaySettings();
+  if (!settings) return;
+  return send(settings, {
+    method: "POST", path: "/accounts/sign-in", signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    headers: { authorization: "Bearer " + modelGatewayServiceToken(settings.key, settings.deployment), "content-type": "application/json" },
+    body: Buffer.from(JSON.stringify(command)),
   });
 }
 

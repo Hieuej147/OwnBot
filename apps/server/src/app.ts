@@ -1,6 +1,6 @@
 import { DEV_USER_ID, getHostOwnerId } from "@ownbot/db";
 import { personalProviderRoutes } from "./routes/personal-providers.ts";
-import { createPersonalProviderExecutor, createPersonalProviders } from "./services/personal-providers.ts";
+import { createPersonalGatewaySignIn, createPersonalProviderExecutor, createPersonalProviders } from "./services/personal-providers.ts";
 import { forwardUserComputerRoutes, internalUserComputerRoutes, userComputerRoutes } from "./routes/user-computers.ts";
 import { createUserComputerService, type ComputerConnections } from "./services/user-computers.ts";
 import { taskRoutes } from "./routes/tasks.ts";
@@ -273,6 +273,7 @@ export function createApp(deps: AppDeps): Hono {
     kubernetesSignIn,
     ownerCatalog: deps.ownerProviderCatalog ?? listModelGatewayCatalog,
   });
+  const gatewaySignIn = createPersonalGatewaySignIn();
   app.get("/api/me/providers", async (c) => {
     const userId = c.get("actorId");
     const hostAccess = await cliOwner(userId);
@@ -281,6 +282,10 @@ export function createApp(deps: AppDeps): Hono {
     const usage = modelGatewayEnabled() && !hostAccess ? await listOwnerProviderUsage(deps.db, userId) : [];
     const sharedUsage = modelGatewayEnabled() && !hostAccess ? await listSharedProviderUsage(deps.db, userId) : [];
     const deployment = modelGatewayDeployment();
+    const credentialId = c.get("authCredentialId") ?? (c.get("credential") === "single_user" ? "single_user" : undefined);
+    const gatewayStatus = deployment !== undefined && credentialId
+      ? await gatewaySignIn.status({ userId, credentialId, checkCredential: c.get("checkCredential") }, c.req.raw.signal)
+      : {};
     const providers = await Promise.all(ProviderIdSchema.options.map(async (id) => {
       const revision = deployment === undefined ? undefined : await getReadyPersonalGatewayRevision(deps.db, { userId, provider: id }, deployment);
       const access = revision !== undefined ? "own_sign_in" as const
@@ -289,13 +294,17 @@ export function createApp(deps: AppDeps): Hono {
         : available.includes(id) ? await personalProviders.status(userId, id) : undefined;
       const ownerUsage = usage.find(({ provider }) => provider === id);
       const teamUsage = access === "shared" ? sharedUsage.find(({ provider }) => provider === id) : undefined;
+      const signIn = id === "codex" || id === "claude"
+        ? gatewayStatus[id] ?? (revision !== undefined ? { state: "ready" as const, canConnect: false } : undefined)
+        : undefined;
       return { id, name: PROVIDER_NAMES[id], access, ...(personal ? { personal } : {}),
-        ...(kubernetesSignIn ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
+        ...(signIn ? { gatewaySignIn: signIn } : {}),
+        ...(kubernetesSignIn && !signIn ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
         ...(ownerUsage ? { ownerUsage } : {}), ...(teamUsage ? { sharedUsage: teamUsage } : {}) };
     }));
     return c.json(WorkspaceProvidersSchema.parse({ providers }));
   });
-  app.route("/api/me/providers", personalProviderRoutes(personalProviders));
+  app.route("/api/me/providers", personalProviderRoutes(personalProviders, gatewaySignIn));
   const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
     url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
     account: { db: deps.db, ownerId: async () => (await getHostOwnerId(deps.db)) ?? (auth.mode === "single_user" ? DEV_USER_ID : undefined) },

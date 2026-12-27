@@ -5,6 +5,7 @@ import { createDb, authorizePersonalGatewayAccount, authorizeOwnerProviderRun, a
 import { modelGatewaySettings } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { createAccountStore } from "./account-store.ts";
+import { createGatewaySignIn } from "./gateway-sign-in.ts";
 import { createModelGateway } from "./gateway.ts";
 import { ownerCredentials, personalCredentials } from "./credentials.ts";
 
@@ -25,10 +26,14 @@ async function main() {
   const server = createModelGateway({
     ...settings, tls, credentials, authorize: (claims, admit) => authorizeOwnerProviderRun(db, claims, admit),
     authorizeProbe: (claims) => authorizeOwnerProviderProbe(db, claims),
-    ...(accountStore ? { personal: {
-      credentials: personalCredentials(accountStore),
-      authorizeCatalog: (claims) => authorizePersonalGatewayAccount(db, claims),
-    } } : {}),
+    ...(accountStore ? {
+      accountSignIn: createGatewaySignIn(accountStore, { claudeSetupToken: process.env.MODEL_GATEWAY_CLAUDE_SETUP_TOKEN === "true" }),
+      personal: {
+        credentials: personalCredentials(accountStore),
+        authorizeCatalog: (claims) => authorizePersonalGatewayAccount(db, claims),
+        rejectClaudeToken: (userId, revision) => accountStore.disconnect({ userId, provider: "claude" }, revision),
+      },
+    } : {}),
   });
   if (settings.url) {
     await new Promise<void>((resolve, reject) => {

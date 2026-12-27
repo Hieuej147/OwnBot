@@ -19,9 +19,10 @@ type OAuthCredential = RelayCredential & { refresh: string; expiry: number; docu
 type RefreshLease = <T>(provider: OwnerGatewayProvider, refresh: () => Promise<T>) => Promise<T>;
 const REFRESH_SKEW_MS = 120_000;
 const MAX_FILE = 64 * 1024;
+export const codexOAuth = { file: "auth.json", endpoint: "https://auth.openai.com/oauth/token", clientId: "app_EMoamEEZ73f0CkXaXp7hrann" };
 const OAUTH = {
   claude: { file: ".credentials.json", endpoint: "https://platform.claude.com/v1/oauth/token", clientId: "9d1c250a-e61b-44d9-88ed-5944d1962f5e" },
-  codex: { file: "auth.json", endpoint: "https://auth.openai.com/oauth/token", clientId: "app_EMoamEEZ73f0CkXaXp7hrann" },
+  codex: codexOAuth,
   kimi: { file: ".kimi/credentials/kimi-code.json", endpoint: "https://auth.kimi.com/api/oauth/token", clientId: "17e5f671-d194-4dfb-9706-5516cb48c098" },
 };
 const SUBSCRIPTION_FILE = { claude: OAUTH.claude.file, codex: OAUTH.codex.file, kimi: OAUTH.kimi.file, mistral: ".vibe/.env" };
@@ -30,7 +31,9 @@ function field(value: unknown) {
   return typeof value === "string" && value.length <= 16_384 && /^[\x21-\x7e]+$/.test(value) ? value : undefined;
 }
 
-function jwtExpiry(token: string) {
+export { field as credentialField };
+
+export function jwtExpiry(token: string) {
   try {
     const { exp } = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"));
     if (Number.isFinite(exp) && exp > 0) return exp * 1000 as number;

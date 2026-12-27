@@ -213,8 +213,11 @@ export const WORKSPACE_PROVIDER_ACCESS_LABELS: Record<WorkspaceProviderAccess, s
 export const KUBERNETES_CLI_SIGNIN_UNAVAILABLE = "In-app CLI sign-in is unavailable on Kubernetes. Ask the operator to provision an isolated provider home.";
 export const CliSignInUnavailableReasonSchema = z.literal("kubernetes_cli_signin_unavailable");
 
+export const GatewaySignInStatusSchema = z.enum(["connecting", "ready", "needs_reconnect"]);
+export const GatewaySignInAvailabilitySchema = z.object({ state: GatewaySignInStatusSchema, canConnect: z.boolean() }).strict();
+
 export const WorkspaceProvidersSchema = z.object({
-  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema, personal: z.enum(["signed_out", "connecting", "ready", "unavailable"]).optional(), signInUnavailableReason: CliSignInUnavailableReasonSchema.optional(), ownerUsage: OwnerProviderUsageSchema.optional(), sharedUsage: SharedProviderUsageSchema.optional() })),
+  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema, personal: z.enum(["signed_out", "connecting", "ready", "unavailable"]).optional(), signInUnavailableReason: CliSignInUnavailableReasonSchema.optional(), gatewaySignIn: GatewaySignInAvailabilitySchema.optional(), ownerUsage: OwnerProviderUsageSchema.optional(), sharedUsage: SharedProviderUsageSchema.optional() })),
 });
 export type WorkspaceProvider = z.infer<typeof WorkspaceProvidersSchema>["providers"][number];
 

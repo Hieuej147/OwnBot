@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
-import { PersonalProviderRow, WorkspaceAccessRow } from "./workspace-providers";
+import { GatewayProviderRow, GatewaySignInPanel, PersonalProviderRow, WorkspaceAccessRow } from "./workspace-providers";
 
 const usage = {
   provider: "kimi", mode: "owner_subscription", dailyRuns: 1, dailyRunLimit: 5, activeRuns: 0,
@@ -42,4 +42,43 @@ test("an owner-shared provider shows its access and today's use as secondary tex
   const muted = [...html.matchAll(/<(?:span|p) class="text-sm text-muted-foreground">([^<]*)</g)].map(([, text]) => text);
   expect(muted[0]).toBe("Owner&#x27;s API key");
   expect(muted[1]).toMatch(/^2 of 20 runs today · 0 active · Resets /);
+});
+
+test("the Codex connection panel shows the provider link and a copyable device code", () => {
+  const html = renderToStaticMarkup(createElement(GatewaySignInPanel, {
+    flow: { id: crypto.randomUUID(), state: "connecting", expiresAt: Date.now() + 1000,
+      challenge: { kind: "device", url: "https://auth.openai.com/codex/device", code: "FIXTURE-123" } },
+    pending: false, submit: () => {},
+  }));
+  expect(html).toContain('href="https://auth.openai.com/codex/device"');
+  expect(html).toContain("FIXTURE-123");
+  expect(html).toContain("Copy code");
+  expect(html).not.toContain("Claude setup token");
+});
+
+test("the Claude challenge opens a password input for setup tokens", () => {
+  const html = renderToStaticMarkup(createElement(GatewaySignInPanel, {
+    flow: { id: crypto.randomUUID(), state: "connecting", expiresAt: Date.now() + 1000,
+      challenge: { kind: "claude_setup_token", publicKey: "Zml4dHVyZQ==" }, nonce: "a".repeat(64) },
+    pending: false, submit: () => {},
+  }));
+  expect(html).toContain("claude setup-token");
+  expect(html).toContain('type="password"');
+  expect(html).toContain("Connect Claude");
+  expect(html).not.toContain("Zml4dHVyZQ==");
+});
+
+test.each([
+  ["ready", false, "Ready", "Disconnect"],
+  ["connecting", true, "Connecting", "Resume sign-in"],
+  ["needs_reconnect", true, "Needs reconnect", "Connect"],
+] as const)("gateway status %s shows the account action", (state, canConnect, label, action) => {
+  const html = renderToStaticMarkup(createElement(GatewayProviderRow, {
+    provider: { id: "claude", name: "Claude", access: "own_sign_in", gatewaySignIn: { state, canConnect } },
+    changed: async () => {},
+  }));
+  expect(html).toContain(label);
+  expect(html).toContain(action);
+  expect(html).not.toContain("Claude setup token");
+  if (!canConnect) expect(html).not.toContain("Reconnect");
 });

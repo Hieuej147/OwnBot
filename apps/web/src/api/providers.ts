@@ -1,4 +1,4 @@
-import { PersonalProviderFlowSchema, WorkspaceProvidersSchema, ProviderModelsSchema, ProviderSettingSchema, ProviderSettingsSchema, ProviderUpdatePreferenceSchema, ProviderNativeToolPreferenceSchema, type ProviderNativeToolMode, type PersonalProviderAnswer, type ProviderCommand, type ProviderId } from "@ownbot/contracts";
+import { GatewaySignInAnswerSchema, GatewaySignInFlowSchema, gatewaySignInAnswerContext, type GatewaySignInFlow, PersonalProviderFlowSchema, WorkspaceProvidersSchema, ProviderModelsSchema, ProviderSettingSchema, ProviderSettingsSchema, ProviderUpdatePreferenceSchema, ProviderNativeToolPreferenceSchema, type ProviderNativeToolMode, type PersonalProviderAnswer, type ProviderCommand, type ProviderId } from "@ownbot/contracts";
 import { apiJson, apiNoContent } from "./client";
 
 export async function listWorkspaceProviders(signal?: AbortSignal) {
@@ -52,3 +52,45 @@ export const cancelPersonalProvider = (provider: ProviderId, flow: string) =>
 
 export const disconnectPersonalProvider = (provider: ProviderId) =>
   apiNoContent(`${personalPath(provider)}/disconnect`, { method: "POST", cache: "no-store" });
+
+const gatewayPath = (provider: ProviderId) => `${personalPath(provider)}/gateway`;
+
+async function gatewayFlow(path: string, options: RequestInit = {}) {
+  return GatewaySignInFlowSchema.parse(await apiJson<unknown>(path, { method: "POST", cache: "no-store", ...options }));
+}
+
+export const startGatewaySignIn = (provider: ProviderId) => gatewayFlow(`${gatewayPath(provider)}/login`);
+
+export const pollGatewaySignIn = (provider: ProviderId, flowId: string, signal: AbortSignal) =>
+  gatewayFlow(`${gatewayPath(provider)}/login/${flowId}/poll`, { signal });
+
+export async function answerGatewaySignIn(provider: ProviderId, flow: GatewaySignInFlow, token: string) {
+  if (flow.challenge?.kind !== "claude_setup_token" || !flow.nonce) throw new Error("Setup token challenge is missing");
+  const decode = (value: string) => Uint8Array.from(atob(value), (byte) => byte.charCodeAt(0));
+  const encode = (value: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(value)));
+  const publicKey = await crypto.subtle.importKey("spki", decode(flow.challenge.publicKey),
+    { name: "RSA-OAEP", hash: "SHA-256" }, false, ["wrapKey"]);
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = new TextEncoder().encode(token);
+  try {
+    const ciphertext = await crypto.subtle.encrypt({
+      name: "AES-GCM", iv, additionalData: gatewaySignInAnswerContext(flow.id, flow.nonce),
+    }, key, plaintext);
+    const wrappedKey = await crypto.subtle.wrapKey("raw", key, publicKey, "RSA-OAEP");
+    const answer = GatewaySignInAnswerSchema.parse({
+      nonce: flow.nonce, iv: encode(iv.buffer), wrappedKey: encode(wrappedKey), ciphertext: encode(ciphertext),
+    });
+    return gatewayFlow(`${gatewayPath(provider)}/login/${flow.id}/answer`, {
+      headers: { "content-type": "application/json" }, body: JSON.stringify(answer),
+    });
+  } finally {
+    plaintext.fill(0);
+  }
+}
+
+export const cancelGatewaySignIn = (provider: ProviderId, flowId: string) =>
+  apiNoContent(`${gatewayPath(provider)}/login/${flowId}/cancel`, { method: "POST", cache: "no-store" });
+
+export const disconnectGatewaySignIn = (provider: ProviderId) =>
+  apiNoContent(`${gatewayPath(provider)}/disconnect`, { method: "POST", cache: "no-store" });

@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
-import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
+import { GatewaySignInFlowSchema, PROVIDER_RUN_ERROR_MESSAGES, WorkspaceProvidersSchema } from "@ownbot/contracts";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import {
   authorizeOwnerProviderProbe, authorizeOwnerProviderRun, authorizePersonalGatewayAccount, botComputers, botComputerSessions,
@@ -19,6 +19,7 @@ import { expect, test, vi } from "vitest";
 import { createAccountStore } from "../../../apps/model-gateway/src/account-store.ts";
 import { ownerCredentials, personalCredentials } from "../../../apps/model-gateway/src/credentials.ts";
 import { createModelGateway } from "../../../apps/model-gateway/src/gateway.ts";
+import { createGatewaySignIn } from "../../../apps/model-gateway/src/gateway-sign-in.ts";
 import { asUser, createAgentHarness, signInAs } from "./harness.ts";
 
 test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor's credential and enforce the pinned revision through revocation", async () => {
@@ -48,7 +49,12 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
   let streaming = false;
   const frame = (text: string) => new TextEncoder().encode(`data: ${JSON.stringify({ text })}\n\n`);
   const server = createModelGateway({
-    key, deployment, credentials,
+    key, deployment, credentials, accountSignIn: createGatewaySignIn(store, {
+      fetchUpstream: async (url) => {
+        expect(String(url)).toBe("https://auth.openai.com/api/accounts/deviceauth/usercode");
+        return Response.json({ device_auth_id: "fixture-private-device-id", user_code: "FIXTURE-123", interval: "5" });
+      },
+    }),
     authorize: (claims, admit) => authorizeOwnerProviderRun(db, claims, admit),
     authorizeProbe: (claims) => authorizeOwnerProviderProbe(db, claims),
     personal: { credentials: personalCredentials(store), authorizeCatalog: (claims) => authorizePersonalGatewayAccount(db, claims) },
@@ -149,6 +155,36 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
     const aRun = await start(a, privateBot, legacy);
     const bRun = await start(b, ownerBot);
     await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
+    const login = "/api/me/providers/codex/gateway/login";
+    const started = await harness.app.request(login, { method: "POST", headers: asUser(a) });
+    expect(started.status).toBe(200);
+    expect(started.headers.get("cache-control")).toContain("no-store");
+    const flow = GatewaySignInFlowSchema.parse(await started.json());
+    expect(flow).toMatchObject({ state: "connecting", challenge: { code: "FIXTURE-123" } });
+    const listing = await harness.app.request("/api/me/providers", { headers: asUser(a) });
+    expect(WorkspaceProvidersSchema.parse(await listing.json()).providers.find(({ id }) => id === "codex"))
+      .toMatchObject({ gatewaySignIn: { state: "connecting", canConnect: true } });
+
+    for (const [id, actor] of [["invalid-flow-id", a], [crypto.randomUUID(), a], [flow.id, b], [flow.id, owner]] as const) {
+      const reply = await harness.app.request(`${login}/${id}/poll`, { method: "POST", headers: asUser(actor) });
+      expect(reply.status).toBe(404);
+      expect(reply.headers.get("cache-control")).toContain("no-store");
+      expect(await reply.json()).toEqual({ error: "not_found" });
+    }
+    const restartedApi = createAgentHarness({ database: scratch.handle });
+    try {
+      const lost = await restartedApi.app.request(`${login}/${flow.id}/poll`, { method: "POST", headers: asUser(a) });
+      expect(lost.status).toBe(404);
+      expect(await lost.json()).toEqual({ error: "not_found" });
+      const replacement = await restartedApi.app.request(login, { method: "POST", headers: asUser(a) });
+      const nextFlow = GatewaySignInFlowSchema.parse(await replacement.json());
+      expect(nextFlow.id).not.toBe(flow.id);
+      const cancelled = await restartedApi.app.request(`${login}/${nextFlow.id}/cancel`, { method: "POST", headers: asUser(a) });
+      expect(cancelled.status).toBe(204);
+    } finally {
+      await restartedApi.close();
+    }
+
     const signal = AbortSignal.timeout(15_000);
     const mode = { mode: "personal_gateway", revision: 1 } as const;
     const open = (scope: typeof aRun, selection: Parameters<typeof openModelGateway>[1] = mode, probe = false) =>
@@ -206,7 +242,13 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
     const active = await infer(aRun);
     const reader = active.body!.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("before revoke");
-    expect(await store.disconnect({ userId: a, provider })).toEqual({ generation: 2, revision: 2 });
+    const disconnected = await harness.app.request("/api/me/providers/claude/gateway/disconnect", {
+      method: "POST", headers: asUser(a),
+    });
+    expect(disconnected.status).toBe(204);
+    expect(disconnected.headers.get("cache-control")).toContain("no-store");
+    expect(await store.metadata({ userId: a, provider })).toEqual({ generation: 2, status: "needs_reconnect" });
+    expect(await store.read({ userId: a, provider })).toBeUndefined();
     await expect(reader.read()).rejects.toThrow();
     // The upstream stays idle until the gateway's in-flight authorization check aborts it.
     await Promise.race([upstreamCancelled.promise, new Promise<never>((_, reject) => {
