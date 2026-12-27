@@ -32,11 +32,13 @@ Use an environment file with its own random secrets and the digests of the image
 | `-agent-computer` | Per-computer runtime. |
 | `-egress-proxy` | Network policy proxy for restricted computers. |
 
-The workflow publishes each image with the version tag and a `sha-<commit>` tag. BuildKit also generates provenance and an SBOM. The verification step requests an anonymous pull token and checks the digest and both tags. GHCR creates a new package as private, so expect this step to fail on the first release. Make the five packages public in their GitHub package settings, then rerun the failed jobs. If it fails on a later release, check the visibility of the package in GHCR and whether both tags resolve to the produced digest.
+The workflow builds each service natively on amd64 and arm64 runners. It pushes the two builds to GHCR by digest, then combines them into an image index with BuildKit provenance and SBOM attestations for both platforms. The version tag and `sha-<commit>` tag point to the index. Verification uses an anonymous pull token to check the index at both tags and by digest, then checks the `linux/amd64` and `linux/arm64` image manifests.
+
+GHCR creates a new package as private, so expect anonymous verification to fail on the first release. Make the five packages public in their GitHub package settings, then rerun the failed jobs. If verification fails on a later release, check package visibility and whether both tags resolve to the index digest.
 
 ## Save the release manifest
 
-After all image jobs pass, the workflow attaches `release-manifest.txt` to the public GitHub Release for the tag. It also uploads the `release-manifest-<tag>-<attempt>` Actions artifact. The manifest records the version, commit, image prefix, and five digests. Keep the complete file with deployment and recovery material. Follow [Self-hosting](self-hosting.md#pin-a-release) to deploy the full digest set.
+After all image jobs pass, the workflow attaches `release-manifest.txt` to the public GitHub Release for the tag. It also uploads the `release-manifest-<tag>-<attempt>` Actions artifact. The manifest records the version, commit, image prefix, and five index digests. Use the same file on amd64 and arm64. Keep it with deployment and recovery material. Follow [Self-hosting](self-hosting.md#pin-a-release) to deploy the full digest set.
 
 Cloud-init downloads the asset for the selected tag. The updater discovers published stable `vMAJOR.MINOR.PATCH` releases that carry the asset. Older releases may only have the Actions artifact. Once a public release manifest exists, publish changes under a new version tag.
 

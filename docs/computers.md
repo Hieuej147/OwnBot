@@ -20,16 +20,22 @@ Only the supervisor needs the Docker socket. Computers have constrained resource
 
 ## gVisor runtime
 
-Bot computers use Docker's `runc` runtime by default. OwnBot is tested with gVisor `release-20261207.3` on x86_64. To opt into gVisor on the Linux Docker host:
+Bot computers use Docker's `runc` runtime by default. OwnBot is tested with gVisor `release-20261207.3` on x86_64. The same release provides an aarch64 archive. To opt into gVisor on the Linux Docker host:
 
-1. Download the release archive and its checksum, and verify it. The archive contains `runsc`, `containerd-shim-runsc-v1`, and the `gvisor-bin` helpers that `runsc` loads from its own directory. Release `20261207.3` publishes no per-file checksums, so install from the archive rather than with `runsc install` alone, which downloads missing helpers without a checksum ([gVisor issue 13718](https://gvisor.dev/issue/13718)).
+1. Install `bzip2` on the Ubuntu host. Download and verify the release archive for your architecture. The archive contains `runsc`, `containerd-shim-runsc-v1`, and the `gvisor-bin` helpers that `runsc` loads from its own directory. The archive checksum covers all these files in release `20261207.3`. [gVisor issue 13718](https://gvisor.dev/issue/13718)
 
    ```bash
-   cd "$(mktemp -d)"
-   url=https://storage.googleapis.com/gvisor/releases/release/20261207.3/x86_64
-   curl -fsSLO "$url/gvisor.tar.bz2" -O "$url/gvisor.tar.bz2.sha512"
-   sha512sum -c gvisor.tar.bz2.sha512
-   tar -xjf gvisor.tar.bz2
+   arch=$(uname -m)
+   case "$arch" in
+     x86_64|aarch64) ;;
+     *) printf 'Unsupported gVisor architecture: %s\n' "$arch" >&2; exit 1 ;;
+   esac
+   url="https://storage.googleapis.com/gvisor/releases/release/20261207.3/$arch"
+   sudo apt-get update && sudo apt-get install -y bzip2 &&
+     cd "$(mktemp -d)" &&
+     curl -fsSLO "$url/gvisor.tar.bz2" -O "$url/gvisor.tar.bz2.sha512" &&
+     sha512sum -c gvisor.tar.bz2.sha512 &&
+     tar -xjf gvisor.tar.bz2
    ```
 
 2. Install the binaries and helpers, then register the runtime as `runsc` without downloading anything. `runsc install` adds the runtime to `/etc/docker/daemon.json` and keeps the file's other settings.

@@ -84,15 +84,32 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(release, "download", side_effect=[json.dumps(first_page), json.dumps([row("v1.10.0")])]):
             self.assertEqual(release.latest(), "v1.10.0")
 
-    def test_verifies_every_image_reference_against_registry_manifest_bytes(self):
-        selected = manifest("v1.2.3", "a")
+    def test_verifies_every_image_reference_against_registry_index_bytes(self):
+        media_type = "application/vnd.oci.image.index.v1+json"
+        indexes = {
+            service: json.dumps({
+                "schemaVersion": 2,
+                "mediaType": media_type,
+                "manifests": [{
+                    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                    "digest": f"sha256:{sha256(f'{service}-{arch}'.encode()).hexdigest()}",
+                    "size": 512,
+                    "platform": {"os": "linux", "architecture": arch},
+                } for arch in ("amd64", "arm64")],
+            }).encode()
+            for service in release.SERVICES
+        }
+        text = f"# Release v1.2.3\n# Commit {'a' * 40}\nOWNBOT_IMAGE_PREFIX={release.PREFIX}\n"
+        selected = release.Manifest.parse(text + "".join(
+            f"{key}=sha256:{sha256(indexes[service]).hexdigest()}\n" for service, key in release.KEYS.items()))
 
         def response(path, headers, _limit):
             if path.startswith("/token?"):
                 return b'{"token":"fixture-token"}'
             self.assertEqual(headers["Authorization"], "Bearer fixture-token")
+            self.assertIn(media_type, headers["Accept"])
             package = path.split("/manifests/")[0]
-            return next((service + "a").encode() for service in release.SERVICES if package.endswith(f"-{service}"))
+            return next(data for service, data in indexes.items() if package.endswith(f"-{service}"))
 
         with patch.object(release, "registry_get", side_effect=response) as request:
             release.verify_images(selected)

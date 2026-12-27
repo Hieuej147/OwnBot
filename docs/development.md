@@ -228,7 +228,7 @@ The harness migrates a scratch database and starts local API and worker processe
 
 ## Build production images
 
-Use the [image build script](../apps/server/production/build-image.sh) used by CI. Prepare workspace dependencies before building the computer image. The script targets `linux/amd64` and accepts Buildx options. Run each target from the checkout root with a working Buildx builder.
+Use the [image build script](../apps/server/production/build-image.sh) used by CI. Prepare workspace dependencies before building the computer image. The script defaults to `linux/amd64`. Set `OWNBOT_IMAGE_PLATFORM=linux/arm64` or pass `--platform linux/arm64` for an arm64 build. Run each target from the checkout root with a Buildx builder that can run the target architecture.
 
 ```bash
 for service in app edge supervisor agent-computer egress-proxy; do

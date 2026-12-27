@@ -148,13 +148,19 @@ jobs:
           retention-days: 14
 
   production-images:
-    name: Build production image (${{ matrix.service }})
-    runs-on: ubuntu-24.04
+    name: Build production image (${{ matrix.service }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         service: [app, edge, supervisor, agent-computer, egress-proxy]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -174,6 +180,7 @@ jobs:
       - name: Build and load production image
         env:
           SERVICE: ${{ matrix.service }}
+          OWNBOT_IMAGE_PLATFORM: linux/${{ matrix.arch }}
         run: |
           image="ownbot-ci-$SERVICE:$GITHUB_SHA"
           bash apps/server/production/build-image.sh "$SERVICE" --load --provenance=false --tag "$image"

@@ -344,6 +344,53 @@ test("the provider account computer passes the supervisor's skill check for ever
 
 const python3 = spawnSync("python3", ["--version"]).status === 0;
 
+test.each(["x64", "arm64"] as const)("Hermes downloads its interpreter and wheels for the supervisor architecture (%s)", async (arch) => {
+  const config = { deployment: "test", image: "computer", proxyImage: "proxy", egressDns: [], masterKey: "master", limits: DEFAULT_LIMITS };
+  const pin = inspectProviderRelease("hermes")!;
+  const python = pin.python!;
+  const content = "fake Hermes download";
+  const sha256 = createHash("sha256").update(content).digest("hex");
+  const fixture = ({ url }: { url: string }) => ({ url, sha256 });
+  const x64Wheel = python.wheels.x64.find(({ url }) => url.includes("x86_64.whl"))!;
+  const arm64Wheel = python.wheels.arm64.find(({ url }) => url.includes("aarch64.whl"))!;
+  const release = {
+    ...pin,
+    artifacts: { x64: fixture(pin.artifacts.x64), arm64: fixture(pin.artifacts.arm64) },
+    python: { ...python, source: fixture(python.source), wheels: { x64: [fixture(x64Wheel)], arm64: [fixture(arm64Wheel)] } },
+  };
+  const volumes = new Map<string, Record<string, string>>();
+  const engine = {
+    inspectVolume: async (name: string) => volumes.has(name) ? { labels: volumes.get(name) } : null,
+    createVolume: async (name: string, labels: Record<string, string>) => { volumes.set(name, labels); },
+  } as unknown as DockerEngine;
+  const originalArch = Object.getOwnPropertyDescriptor(process, "arch")!;
+  Object.defineProperty(process, "arch", { value: arch });
+  const storage = (() => {
+    try {
+      return createDockerProviderStorage(config, engine, {} as ComputerService, {} as Docker);
+    } finally {
+      Object.defineProperty(process, "arch", originalArch);
+    }
+  })();
+  const fetchFixture = vi.fn<typeof fetch>(async () => new Response(content));
+  vi.stubGlobal("fetch", fetchFixture);
+  vi.mocked(spawn).mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough() });
+    child.stdin.resume();
+    child.stdin.on("finish", () => child.emit("close", 0));
+    return child as unknown as ReturnType<typeof spawn>;
+  });
+  try {
+    await storage.install(release);
+    expect(fetchFixture.mock.calls.map(([url]) => String(url))).toEqual([
+      pin.artifacts[arch].url, python.source.url, (arch === "x64" ? x64Wheel : arm64Wheel).url,
+    ]);
+  } finally {
+    vi.mocked(spawn).mockReset();
+    vi.unstubAllGlobals();
+  }
+});
+
 test.skipIf(!python3)("a Python application is installed from its interpreter, source and wheels, and self-tested offline", () => {
   const work = mkdtempSync(join(tmpdir(), "ownbot-python-"));
   const runtime = join(work, "runtime");
