@@ -1,6 +1,6 @@
 import type { ArtifactStore } from "@ownbot/adapter-kit";
-import { ARTIFACT_INLINE_MAX_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, fileTransferIdle, ArtifactMediaTypeSchema, ArtifactNameSchema, ArtifactListSchema, type ArtifactListQuery, ArtifactSummarySchema, AttachmentSchema, CHAT_UPLOAD_OPERATION_PREFIX, ChatUploadConfigSchema, HTML_PAGE_OPERATION_PREFIX, HTML_RENDER_MAX_BYTES, VISUAL_MEDIA_LIMITS, VISUAL_MEDIA_OPERATION_PREFIX, isInlineArtifactMedia } from "@ownbot/contracts";
-import { ArtifactError, type Db, artifactNameAndType, attachmentFromArtifact, chatUploadOperationKey, getAccessibleBot, getArtifact, getHostOwnerId, listLibraryArtifacts, isArtifactText, removePendingChatUpload } from "@ownbot/db";
+import { ARTIFACT_INLINE_MAX_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, fileTransferIdle, artifactMediaTypeForName, ArtifactNameSchema, ArtifactListSchema, type ArtifactListQuery, ArtifactSummarySchema, AttachmentSchema, CHAT_UPLOAD_OPERATION_PREFIX, ChatUploadConfigSchema, HTML_PAGE_OPERATION_PREFIX, HTML_RENDER_MAX_BYTES, VISUAL_MEDIA_LIMITS, VISUAL_MEDIA_OPERATION_PREFIX, isInlineArtifactMedia } from "@ownbot/contracts";
+import { ArtifactError, type Db, artifactName, attachmentFromArtifact, chatUploadOperationKey, getAccessibleBot, getArtifact, getHostOwnerId, listLibraryArtifacts, isArtifactText, removePendingChatUpload } from "@ownbot/db";
 import { createArtifactVersion } from "@ownbot/runner/services/artifacts.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { fileContentSafetyHeaders, filePreviewResponse } from "./file-preview.ts";
@@ -118,7 +118,7 @@ export function createArtifactService(db: Db, store?: ArtifactStore, operatorMax
       return ChatUploadConfigSchema.parse({ maxBytes: legacy ? Math.min(maxBytes, DEFAULT_MEMBER_FILE_MAX_BYTES) : maxBytes });
     },
     async upload(userId: string, botId: string, uploadId: string, request: {
-      encodedName?: string; contentType?: string; contentLength?: string; body: ReadableStream<Uint8Array> | null; signal: AbortSignal;
+      encodedName?: string; contentLength?: string; body: ReadableStream<Uint8Array> | null; signal: AbortSignal;
     }) {
       await uploadBot(userId, botId);
       const maxBytes = await actorLimit(userId);
@@ -127,8 +127,7 @@ export function createArtifactService(db: Db, store?: ArtifactStore, operatorMax
       try { decoded = decodeURIComponent(request.encodedName ?? ""); } catch { throw new ArtifactError("invalid_name"); }
       const name = ArtifactNameSchema.safeParse(decoded);
       if (!name.success) throw new ArtifactError("invalid_name");
-      const mediaType = ArtifactMediaTypeSchema.safeParse(request.contentType);
-      if (!mediaType.success || artifactNameAndType(name.data).mediaType !== mediaType.data) throw new ArtifactError("unsupported_type");
+      const fileName = artifactName(name.data);
       let expectedBytes: number | undefined;
       if (request.contentLength !== undefined) {
         if (!/^\d+$/.test(request.contentLength)) throw new ChatUploadError("invalid_body");
@@ -151,7 +150,8 @@ export function createArtifactService(db: Db, store?: ArtifactStore, operatorMax
         await previous;
         signal.throwIfAborted();
         const row = await createArtifactVersion(db, store, {
-          id, userId, botId, channelId: null, name: name.data, operationKey,
+          id, userId, botId, channelId: null, name: fileName, operationKey,
+          opaque: artifactMediaTypeForName(fileName) === undefined,
           bytes: (async function* () {
             for await (const chunk of uploadBytes(request.body, signal)) {
               idle.progress();

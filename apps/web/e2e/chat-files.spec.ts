@@ -1,8 +1,31 @@
 import { expect, test } from "@playwright/test";
 import { chat, createBot, expectReady, sendMessage } from "./helpers.ts";
-import { HOLD_CHAT_QUEUE_TURN, RELEASE_CHAT_QUEUE_TURN } from "./environment.ts";
+import { ATTACHMENT_PNG, HOLD_CHAT_QUEUE_TURN, RELEASE_CHAT_QUEUE_TURN } from "./environment.ts";
 
 const notes = { name: "sample-notes.txt", mimeType: "text/plain", buffer: Buffer.from("Sample notes for this chat.") };
+
+test("composer sends a PNG, a PDF, and a file without a registered format", async ({ page }) => {
+  await page.goto("/");
+  await createBot(page);
+  await expectReady(page);
+  const conversation = chat(page);
+  const picker = conversation.locator('input[type="file"]');
+  const png = { name: "sample.png", mimeType: "image/png", buffer: Buffer.from(ATTACHMENT_PNG, "base64") };
+  const pdf = { name: "sample.pdf", mimeType: "application/octet-stream", buffer: Buffer.from("%PDF-1.7\n") };
+  const extra = { name: "sample.odt", mimeType: "application/vnd.oasis.opendocument.text", buffer: Buffer.from("Sample opaque data.") };
+  await expect(picker).not.toHaveAttribute("accept");
+  const attachments = [png, pdf, extra];
+  await picker.setInputFiles(attachments);
+  const send = conversation.getByRole("button", { name: "Send message" });
+  await expect(send).toBeEnabled();
+  await send.click();
+  for (const { name } of attachments) {
+    await expect(conversation.getByRole("list", { name: "Files", exact: true }).getByText(name, { exact: true })).toBeVisible();
+  }
+  await expect(conversation.getByText(/copied to .*attachments\/.*sample\.png/)).toBeVisible();
+  await expect(conversation.getByText(/copied to .*attachments\/.*sample\.pdf/)).toBeVisible();
+  await expect(conversation.getByText(/copied to .*attachments\/.*sample\.odt/)).toBeVisible();
+});
 
 test("blocks sending during upload, retries a failed file, and keeps the draft with its chat", async ({ page }) => {
   await page.goto("/");

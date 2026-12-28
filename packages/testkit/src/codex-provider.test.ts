@@ -58,7 +58,7 @@ test.each([true, false])("a Codex turn asks for the command and the file change 
 
   expect((logged[0] as { argv: string[] }).argv).toEqual(expect.arrayContaining(["-c", "analytics.enabled=false", "app-server"]));
   // Without a reasoning summary Codex streams no thinking to show.
-  expect((logged[0] as { argv: string[] }).argv).toEqual(expect.arrayContaining(["-c", 'model_reasoning_summary="auto"']));
+  expect((logged[0] as { argv: string[] }).argv).toEqual(expect.arrayContaining(["-c", 'model_reasoning_summary="detailed"']));
   expect((logged[0] as { argv: string[] }).argv).toEqual(expect.arrayContaining(["features.hooks=false", "features.plugins=false", "features.apps=false"]));
   expect(logged.find((entry) => "start" in entry)).toMatchObject({ start: {
     model: "gpt-fake", approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "danger-full-access", developerInstructions: "Be brief.",

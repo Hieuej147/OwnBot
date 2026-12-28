@@ -22,6 +22,7 @@ import {
 } from "../../../packages/contracts/src/sandbox.ts";
 import { ModelGatewayProviderSchema, type ModelGatewayMode, type PiGatewayBackend } from "../../../packages/contracts/src/providers.ts";
 import { openModelRelay, providerGatewayLaunch } from "./model-relay.ts";
+import { mergeAgentKeyEnvironment } from "./agent-key-environment.ts";
 import { openMcpRelay } from "./mcp-relay.ts";
 import { enableCursorOwnBotMcp } from "./cursor-mcp.ts";
 import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, KILL_GRACE_MS, killSession } from "./shell.ts";
@@ -129,16 +130,7 @@ export function readTeamKey(keyEnv: string, path = `${TEAM_CLI_LOGIN}/.ownbot-ap
 }
 
 export function agentLaunchEnvironment(profile: AgentProfile, credentials: Record<string, string>): Record<string, string> {
-  const env = { ...COMMAND_ENV, ...profile.env, ...credentials };
-  const config = profile.env?.[OPENCODE_GO_KEY];
-  const keyConfig = credentials[OPENCODE_GO_KEY];
-  if (config && keyConfig) {
-    // The OpenCode Go key adds a provider to the same config variable as the shell and permissions.
-    const managed = JSON.parse(config);
-    const { provider } = JSON.parse(keyConfig);
-    env[OPENCODE_GO_KEY] = JSON.stringify({ ...managed, provider: { ...managed.provider, ...provider } });
-  }
-  return env;
+  return mergeAgentKeyEnvironment({ ...COMMAND_ENV, ...profile.env }, credentials);
 }
 
 export function agentLaunchArguments(profile: AgentProfile, credentials: Record<string, string>): string[] {

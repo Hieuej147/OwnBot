@@ -18,6 +18,18 @@ import { openProviderProcess } from "./provider-process.ts";
 import { type CliRunAccess } from "./cli-runtime.ts";
 import type { EnabledSkill } from "@ownbot/db";
 
+export interface CliSandboxAccess {
+  lifecycle: SandboxLifecycle;
+  provider: string;
+  ownSignIn?: number;
+  hostAccount?: boolean;
+  modelGateway?: ModelGatewaySelection;
+}
+
+export function cliComputerProfile({ provider, ownSignIn, hostAccount, modelGateway }: CliSandboxAccess) {
+  return { profile: "agent" as const, agentProvider: provider, ownSignIn, hostAccount, modelGateway: Boolean(modelGateway) };
+}
+
 const native: ReadonlyMap<string, { name: string; intent: ActionIntent }> = new Map([
   ["Bash", { name: "run_command", intent: "write" }],
   ["Read", { name: "read_file", intent: "read" }],
@@ -204,7 +216,7 @@ export function cliPermissions(options: RunPermissionContext & {
   waitForComputer?: () => () => void;
   onComputerReady?: () => void;
   /** The bot's computer and provider: absent, a launch fails before anything starts. */
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string; ownSignIn?: number; hostAccount?: boolean; modelGateway?: ModelGatewaySelection };
+  sandbox?: CliSandboxAccess;
 }): CliRunAccess {
   const { db, scope, lease, gateway, push, signal } = options;
   const change = <T>(action: (tx: DbTransaction) => Promise<T>, allowStop = false) => lease
@@ -326,7 +338,7 @@ class NativePathRefusedError extends Error {}
 export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer, onComputerReady, modelGatewayProbe = false }: {
   scope: RunActionScope;
   gateway: ActionGateway;
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string; ownSignIn?: number; hostAccount?: boolean; modelGateway?: ModelGatewaySelection };
+  sandbox?: CliSandboxAccess;
   skills?: readonly EnabledSkill[];
   waitMs?: number;
   lane?: ComputerSessionLane;
@@ -355,9 +367,8 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
         const ids = { userId: scope.userId, botId: scope.botId, threadId: scope.threadId, runId: scope.runId };
         let resumeIdle: (() => void) | undefined;
         await sandbox.lifecycle.run({
-          ...ids, signal: launchSignal, ttlMs: SANDBOX_AUTHORITY_MAX_TTL_MS, profile: "agent", agentProvider: sandbox.provider,
-          skills, agentVersion, waitMs, runLease: lease, lane, ownSignIn: sandbox.ownSignIn, hostAccount: sandbox.hostAccount,
-          modelGateway: Boolean(sandbox.modelGateway),
+          ...ids, ...cliComputerProfile(sandbox), signal: launchSignal, ttlMs: SANDBOX_AUTHORITY_MAX_TTL_MS,
+          skills, agentVersion, waitMs, runLease: lease, lane,
           onProvisioned(ensureMs, fresh) {
             if (timings && timings.ensureMs === undefined) {
               timings.ensureMs = ensureMs;

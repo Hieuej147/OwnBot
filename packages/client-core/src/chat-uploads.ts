@@ -25,8 +25,8 @@ export function omitChatAttachmentMetadata<T extends { metadata?: Record<string,
 export function checkChatUpload(name: string, sizeBytes: number, maxBytes: number) {
   if (sizeBytes > maxBytes) return { error: chatUploadError("too_large", maxBytes) } as const;
   if (!ArtifactNameSchema.safeParse(name).success) return { error: chatUploadError("invalid_name", maxBytes) } as const;
-  const mediaType = artifactMediaTypeForName(name.normalize("NFC").trim());
-  return mediaType ? { file: { name, sizeBytes, mediaType } } as const : { error: chatUploadError("unsupported_type", maxBytes) } as const;
+  const mediaType = artifactMediaTypeForName(name.normalize("NFC").trim()) ?? "application/octet-stream";
+  return { file: { name, sizeBytes, mediaType } } as const;
 }
 
 export function chatUploadError(code: unknown, maxBytes: number): string {

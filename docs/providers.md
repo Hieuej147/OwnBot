@@ -45,6 +45,10 @@ Private bots use the signed-in person's account. A connection attempt expires af
 
 The host owner can set **Native tools for members** for each provider. It applies to members who use their own sign-in or an owner provider grant; the owner's own runs keep the provider's tools. Claude defaults to native tools enabled and keeps them under per-call rules, because its hook checks each native call with OwnBot. Other providers require an explicit opt-in. Once enabled, every member run on that provider keeps its native tools, even when approvals, auto review or Boundaries apply: those calls run in the member's computer sandbox under its egress rules, skip per-call approval and Boundaries, and may be absent from the OwnBot audit. OwnBot's other tools stay available. A provider without a verified way to disable native tools cannot start with them off.
 
+OpenCode uses Exa for native web search and sends search permission requests to OwnBot. Its provider computer can reach `mcp.exa.ai` with Web access off. Exa's public search endpoint needs no separate key. Search queries go to Exa.
+
+ACP agents that send supported question forms during a turn can receive answers in chat.
+
 When members create or edit a bot, the provider picker lists the providers their workspace can use. If a bot's saved provider loses access, the picker keeps it visible and labels it **unavailable**.
 
 The local provider home store uses Docker volumes on the supervisor's node. Set `PROVIDER_HOME_STORE=local` to select this backend. Provider homes have opaque names and ownership labels, and the supervisor checks them before mounting. Runtime volumes are shared across accounts. The sign-in container mounts the account home and the pinned runtime. On fresh deployments the host account uses the same opaque naming scheme.

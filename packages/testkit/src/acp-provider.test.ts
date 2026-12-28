@@ -123,6 +123,30 @@ test("ACP cancels when the agent offers only a persistent grant", async () => {
   expect(log).toContainEqual({ permission: { outcome: "cancelled" }, tool: null });
 });
 
+test.each(["answered", "skipped"] as const)("ACP returns the wire result when the user has %s a form", async (status) => {
+  const log: Record<string, unknown>[] = [];
+  const signal = new AbortController().signal;
+  const session = await acp({ launch: fakeLaunch(log), tools: recordingTools(), signal });
+  const questions = [];
+  try {
+    for await (const event of session.turn({ text: "choose target", signal })) {
+      if (event.type !== "question") continue;
+      questions.push(...event.questions);
+      event.respond(status === "answered"
+        ? { status, answers: [{ questionId: "q1", question: "Target", answer: "Staging" }] }
+        : { status });
+    }
+  } finally {
+    await session.close();
+  }
+  expect(questions).toEqual([expect.objectContaining({
+    id: "q1", question: "Target", options: [{ label: "Preview" }, { label: "Staging" }],
+  })]);
+  expect(log).toContainEqual({ elicitation: status === "answered"
+    ? { action: "accept", content: { target: "staging" } }
+    : { action: "decline" } });
+});
+
 test("ACP finishes with streamed text when OpenCode cancels after a permission denial", async () => {
   const { events, log } = await runFakeTurn("cancel on rejection", false);
   expect(log).toContainEqual({ permission: { outcome: "selected", optionId: "no" }, tool: null });

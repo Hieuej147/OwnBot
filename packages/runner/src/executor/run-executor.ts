@@ -1464,6 +1464,9 @@ function playRun(
       if (await answer(previousToolAnchors)) {
         await verifyLease?.(actionScope);
         const runtimeSignal = taskNotice ? AbortSignal.any([toolSignal, AbortSignal.timeout(90_000)]) : toolSignal;
+        const cliSandbox = !remote && input.bot.provider && deps.cliSandbox && (ownerCli || ownSignIn !== undefined || modelGateway)
+          ? { lifecycle: deps.cliSandbox, provider: input.bot.provider, ownSignIn, hostAccount: ownerCli && !modelGateway, modelGateway }
+          : undefined;
         const threshold = (deps.remoteAgents ?? env.remoteAgents).compactBytes;
         const autoCompact = remote && threshold > 0 && !taskNotice && !input.resume?.length && !input.vaultResult &&
           (initiator === "person" || initiator === "routine" || Boolean(personalTask)) && newUserMessages > 0
@@ -1477,7 +1480,7 @@ function playRun(
             }
           } } : undefined;
         const runInput = await createRunInput({ deps, input, actionScope, gateway, verifyLease, remoteAnswers,
-          signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions, pinnedSkills: Boolean(skills?.length),
+          signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions, cliSandbox, skills, pinnedSkills: Boolean(skills?.length),
           remoteEpoch: remoteSurfaceEpoch, replayingUserTurn: newUserMessages === 0, ...(autoCompact ? { autoCompact } : {}) });
         if (input.vaultResult) runInput.turnInstruction = `Continue the interrupted turn. request_secret returned ${JSON.stringify(input.vaultResult)}.`;
         if (richUi && (remote || (!fixtureRuntime && (ownerCli || ownSignIn || modelGateway))) && baseGateway.allowsPreview) {
@@ -1554,8 +1557,7 @@ function playRun(
               lane: computerTurnLane(input),
               waitForComputer: () => pipeline.suspendIdle(),
               onComputerReady: timings.computerReady,
-              ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider, ownSignIn,
-                hostAccount: ownerCli && !modelGateway, ...(modelGateway ? { modelGateway } : {}) } } : {}),
+              sandbox: cliSandbox,
             }),
             ...(ownSignIn ? { ownSignIn } : {}),
             newUserMessageIds: new Set(input.userMessages.map(({ id }) => id)),

@@ -9,11 +9,18 @@ test("uses the supported extension and safely encodes the original name", () => 
   expect(chatUploadHeaders(file.file)).toEqual({ "x-ownbot-file-name": "R%C3%A9sum%C3%A9.CSV", "content-type": "text/csv" });
 });
 
-test("checks the host limit, supported files and safe names", () => {
+test("checks the host limit and safe names", () => {
   expect(checkChatUpload("photo.png", DEFAULT_MEMBER_FILE_MAX_BYTES + 1, DEFAULT_MEMBER_FILE_MAX_BYTES).error).toContain("too large");
   expect(checkChatUpload("photo.png", 1024 ** 2 + 1, 1024 ** 2).error).toContain("1 MB");
-  expect(checkChatUpload("photo.heic", 1, DEFAULT_MEMBER_FILE_MAX_BYTES).error).toContain("unsupported");
   expect(checkChatUpload("../photo.png", 1, DEFAULT_MEMBER_FILE_MAX_BYTES).error).toContain("invalid name");
+});
+
+test("accepts files with unknown extensions or no extension as binary", () => {
+  for (const name of ["photo.HEIC", "document.odt", "Makefile"]) {
+    expect(checkChatUpload(name, 12, DEFAULT_MEMBER_FILE_MAX_BYTES)).toEqual({
+      file: { name, sizeBytes: 12, mediaType: "application/octet-stream" },
+    });
+  }
 });
 
 test("a failed or pending upload blocks sending", () => {

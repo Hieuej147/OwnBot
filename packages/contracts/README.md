@@ -119,14 +119,14 @@ A scheduled task continuation shows `working` while idle unless a pending reques
 | --- | --- |
 | `GET /api/artifacts` | `ArtifactListQuerySchema` accepts `limit` (1–100, default 60), `cursor` (UUID), `botId` (UUID), and `madeByBots` (`true` to exclude chat uploads, default `false`). Parse `ArtifactListSchema` and pass `nextCursor` as `cursor` for the next page. A null cursor marks the last page. Results contain the newest version of each file, newest first, and exclude chat HTML pages and pending uploads. Members see their own files for bots they can access. |
 | `GET /api/artifacts/uploads/config` | `ChatUploadConfigSchema` gives the allowed bytes per file. Zero means upload storage is unavailable. |
-| `PUT /api/artifacts/uploads/:botId/:uploadId` | Send one raw file with its supported `Content-Type` and a percent-encoded name in `X-OwnBot-File-Name`. Parse the response with `AttachmentSchema`. Choose a UUID for each upload and reuse it for retries. |
+| `PUT /api/artifacts/uploads/:botId/:uploadId` | Send one raw file with a percent-encoded name in `X-OwnBot-File-Name`. The server assigns the media type and stores unrecognized formats as `application/octet-stream`. Parse the response with `AttachmentSchema`. Choose a UUID for each upload and reuse it for retries. |
 | `DELETE /api/artifacts/uploads/:botId/:uploadId` | Remove an upload that is still unused. A successful removal returns 204. |
 | `GET /api/artifacts/:id/content` | Download an owned file. Use `?inline=1` to display supported media inline. |
 | `GET /api/artifacts/:id/content?preview=1` | Read a bounded preview stream with metadata validated by `FilePreviewHeadersSchema`. ZIP-based `.xlsx`, `.xlsm`, `.docx`, and `.pptx` files have a 16 MiB cap and use their Office MIME types. Recognized `.svg` images stream as `image/svg+xml` with the media cap. HTML source uses `text/plain`. |
 
 Send up to ten artifact IDs in `forwardedProps.runConfig.artifactIds` on a run submission. They apply to the latest user message, which may have empty text. Submit the same list in `artifactIds` with `EnqueueChatMessageSchema` when queueing a follow-up. The host checks that the files belong to the sender and are scoped to the bot. History returns the name, media type, and size recorded at upload. Queued messages carrying files start a fresh turn.
 
-An invalid or unsupported file receives 400. A file over the byte limit receives 413. The host returns 404 for unknown IDs or files outside the caller’s scope. It returns 429 when the account already has four uploads in progress.
+An invalid filename or invalid content for a recognized format receives 400. A file over the byte limit receives 413. The host returns 404 for unknown IDs or files outside the caller’s scope. It returns 429 when the account already has four uploads in progress.
 
 ## Protected API keys
 

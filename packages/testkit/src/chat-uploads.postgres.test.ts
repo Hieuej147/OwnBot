@@ -127,9 +127,23 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("chat uploads", () => {
     expect(await blobs()).toHaveLength(1);
   });
 
-  test("rejects invalid names, media and signatures, and enforces the limit while streaming", async () => {
+  test.each([
+    ["résumé.PDF", "application/octet-stream", "%PDF-1.7\n", "application/pdf"],
+    ["photo.heic", "image/heic", "fixture image bytes", "application/octet-stream"],
+    ["Makefile", "application/x-makefile", "all:\n", "application/octet-stream"],
+  ] as const)("accepts %s and serves bytes with the server-selected content type", async (name, type, body, mediaType) => {
+    const file = await parse(await upload(crypto.randomUUID(), { name, type, body }));
+    expect(file).toMatchObject({ name, mediaType, sizeBytes: Buffer.byteLength(body) });
+    const download = await app.request(`/api/artifacts/${file.artifactId}/content?inline=1`, { headers: asUser(userId) });
+    expect(download.status).toBe(200);
+    expect(download.headers.get("content-type")).toBe(mediaType);
+    expect(download.headers.get("content-disposition")).toMatch(/^attachment;/);
+    expect(await download.text()).toBe(body);
+  });
+
+  test("rejects invalid names and signatures and enforces the limit while streaming", async () => {
     for (const input of [
-      { name: "../notes.txt" }, { name: "photo.heic", type: "image/heic" }, { name: "photo.png", type: "image/png" },
+      { name: "../notes.txt" }, { name: "photo.png", type: "image/png" }, { name: "notes.pdf", type: "application/octet-stream" },
     ]) expect((await upload(crypto.randomUUID(), input)).status).toBe(400);
     for (const length of [undefined, "1"]) {
       const chunk = new Uint8Array(1024 * 1024).fill(65);

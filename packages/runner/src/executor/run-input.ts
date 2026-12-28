@@ -1,8 +1,8 @@
 import { withInboundPayload } from "./inbound-payload.ts";
 import type { ActionGateway, ActionScope } from "@ownbot/adapter-kit";
-import { type ContextCompactionState, type InternalMessageRole, utf8Bytes, PROVIDER_ACTIVITY_TOOL, isRichUiTool, storedCallTarget } from "@ownbot/contracts";
+import { computerTurnLane, type ContextCompactionState, type InternalMessageRole, utf8Bytes, PROVIDER_ACTIVITY_TOOL, isRichUiTool, storedCallTarget } from "@ownbot/contracts";
 import { isSubagentMessage, readMessageContent, toAgUiMessage } from "@ownbot/core";
-import { type RemoteResumed, checkMessagingRunSource, executionThreadChannel, findMemberBot, getAccessibleBot, getChannelForUser,
+import { type EnabledSkill, type RemoteResumed, checkMessagingRunSource, executionThreadChannel, findMemberBot, getAccessibleBot, getChannelForUser,
   insertUsageRecord, loadMessages, withRunLease } from "@ownbot/db";
 import { createActionGateway, createDbAuditStore, createDbPolicySource } from "../gateway/gateway.ts";
 import { describeIncomingAttachments, remoteAttachmentParts } from "../services/attachment-delivery.ts";
@@ -10,6 +10,7 @@ import type { RemoteDataKind } from "../env.ts";
 import { cliToolInstructions } from "../tools/cli-instructions.ts";
 import type { GovernedToolSet } from "../tools/governed.ts";
 import type { RemoteResume, RunInput, RunMessage } from "./agent-runtime.ts";
+import { cliComputerProfile, type CliSandboxAccess } from "./cli-permissions.ts";
 import { remoteDial } from "./remote-runtime.ts";
 import type { ExecuteRunInput, RunExecutorDeps } from "./run-executor.ts";
 import { branchTo } from "./run-history.ts";
@@ -100,6 +101,8 @@ export function createRunInput(options: {
   offered: ReadonlySet<string>;
   toolInstructions: string;
   pinnedSkills?: boolean;
+  cliSandbox?: CliSandboxAccess;
+  skills?: readonly EnabledSkill[];
   remoteEpoch?: number;
   autoCompact?: {
     threshold: number;
@@ -171,13 +174,18 @@ export function createRunInput(options: {
     if (incoming.length) {
       const byId = new Map(base.messages.map((message) => [message.id, message]));
       const shareFiles = remote && options.remoteData?.has("attachments");
+      const { cliSandbox, skills } = options;
+      const storage = deps.attachmentStorage;
+      const profile = cliSandbox ? cliComputerProfile(cliSandbox)
+        : input.bot.provider ? { profile: "agent" as const, agentProvider: input.bot.provider } : {};
       // A stored delivery authorizes the workspace transfer. Explicit policy rules still apply.
       const delivery = remote ? undefined : {
-        db, storage: deps.attachmentStorage, scope: { ...actionScope, threadId: thread.id, runId }, signal,
+        db, storage: storage && cliSandbox ? { ...storage, sandbox: cliSandbox.lifecycle } : storage,
+        scope: { ...actionScope, threadId: thread.id, runId }, signal,
         gateway: createActionGateway({ mode: "always_allow", policies: createDbPolicySource(db), audit: createDbAuditStore(db, deps.lease), verify: verifyLease }),
-        provider: input.bot.provider ?? undefined, runLease: deps.lease,
+        computer: { ...profile, skills, lane: computerTurnLane(input), runLease: deps.lease },
       };
-      const store = deps.attachmentStorage?.store;
+      const store = storage?.store;
       const parts = shareFiles && store ? await remoteAttachmentParts(incoming.filter(({ id }) => byId.has(id)), {
         db, store, userId: actorId, signal,
       }) : undefined;

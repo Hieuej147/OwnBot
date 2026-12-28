@@ -1,5 +1,30 @@
 import { expect, test } from "vitest";
-import { inspectProviderRelease, providerReleases, providerVolumeLabels, providerVolumeNames } from "./provider-lock.ts";
+import { agentCatalog, agentLaunchEnvironment } from "../../agent-computer/src/agent-stdio.ts";
+import { agentKeyEnvironment, OPENCODE_GO_KEY } from "../../../packages/contracts/src/sandbox.ts";
+import { PROVIDER_RELEASES, inspectProviderRelease, providerReleases, providerVolumeLabels, providerVolumeNames } from "./provider-lock.ts";
+
+test("every provider release declares how native web search is supplied", () => {
+  for (const release of PROVIDER_RELEASES) {
+    expect(["server", "config", "none", "provider-config", "unverified"], release.id).toContain(release.nativeWebSearch?.mode);
+  }
+});
+
+test.each([undefined, "fixture-key"])("OpenCode presets Exa and keeps permission requests with Go key %s", (key) => {
+  const release = inspectProviderRelease("opencode")!;
+  expect(release.nativeWebSearch.mode).toBe("config");
+  expect(release.hosts).toContain("mcp.exa.ai");
+  const profile = agentCatalog(new Map(), {
+    OWNBOT_AGENT_PROVIDER: release.id, OWNBOT_AGENT_ENTRY: `/opt/ownbot/provider-runtime/${release.entry}`,
+    OWNBOT_AGENT_ENV: JSON.stringify(release.home), OWNBOT_AGENT_KEY_ENV: release.key,
+  }).get(release.id)!;
+  const env = agentLaunchEnvironment(profile, key ? agentKeyEnvironment(OPENCODE_GO_KEY, key) : {});
+  expect(JSON.parse(env[OPENCODE_GO_KEY]!)).toEqual({
+    shell: "/opt/ownbot/bin/jailed-bash",
+    websearch: { provider: "exa" },
+    permissions: ["shell", "edit", "websearch"].map((action) => ({ action, resource: "*", effect: "ask" })),
+    ...(key ? { provider: { "opencode-go": { options: { apiKey: key } } } } : {}),
+  });
+});
 
 test("lookup orders release versions and addresses historical runtime volumes by version", () => {
   const pinned = inspectProviderRelease("codex");
