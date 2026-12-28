@@ -230,7 +230,7 @@ export const CODEX_CONFIG_FLAGS: readonly string[] = [
   "-c", 'otel.trace_exporter="none"', "-c", 'otel.exporter="none"',
   "-c", "check_for_update_on_startup=false", "-c", 'cli_auth_credentials_store="file"',
   // Ask Codex for reasoning summaries when the selected model supports them.
-  "-c", 'model_reasoning_summary="auto"',
+  "-c", 'model_reasoning_summary="detailed"',
 ];
 
 /** Arguments shared by the ACP run adapters and account model discovery. */

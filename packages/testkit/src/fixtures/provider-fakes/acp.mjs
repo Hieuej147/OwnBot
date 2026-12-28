@@ -18,6 +18,7 @@ export function fakeAcp(send, log, argv, authFailure, signedInFromFile = false) 
   });
   log({ argv: argv });
   let mcp;
+  let canElicit = false;
   // Started as Antigravity (--gemini-dir=), sessions need sign-in until the client authenticates with gemini-api-key.
   const antigravity = argv.some((arg) => arg.startsWith("--gemini-dir="));
   let signedIn = !antigravity || signedInFromFile;
@@ -43,6 +44,21 @@ export function fakeAcp(send, log, argv, authFailure, signedInFromFile = false) 
   async function prompt(id, params) {
     const update = (body) => send({ method: "session/update", params: { sessionId: params.sessionId, update: body } });
     const scenario = params.prompt.at(-1).text;
+    if (scenario === "choose target") {
+      if (canElicit) {
+        const elicitation = await ask("elicitation/create", {
+          mode: "form", sessionId: params.sessionId, message: "Choose a deployment target.",
+          requestedSchema: { type: "object", required: ["target"], properties: {
+            target: { type: "string", title: "Target", oneOf: [
+              { const: "preview", title: "Preview" }, { const: "staging", title: "Staging" },
+            ] },
+          } },
+        });
+        log({ elicitation });
+      }
+      send({ id, result: { stopReason: "end_turn" } });
+      return;
+    }
     if (scenario.includes("This private setup is for your first interaction.")) {
       update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hi! I am ready to help." } });
       send({ id, result: { stopReason: "end_turn" } });
@@ -120,6 +136,7 @@ export function fakeAcp(send, log, argv, authFailure, signedInFromFile = false) 
     } else if (message.method === authFailure && authFailure) {
       send({ id: message.id, error: { code: -32000, message: "Authentication required" } });
     } else if (message.method === "initialize") {
+      canElicit = message.params.clientCapabilities?.elicitation?.form != null;
       send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } }, authMethods: antigravity ? [{ id: "gemini-api-key", name: "Key" }] : [] } });
     } else if (message.method === "authenticate") {
       log({ authenticate: message.params.methodId });

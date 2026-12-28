@@ -1,6 +1,6 @@
 import type { ContentPart } from "@ag-ui/core";
 import { type ActionGateway, type ActionScope, type ArtifactStore, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
-import { ARTIFACT_TRANSFER_TIMEOUT_MS, type Attachment, type RunLease, redactCliOutput } from "@ownbot/contracts";
+import { ARTIFACT_TRANSFER_TIMEOUT_MS, type Attachment, redactCliOutput } from "@ownbot/contracts";
 import { type Db, getArtifact, RunLeaseLostError, RunStopRequestedError } from "@ownbot/db";
 import { COMPUTER_WAIT_MS } from "@ownbot/contracts";
 import { SandboxBusyError, type SandboxLifecycle } from "../sandbox/lifecycle.ts";
@@ -12,6 +12,9 @@ export interface AttachmentStorage {
   maxBytes: number;
   memberMaxBytes?: number;
 }
+
+type AttachmentComputer = Pick<Parameters<SandboxLifecycle["run"]>[0],
+  "profile" | "agentProvider" | "ownSignIn" | "hostAccount" | "modelGateway" | "skills" | "lane" | "runLease">;
 
 const REMOTE_ATTACHMENT_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -78,13 +81,12 @@ export async function remoteAttachmentParts(
 export async function copyAttachmentToComputer(
   storage: AttachmentStorage, scope: ActionScope & { threadId: string; runId: string },
   artifact: { id: string; name: string; sizeBytes: number; storageKey: string },
-  permit: import("@ownbot/adapter-kit").ActionPermit, signal: AbortSignal, provider?: string, runLease?: RunLease,
+  permit: import("@ownbot/adapter-kit").ActionPermit, signal: AbortSignal, computerOptions?: AttachmentComputer,
 ): Promise<string> {
   const { sandbox, store } = storage;
   if (!sandbox || !store) throw new SandboxUnavailableError();
   const path = `attachments/${artifact.id.slice(0, 8)}/${artifact.name}`;
-  await sandbox.run({ ...scope, signal, ttlMs: ARTIFACT_TRANSFER_TIMEOUT_MS, renewFileTransfer: true, runLease, waitMs: COMPUTER_WAIT_MS,
-    ...(provider ? { profile: "agent", agentProvider: provider } : {}) },
+  await sandbox.run({ ...scope, ...computerOptions, signal, ttlMs: ARTIFACT_TRANSFER_TIMEOUT_MS, renewFileTransfer: true, waitMs: COMPUTER_WAIT_MS },
   permit, async ({ computer, provider, context, markWorkspacePending }) => {
     await markWorkspacePending();
     const blob = await store.get({ userId: scope.userId, storageKey: artifact.storageKey });
@@ -102,7 +104,7 @@ export async function copyAttachmentToComputer(
 
 export async function describeIncomingAttachments(
   attachments: Attachment[],
-  deps: { db: Db; storage?: AttachmentStorage; gateway: ActionGateway; scope: ActionScope & { threadId: string; runId: string }; signal: AbortSignal; provider?: string; runLease?: RunLease }
+  deps: { db: Db; storage?: AttachmentStorage; gateway: ActionGateway; scope: ActionScope & { threadId: string; runId: string }; signal: AbortSignal; computer?: AttachmentComputer }
     | { shareFiles: boolean; sentParts: ReadonlySet<string> },
 ): Promise<string> {
   const describe = ({ name, mediaType, sizeBytes }: Attachment, status: string) =>
@@ -129,7 +131,7 @@ export async function describeIncomingAttachments(
         execute: async (_args, permit) => {
           gateway.redeem(permit);
           if (artifact.sizeBytes !== sizeBytes || artifact.name !== name) throw new SandboxRequestError("not_found");
-          await copyAttachmentToComputer(storage!, scope, artifact, permit, signal, deps.provider, deps.runLease);
+          await copyAttachmentToComputer(storage!, scope, artifact, permit, signal, deps.computer);
         },
       });
       return result.status === "completed" ? `copied to ${JSON.stringify(path)}` : "could not be copied: delivery requires approval";

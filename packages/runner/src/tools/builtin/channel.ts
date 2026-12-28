@@ -74,7 +74,7 @@ export const createChannelFetchFile = (storage: AttachmentStorage) => defineTool
     }
     context.signal.throwIfAborted();
     context.redeem(permit);
-    return { path: await copyAttachmentToComputer(storage, context, artifact, permit, context.signal, undefined, context.effect?.lease) };
+    return { path: await copyAttachmentToComputer(storage, context, artifact, permit, context.signal, { runLease: context.effect?.lease }) };
   },
 });
 

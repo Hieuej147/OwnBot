@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { ACP_REASONING_CATEGORIES, acpConfigAfterChange, acpReasoningValues, acpSelectOptions, acpThinkingLevel } from "../../../packages/contracts/src/acp-configuration.ts";
-import { agentKeyEnvironment, CODEX_KEY_FLAGS } from "../../../packages/contracts/src/sandbox.ts";
+import { agentKeyEnvironment, CODEX_KEY_FLAGS, OPENCODE_GO_KEY } from "../../../packages/contracts/src/sandbox.ts";
 import { ProviderModelsSchema } from "../../../packages/contracts/src/provider-settings.ts";
 import { redactCliOutput } from "../../../packages/contracts/src/step-label.ts";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { mergeAgentKeyEnvironment } from "./agent-key-environment.ts";
 
 type Row = Record<string, unknown>;
 type Protocol = "acp" | "codex" | "claude" | "pi" | "muse";
@@ -53,9 +54,11 @@ function cliEnvironment() {
   const env = { ...process.env, BROWSER: "/bin/false" } as NodeJS.ProcessEnv;
   let secrets: string[] = [];
   if (env.OWNBOT_AGENT_KEY_ENV && existsSync(KEY_FILE)) {
-    const keyed = agentKeyEnvironment(env.OWNBOT_AGENT_KEY_ENV, readFileSync(KEY_FILE, "utf8"));
-    Object.assign(env, keyed);
+    const stored = readFileSync(KEY_FILE, "utf8");
+    const keyed = agentKeyEnvironment(env.OWNBOT_AGENT_KEY_ENV, stored);
     secrets = Object.values(keyed);
+    if (keyed[OPENCODE_GO_KEY]) secrets.push(stored.trim());
+    return { env: mergeAgentKeyEnvironment(env, keyed), secrets };
   }
   return { env, secrets };
 }

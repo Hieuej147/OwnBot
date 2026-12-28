@@ -6,7 +6,7 @@ import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
 import { getActiveRun, subscribeActiveRuns } from "../../lib/chat/active-run";
 import { useQueryClient } from "@tanstack/react-query";
-import { ARTIFACT_FILE_EXTENSIONS, ARTIFACT_MEDIA_TYPES, DEFAULT_BUSY_MESSAGE_MODE, EnqueueChatMessageSchema } from "@ownbot/contracts";
+import { DEFAULT_BUSY_MESSAGE_MODE, EnqueueChatMessageSchema } from "@ownbot/contracts";
 import { queryKeys } from "@ownbot/client-core";
 import { changeChatMessage, enqueueChatMessage, isRefusedRequest, type ChatQueueAction } from "../../lib/chat/chat-queue";
 import { useChatHistory } from "../../lib/threads/queries";
@@ -25,7 +25,6 @@ import { useAttachmentDraft } from "../../lib/chat/attachment-drafts";
 import { fileSize } from "../../lib/files/preview";
 
 type DraftFiles = ReturnType<ReturnType<typeof useAttachmentDraft>["take"]>;
-const pickerAccept = [...ARTIFACT_MEDIA_TYPES.filter((mediaType) => mediaType !== "application/octet-stream"), ...ARTIFACT_FILE_EXTENSIONS].join(",");
 
 /**
  * Asks before a message is sent while the bot waits for an approval: sending it cancels the
@@ -352,7 +351,6 @@ export default function Composer({ opening, canSteer, busyMessageMode, groupChat
       >
         {attachments.enabled && <>
           <input ref={fileInput} type="file" hidden multiple aria-label="Choose attachments"
-            accept={/\bAndroid\b/i.test(navigator.userAgent) ? undefined : pickerAccept}
             onChange={(event) => {
               attachments.add(Array.from(event.currentTarget.files ?? []));
               event.currentTarget.value = "";

@@ -1,8 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream, type Client, type McpServer, type SessionConfigOption, type SessionModeState, type ToolCallUpdate } from "@agentclientprotocol/sdk";
 import { ACP_REASONING_CATEGORIES, acpConfigAfterChange, acpReasoningValues, acpSelectOptions, acpThinkingLevel } from "@ownbot/adapter-kit";
-import { AgentStdioError, CliSessionMissingError, SandboxRequestError, SandboxUnavailableError, FETCH_URL_TOOL, HTML_RENDER_ARGUMENT_MAX_BYTES, RUN_AGENT_TOOL, WEB_SEARCH_TOOL, contextUsage, isProviderMcpLoadFailure, providerPlan, ownBotToolNamespace, providerWebTool, PROVIDER_RUN_ERROR_MESSAGES, type ProviderEvent, type ProviderProcess, type ProviderSession, type ProviderSessionFactory, type ProviderStart, type ThinkingLevel } from "@ownbot/adapter-kit";
+import { AgentStdioError, CliSessionMissingError, SandboxRequestError, SandboxUnavailableError, FETCH_URL_TOOL, HTML_RENDER_ARGUMENT_MAX_BYTES, RUN_AGENT_TOOL, WEB_SEARCH_TOOL, contextUsage, isProviderMcpLoadFailure, providerPlan, ownBotToolNamespace, providerWebTool, PROVIDER_RUN_ERROR_MESSAGES, type CliQuestionResult, type ProviderEvent, type ProviderProcess, type ProviderSession, type ProviderSessionFactory, type ProviderStart, type ThinkingLevel } from "@ownbot/adapter-kit";
 import { providerMcpEndpoints, streamedRichUiTool } from "../provider-mcp.ts";
+import { answerAcpQuestion } from "./acp-question.ts";
 import { eventQueue, permissionAnswers } from "./queue.ts";
 
 const WORKSPACE = "/workspace";
@@ -281,6 +282,8 @@ export function acpSession(args: readonly string[], options: {
     let sessionId: string;
     let sequence = 0;
     let live = false;
+    // Aborts when the current turn ends, so an unanswered question never outlives its turn.
+    let turnQuestionSignal: AbortSignal | undefined;
     let permissionDenied = false;
     let mcpFailed = false;
     let opening: ReturnType<typeof warningAnswer> | undefined;
@@ -314,6 +317,20 @@ export function acpSession(args: readonly string[], options: {
         }
         const option = allowed ? allowOnce : request.options.find(({ kind }) => kind === "reject_once");
         return option ? { outcome: { outcome: "selected", optionId: option.optionId } } : { outcome: { outcome: "cancelled" } };
+      },
+      async createElicitation(params) {
+        if (start.noTools || !live || !turnQuestionSignal || !("sessionId" in params) || params.sessionId !== sessionId) {
+          return { action: "cancel" };
+        }
+        const questionSignal = AbortSignal.any([turnQuestionSignal, start.signal]);
+        return answerAcpQuestion(params, questionSignal, (questions) => new Promise<CliQuestionResult | undefined>((resolve) => {
+          const cancel = () => resolve(undefined);
+          questionSignal.addEventListener("abort", cancel, { once: true });
+          events.push({ type: "question", questions, signal: questionSignal, respond(result) {
+            questionSignal.removeEventListener("abort", cancel);
+            resolve(result);
+          } });
+        }));
       },
       async sessionUpdate({ sessionId: updatedSessionId, update }) {
         // A loaded session replays its history first: only what the current turn says is shown.
@@ -386,7 +403,11 @@ export function acpSession(args: readonly string[], options: {
     try {
       const init = await connection.initialize({
         protocolVersion: PROTOCOL_VERSION,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false }, terminal: false,
+          // Question forms are shown in chat; a turn without tools has nobody to ask.
+          ...(start.noTools ? {} : { elicitation: { form: {} } }),
+        },
         clientInfo: { name: "ownbot", version: "1" },
       });
       const relay = process.relay;
@@ -462,6 +483,8 @@ export function acpSession(args: readonly string[], options: {
         opening = options.failsWithWarningAnswer ? warningAnswer(emitText) : undefined;
         events.push({ type: "session", sessionId });
         live = true;
+        const turnFinished = new AbortController();
+        turnQuestionSignal = AbortSignal.any([signal, turnFinished.signal]);
         // ACP has no portable instructions field. Loaded chats retain their original instructions.
         const firstOfLoaded = first && start.sessionId !== undefined;
         const instructions = first
@@ -506,6 +529,8 @@ export function acpSession(args: readonly string[], options: {
         } finally {
           signal.removeEventListener("abort", cancel);
           live = false;
+          turnFinished.abort();
+          turnQuestionSignal = undefined;
           await prompted;
         }
       },

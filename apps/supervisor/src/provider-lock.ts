@@ -16,6 +16,11 @@ export interface ProviderConfigMount {
   file?: { name: string; content: string };
 }
 
+/** Search capabilities of the pinned CLI using OwnBot's launch settings. */
+export type NativeWebSearch =
+  | { mode: "server" | "none" | "provider-config" | "unverified" }
+  | { mode: "config"; env: readonly string[]; hosts: readonly string[] };
+
 export interface ProviderRelease {
   id: ProviderId;
   version: string;
@@ -57,6 +62,7 @@ export interface ProviderRelease {
   /** Usable without signing in (OpenCode's free models): ready once installed, nothing to connect. */
   signInOptional?: true;
   hosts: readonly string[];
+  nativeWebSearch: NativeWebSearch;
   home: readonly string[];
   key?: string;
   /** This release can run with just the owner-managed API key and an empty, separate home. */
@@ -93,9 +99,10 @@ const acpCatalog = (id: keyof typeof ACP_PROVIDER_ARGS) => ({ protocol: "acp" as
 
 // Each release lists its publisher URL and the SHA-256 of the published artifact.
 // Keep each retained version available to resolve installed runtime volumes.
-export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
+export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
   {
     id: "claude", version: "2.1.263", entry: "claude", strip: 1,
+    nativeWebSearch: { mode: "server" },
     artifacts: {
       x64: { url: "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-linux-x64/-/claude-agent-sdk-linux-x64-0.3.263.tgz", sha256: "f07fcb22da213dae5c03bdc01c37f4cc0588441e1128220102fdeb8f25f4dd63" },
       arm64: { url: "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-linux-arm64/-/claude-agent-sdk-linux-arm64-0.3.263.tgz", sha256: "9636bbd457bddc1fc696f4c095e5910e1ddc8dce19265b90fa61b10282ee7a13" },
@@ -116,6 +123,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
   },
   {
     id: "codex", version: "0.160.1", entry: "bin/codex", strip: 0,
+    nativeWebSearch: { mode: "server" },
     artifacts: {
       x64: { url: "https://github.com/openai/codex/releases/download/rust-v0.160.1/codex-package-x86_64-unknown-linux-musl.tar.gz", sha256: "340801565906a7028f6baaa9ab6853addaef221f0016a1417a7c1ffdd96c21f0" },
       arm64: { url: "https://github.com/openai/codex/releases/download/rust-v0.160.1/codex-package-aarch64-unknown-linux-musl.tar.gz", sha256: "dff0954438fa455c2197ddb1f421d8d68625d98de610f76bedb6e5bc837ea35b" },
@@ -156,18 +164,24 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     statusJson: ["auth", "list", "--standalone", "--format", "json"],
     // OpenCode 2 loads its model catalog from models.opencode.ai at start; blocked, the run never reached the model.
     hosts: ["opencode.ai", "api.opencode.ai", "auth.opencode.ai", "models.opencode.ai"],
+    nativeWebSearch: {
+      mode: "config",
+      // The CLI calls Exa directly, so restricted Web access needs this exact MCP host.
+      hosts: ["mcp.exa.ai"],
+      env: [`${OPENCODE_GO_KEY}=${JSON.stringify({
+        websearch: { provider: "exa" },
+        permissions: ["shell", "edit", "websearch"].map((action) => ({ action, resource: "*", effect: "ask" })),
+      })}`],
+    },
     home: [
       `XDG_DATA_HOME=${PROVIDER_HOME}`, "OPENCODE_DISABLE_AUTOUPDATE=true", "DO_NOT_TRACK=1",
       `OPENCODE_CONFIG_DIR=${OPENCODE_CONFIG}`, "OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_DISABLE_CLAUDE_CODE=1",
-      // OpenCode's built-in agents normally allow shell and edits. Route both through ACP.
-      `OPENCODE_CONFIG_CONTENT=${JSON.stringify({
-        permissions: ["shell", "edit"].map((action) => ({ action, resource: "*", effect: "ask" })),
-      })}`,
     ],
   },
   // ACP agent releases pin the upstream artifact and checksum for each supported architecture.
   {
     id: "cursor", version: "2026.09.28-64d2043", entry: "cursor-agent", strip: 1, skipVersionCheck: true,
+    nativeWebSearch: { mode: "provider-config" },
     // https://forum.cursor.com/t/granular-approval-options-for-terminal-commands-and-mcp-tool-calls/163631/5
     // https://forum.cursor.com/t/skills-in-agents-skills-are-not-loaded-by-the-cli/155358/11
     isolation: { probe: "acp-mode", mounts: [
@@ -187,6 +201,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
   },
   {
     id: "cline", version: "3.0.68", entry: "bin/cline", strip: 1,
+    nativeWebSearch: { mode: "unverified" },
     isolation: { mounts: [] },
     catalog: acpCatalog("cline"),
     artifacts: {
@@ -200,6 +215,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
   },
   {
     id: "kimi", version: "1.52.0", entry: "kimi", strip: 1,
+    nativeWebSearch: { mode: "server" },
     isolation: { mounts: [] },
     catalog: acpCatalog("kimi"),
     artifacts: {
@@ -216,6 +232,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
   },
   {
     id: "devin", version: "3000.14.30821", entry: "bin/devin", strip: 0,
+    nativeWebSearch: { mode: "unverified" },
     isolation: { mounts: [] },
     catalog: acpCatalog("devin"),
     artifacts: {
@@ -230,6 +247,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     // `copilot --version` unpacks its bundled package into HOME first, which the offline installer's
     // small scratch home cannot hold (ENOSPC); the archive is already verified by its sha256.
     id: "copilot", version: "1.0.105", entry: "copilot", strip: 0, skipVersionCheck: true,
+    nativeWebSearch: { mode: "unverified" },
     isolation: { mounts: [] },
     catalog: acpCatalog("copilot"),
     artifacts: {
@@ -243,6 +261,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
   },
   {
     id: "mistral", version: "3.1.0", entry: "vibe-acp", strip: 1,
+    nativeWebSearch: { mode: "server" },
     isolation: { mounts: [] },
     catalog: { ...acpCatalog("mistral"), settleMs: 600 },
     artifacts: {
@@ -257,6 +276,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
   },
   {
     id: "grok", version: "1.0.22", entry: "grok", strip: 0, format: "binary",
+    nativeWebSearch: { mode: "server" },
     isolation: { mounts: [] },
     catalog: acpCatalog("grok"),
     artifacts: {
@@ -270,6 +290,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
   },
   {
     id: "antigravity", version: "1.5.4", entry: "antigravity", strip: 0,
+    nativeWebSearch: { mode: "server" },
     isolation: { probe: "acp-mode", mounts: [
       { targets: ["/workspace/.agents", "/workspace/.agent", "/workspace/_agents", "/workspace/_agent", "/workspace/.gemini"] },
     ] },
@@ -291,6 +312,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
   // the key-only providers that run on Pi with OwnBot's extension (apps/agent-computer pi-extension.ts).
   {
     id: "pi", ...PI_RUNTIME,
+    nativeWebSearch: { mode: "none" },
     isolation: { mounts: [] },
     hosts: [
       "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "api.deepseek.com", "api.mistral.ai",
@@ -301,17 +323,18 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     home: PI_ENV,
     key: AGENT_NAMED_KEY,
   },
-  { id: "inception", ...PI_RUNTIME, isolation: { mounts: [] },
+  { id: "inception", ...PI_RUNTIME, nativeWebSearch: { mode: "none" }, isolation: { mounts: [] },
     hosts: ["api.inceptionlabs.ai"], home: [...PI_ENV, "OWNBOT_PI_PROVIDER=inception"], key: "OWNBOT_PI_KEY" },
-  { id: "deepseek", ...PI_RUNTIME, isolation: { mounts: [] },
+  { id: "deepseek", ...PI_RUNTIME, nativeWebSearch: { mode: "none" }, isolation: { mounts: [] },
     hosts: ["api.deepseek.com"], home: [...PI_ENV, "OWNBOT_PI_PROVIDER=deepseek"], key: "OWNBOT_PI_KEY" },
-  { id: "openrouter", ...PI_RUNTIME, isolation: { mounts: [] },
+  { id: "openrouter", ...PI_RUNTIME, nativeWebSearch: { mode: "none" }, isolation: { mounts: [] },
     hosts: ["openrouter.ai"], home: [...PI_ENV, "OWNBOT_PI_PROVIDER=openrouter"], key: "OWNBOT_PI_KEY" },
   // Hermes Agent 0.23.2 (owner-approved 2026-11-21 though under 14 days old: it fixes GHSA-p22p-9ph6-gmrh;
   // every other input is older). No official Linux bundle exists: CPython from python-build-standalone,
   // the tagged source and the wheels its uv.lock pins (hermes-wheels.ts). Nous sign-in by device code.
   {
     id: "hermes", version: "0.23.2", entry: "bin/hermes", strip: 1, skipVersionCheck: true,
+    nativeWebSearch: { mode: "provider-config" },
     isolation: { mounts: [] },
     catalog: acpCatalog("hermes"),
     artifacts: {
@@ -331,6 +354,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
   // list supplies the sandbox egress allowlist for Muse sessions.
   {
     id: "muse", version: "1.4.4-R5419.1", entry: "muse", strip: 0, format: "binary", skipVersionCheck: true,
+    nativeWebSearch: { mode: "server" },
     isolation: { mounts: [] },
     catalog: { protocol: "muse", args: ["serve", "--disable-shell", "--disable-write"] },
     artifacts: {
@@ -342,7 +366,10 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     home: ["MUSE_NO_AUTO_UPDATE=1"],
     key: "META_API_KEY",
   },
-];
+] satisfies ProviderRelease[]).map((release) => {
+  const search = release.nativeWebSearch;
+  return search.mode === "config" ? { ...release, home: [...release.home, ...search.env], hosts: [...release.hosts, ...search.hosts] } : release;
+});
 
 export function providerReleases(id: string, releases: readonly ProviderRelease[] = PROVIDER_RELEASES): ProviderRelease[] {
   return releases.filter((release) => release.id === id).sort((a, b) => compareProviderVersions(b.version, a.version));

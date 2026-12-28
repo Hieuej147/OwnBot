@@ -15,12 +15,7 @@ import { createUpdateChecks } from "./provider-update-checks.ts";
 import { createUpdateState } from "./provider-update-state.ts";
 import { createSupervisorApp } from "./server.ts";
 
-test("the OpenCode runtime requests approval for shell commands and edits", () => {
-  const prefix = "OPENCODE_CONFIG_CONTENT=";
-  const overlay = inspectProviderRelease("opencode")?.home.find((value) => value.startsWith(prefix));
-  expect(JSON.parse(overlay?.slice(prefix.length) ?? "{}")).toEqual({
-    permissions: ["shell", "edit"].map((action) => ({ action, resource: "*", effect: "ask" })),
-  });
+test("the OpenCode runtime isolates its configuration and home", () => {
   expect(inspectProviderRelease("opencode")?.home).toEqual(expect.arrayContaining([
     "OPENCODE_CONFIG_DIR=/opt/ownbot/opencode-config", "OPENCODE_DISABLE_PROJECT_CONFIG=1", "OPENCODE_DISABLE_CLAUDE_CODE=1",
     "XDG_DATA_HOME=/opt/ownbot/provider-home",

@@ -19,7 +19,7 @@ export function artifactRoutes(service: ReturnType<typeof createArtifactService>
     .get("/uploads/config", async (c) => c.json(await service.uploadConfig(c.get("actorId"), c.req.query("limits") !== "2")))
     .put("/uploads/:botId/:uploadId", async (c) => c.json(await service.upload(
       c.get("actorId"), artifactId(c.req.param("botId")), artifactId(c.req.param("uploadId")), {
-        encodedName: c.req.header(CHAT_UPLOAD_NAME_HEADER), contentType: c.req.header("content-type"),
+        encodedName: c.req.header(CHAT_UPLOAD_NAME_HEADER),
         contentLength: c.req.header("content-length"), body: c.req.raw.body, signal: c.req.raw.signal,
       },
     )))

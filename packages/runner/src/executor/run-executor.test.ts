@@ -4,11 +4,12 @@ import type { ProviderEvent } from "@ownbot/adapter-kit";
 import * as adapters from "@ownbot/adapters";
 import { A2UI_ACTIVITY, A2UI_CATALOG, defaultPolicy, PROVIDER_RUN_ERROR_MESSAGES, SANDBOX_TOOLS, readA2uiActivity, readA2uiSurfaceInput, readRichUiPreview, type MemoryContext } from "@ownbot/contracts";
 import { projectMessages, toMessageContent, touchedMessageContents, type StoredEvent } from "@ownbot/core";
-import { type Bot, type Db, type Run, type Thread, appendMessages, appendRunBatch, createCliApproval, finishRun, getAccessibleBot, getOwnerProviderGrant, getProviderNativeToolMode, getProviderAccount, getRemoteThreadSurface, getThreadSurface, hasSharedCliAccess, loadMessages, loadPolicy, loadRunEventsThrough, setThreadMemoryDelivered } from "@ownbot/db";
+import { type Bot, type Db, type Run, type Thread, appendMessages, appendRunBatch, createCliApproval, finishRun, getAccessibleBot, getArtifact, getOwnerProviderGrant, getProviderNativeToolMode, getProviderAccount, getRemoteThreadSurface, getThreadSurface, hasSharedCliAccess, loadMessages, loadPolicy, loadRunEventsThrough, setThreadMemoryDelivered } from "@ownbot/db";
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import { toWireEvent } from "../agui/event-log.ts";
 import { createActionGateway } from "../gateway/gateway.ts";
+import type { ComputerSession, SandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { createCliRuntime } from "./cli-runtime.ts";
 import { createRemoteAgUiRuntime } from "./remote-runtime.ts";
 import { RunRegistry } from "./run-registry.ts";
@@ -22,6 +23,8 @@ const current: MemoryContext = {
 vi.mock("@ownbot/db", async (importOriginal) => ({
   ...await importOriginal<typeof import("@ownbot/db")>(),
   getAccessibleBot: vi.fn(async () => ({ archivedAt: null } as Bot)),
+  getArtifact: vi.fn(async () => undefined),
+  insertAuditEvent: vi.fn(async () => ({ id: crypto.randomUUID() })),
   getProviderAccount: vi.fn(async () => undefined),
   getOwnerProviderGrant: vi.fn(async () => undefined),
   getProviderNativeToolMode: vi.fn(async () => "native_on"),
@@ -109,6 +112,68 @@ test("a ready personal account launches a private bot with the normal CLI permis
   });
   await runs.drain();
   expect(run).toHaveBeenCalledOnce();
+});
+
+test.each(["host", "own sign-in", "shared gateway"] as const)("a composer image reaches the CLI workspace with %s access", async (access) => {
+  const db = {} as Db;
+  const runs = new RunRegistry({ db });
+  const actorId = crypto.randomUUID();
+  const thread = { id: crypto.randomUUID(), botId: crypto.randomUUID(), title: "Photo", headMessageId: null } as Thread;
+  const runId = crypto.randomUUID();
+  const messageId = crypto.randomUUID();
+  const artifactId = crypto.randomUUID();
+  const bytes = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jJ1sAAAAASUVORK5CYII=", "base64"));
+  const attachment = { artifactId, name: "photo.png", sizeBytes: bytes.length, mediaType: "image/png" as const };
+  const store = new adapters.FakeArtifactStore();
+  const blob = await store.put({ userId: actorId, bytes: (async function* () { yield bytes; })(), maxBytes: bytes.length });
+  vi.mocked(getArtifact).mockResolvedValueOnce({
+    id: artifactId, userId: actorId, familyId: artifactId, version: 1, botId: thread.botId, channelId: null,
+    name: attachment.name, mediaType: attachment.mediaType, sizeBytes: blob.sizeBytes,
+    sha256: blob.sha256, storageKey: blob.storageKey, sourceThreadId: null, sourceRunId: null, sourceToolCallId: null,
+    operationKey: "chat-upload:fixture", createdAt: new Date(), pendingChatUpload: false,
+  });
+  const rows = [{ id: messageId, role: "user", content: { text: "", attachments: [attachment] } }] as Awaited<ReturnType<typeof loadMessages>>;
+  vi.mocked(loadMessages).mockResolvedValueOnce(rows).mockResolvedValueOnce(rows);
+  vi.mocked(getAccessibleBot).mockResolvedValueOnce({
+    archivedAt: null, userId: actorId, provider: "opencode", memberPrivate: access === "own sign-in",
+  } as Bot);
+  if (access === "own sign-in") {
+    const account = { userId: actorId, provider: "opencode", revision: 3, state: "ready" } as const;
+    const ready = account as NonNullable<Awaited<ReturnType<typeof getProviderAccount>>>;
+    vi.mocked(getProviderAccount).mockResolvedValueOnce(ready).mockResolvedValueOnce(ready);
+  }
+  if (access === "shared gateway") vi.mocked(hasSharedCliAccess).mockResolvedValueOnce(true);
+  vi.stubEnv("MODEL_GATEWAY_ENABLED", access === "shared gateway" ? "true" : "false");
+  const provider = new adapters.FakeSandboxProvider();
+  const computer = { id: thread.botId, botId: thread.botId, generation: 1, kind: "fake", providerRef: `fake-${thread.botId}`, fresh: false } as const;
+  const runComputer = vi.fn(async (scope: Parameters<SandboxLifecycle["run"]>[0], _permit: unknown, operation: (session: ComputerSession) => Promise<unknown>) => {
+    if (!scope.hostAccount && scope.ownSignIn === undefined && !scope.modelGateway) throw new Error("the bot provider is unavailable");
+    return operation({ computer, provider, markWorkspacePending: vi.fn() } as unknown as ComputerSession);
+  });
+  const sandbox = { providerKind: "docker", run: runComputer } as unknown as SandboxLifecycle;
+  const run = vi.fn<NonNullable<Parameters<typeof startRun>[0]["runtime"]>["run"]>(async (_input, push) => {
+    await push({ type: EventType.RUN_FINISHED, threadId: thread.id, runId });
+  });
+  try {
+    await startRun({
+      db, runs, cliOwner: async () => access === "host", cliSandbox: sandbox, cliRuntime: () => ({ run }),
+      attachmentStorage: { store, sandbox, maxBytes: bytes.length },
+    }, {
+      actorId, thread, runId, userMessages: [{ id: messageId, text: "", attachments: [attachment] }], admitted: true,
+      bot: { id: thread.botId, runtimeKind: "cli", runtimeEndpointUrl: null, provider: "opencode", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "off" },
+    });
+    await runs.drain();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  const path = `attachments/${artifactId.slice(0, 8)}/photo.png`;
+  expect(runComputer).toHaveBeenCalledOnce();
+  expect(runComputer.mock.calls[0]?.[0]).toMatchObject({
+    userId: actorId, botId: thread.botId, threadId: thread.id, runId, profile: "agent", agentProvider: "opencode",
+    hostAccount: access === "host", ownSignIn: access === "own sign-in" ? 3 : undefined, modelGateway: access === "shared gateway",
+  });
+  expect(provider.binaryFiles(thread.botId).get(path)).toEqual(bytes);
+  expect(run.mock.calls[0]?.[0].messages.find(({ id }) => id === messageId)?.text).toContain(`copied to "${path}"`);
 });
 
 test("a member's own sign-in names the owner's native tool setting when the provider cannot run OwnBot-only", async () => {
