@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { and, asc, desc, eq, getTableColumns, inArray, lt, max, sql } from "drizzle-orm";
 import { A2uiWireSurfaceIdSchema } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { bots, messages, threads, type Event, type Message } from "../schema.ts";
+import { bots, messages, runs, threads, type Event, type Message } from "../schema.ts";
 import { type ThreadEventInput, insertEvents } from "./events.ts";
 import { type RunBatch, RunNotRunningError, lockRunStatus, logRunEvents } from "./run-batch.ts";
 import { lockThreadForWrite } from "./threads.ts";
@@ -10,6 +10,7 @@ import { markChatMessageSteered } from "./chat-queue.ts";
 import { insertArtifactVersions, type ArtifactVersionInput } from "./artifacts.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
 import { recordStandaloneReply } from "./thread-read-state.ts";
+import { ownedRun } from "./run-fence.ts";
 
 export type MessageRole = "user" | "assistant" | "system" | "tool" | "reasoning";
 const { contextSeq: _contextSeq, remoteSurfaceKey: _remoteSurfaceKey, remoteSurfaceWireId: _remoteSurfaceWireId, ...messageColumns } = getTableColumns(messages);
@@ -117,7 +118,7 @@ export interface AppendMessagesInput {
    * nothing is written), its pending frames are logged before `events`, and the content of the
    * run's messages they touch is rebuilt (appendRunBatch).
    */
-  batch?: RunBatch & { runId: string; chatSteerId?: string };
+  batch?: RunBatch & { runId: string; chatSteerId?: string; linkExecutionInput?: true };
 }
 
 /**
@@ -191,6 +192,17 @@ export async function appendMessages(
           createdAt,
         })
       : await insertEvents(tx, { threadId: input.threadId, events: own, createdAt });
+    if (batch?.linkExecutionInput && batch.lease) {
+      // Recovery can reuse this envelope only once the input and its actual accepted IDs commit.
+      const scope = ownedRun(batch.lease);
+      const [row] = await tx.select({ intent: runs.executionIntent }).from(runs).where(scope);
+      if (row?.intent && !row.intent.admitted) {
+        const accepted = new Set(inserted.map(({ id }) => id));
+        await tx.update(runs).set({ executionIntent: {
+          ...row.intent, admitted: true, userMessages: row.intent.userMessages.filter(({ id }) => accepted.has(id)),
+        } }).where(scope);
+      }
+    }
     if (input.remoteSurface) {
       if (!batch) throw new Error("Remote surface binding requires a running lease.");
       const alias = input.remoteSurface;

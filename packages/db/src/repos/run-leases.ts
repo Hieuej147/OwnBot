@@ -1,4 +1,4 @@
-import { recordRunDispatch } from "./run-metrics.ts";
+import { recordAdmissionRefusal, recordRunDispatch } from "./run-metrics.ts";
 import { hasActorAccess, lockActorAccess } from "./actor-access.ts";
 import { cancelRunCliApprovals } from "./cli-approvals.ts";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, notInArray, or, sql, type SQLWrapper } from "drizzle-orm";
@@ -16,7 +16,7 @@ import type { ThreadEventInput } from "./events.ts";
 import { cancelBackgroundJob, deferBackgroundJob, deferBusyBackgroundJob, lockCurrentBackgroundJob, stageBackgroundJob, wakeRoutineCapacityWaiters, wakeStoppedRoutineWaiter } from "./job-outbox.ts";
 import { checkBotHookRunSource } from "./inbound-authorization.ts";
 import { checkMessagingRunSource } from "./messaging-authorization.ts";
-import { hasRunLease, ownedRun, RunLeaseLostError } from "./run-fence.ts";
+import { hasRunLease, ownedRun, recordRunExecutionStart, RunLeaseLostError } from "./run-fence.ts";
 export { RunLeaseLostError } from "./run-fence.ts";
 import { stageRunOutcome } from "./run-outcome.ts";
 import { settleTaskContinuation } from "./task-continuations.ts";
@@ -25,6 +25,7 @@ import { pendingRunSecretRequest } from "./interrupts.ts";
 import { hasActiveBotAccess, publishThreadBotChange } from "./host-access.ts";
 import { recordTerminalReply } from "./thread-read-state.ts";
 import { lockRunClaims, readHostDrain } from "./host-drain.ts";
+import { startupMemoryRefusal, type RunStartupAdmission } from "./run-startup-memory.ts";
 export { hasRunLease } from "./run-fence.ts";
 
 export const RUN_EVENT_CHANNEL = "ownbot_events";
@@ -57,14 +58,23 @@ export function listQueuedInteractiveRuns(db: Db, options: { stopping: boolean; 
 }
 
 /** Fence the transition to work that may contact providers or perform effects. */
-export function markInteractiveExecutionStarted(db: Db, lease: RunLease): Promise<void> {
+export function markRunExecutionStarted(db: Db, lease: RunLease): Promise<void> {
+  return withRunLease(db, lease, lease, (tx) => recordRunExecutionStart(tx, lease));
+}
+
+/** Graceful worker exits hand unstarted work to the same recovery path as a lost worker. */
+export function yieldUnstartedRunLease(db: Db, lease: RunLease): Promise<boolean> {
   return withRunLease(db, lease, lease, async (tx) => {
-    await tx.update(runs).set({ executionStartedAt: sql`clock_timestamp()` }).where(ownedRun(lease));
+    const [candidate] = await tx.update(runs).set({ leaseUntil: sql`clock_timestamp()` }).where(and(
+      ownedRun(lease), eq(runs.executionSetupFence, lease.fence), isNull(runs.executionStartedAt),
+    )).returning({ id: runs.id });
+    return Boolean(candidate);
   }, { allowStop: true });
 }
 
 /** Claim only a queued run. Expired running runs must go through conservative recovery first. */
-export async function claimRunLease(db: Db, input: RunScope & { owner: string; durationMs: number; receipt?: JobReceipt; maxConcurrent?: number; maxInteractive?: number }): Promise<RunLease | "busy" | "stopping" | "finished" | undefined> {
+export async function claimRunLease(db: Db, input: RunScope & { owner: string; durationMs: number; receipt?: JobReceipt;
+  maxConcurrent?: number; maxInteractive?: number; trackRuntimeStart?: boolean; startup?: RunStartupAdmission }): Promise<RunLease | "busy" | "stopping" | "finished" | undefined> {
   const parsed = RunScopeSchema.safeParse({ userId: input.userId, threadId: input.threadId, runId: input.runId });
   if (!parsed.success) return undefined;
   if (!RunLeaseSchema.shape.owner.safeParse(input.owner).success || !Number.isInteger(input.durationMs) || input.durationMs < 1000 || input.durationMs > 300_000) throw new Error("Invalid run lease options");
@@ -85,7 +95,7 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
     // A Graphile claim already in flight at the drain boundary may reach this transaction.
     if (await readHostDrain(tx)) {
       if (receipt) await deferBackgroundJob(tx, receipt);
-      return "busy";
+      return { deferred: "host_drain" } as const;
     }
     const [owned] = await tx.select({ botId: threads.botId }).from(threads).where(and(eq(threads.id, scope.threadId), eq(threads.userId, scope.userId)));
     if (!owned) return undefined;
@@ -95,7 +105,7 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
     if (receipt && !await lockCurrentBackgroundJob(tx, receipt)) return undefined;
     const deferForThread = async () => {
       if (receipt) await deferBusyBackgroundJob(tx, receipt, scope);
-      return "busy" as const;
+      return { deferred: "thread" } as const;
     };
     const [run] = await tx.select().from(runs).where(ownedRun(scope)).for("update");
     if (!run || run.directDispatch !== (maxInteractive !== undefined)) return undefined;
@@ -115,7 +125,7 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
     if (maxInteractive !== undefined) {
       const [count] = await tx.select({ total: sql<number>`count(*)::int` }).from(runs)
         .where(and(runningDirect, gt(runs.leaseUntil, sql`clock_timestamp()`)));
-      if (count!.total >= maxInteractive) return "busy";
+      if (count!.total >= maxInteractive) return { deferred: "host_interactive_limit" } as const;
     }
     if (run.initiator === "routine" || run.taskId !== null) {
       const [counts] = await tx.select({
@@ -124,22 +134,39 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
       }).from(runs).innerJoin(threads, eq(threads.id, runs.threadId))
         .where(and(eq(runs.status, "running"), or(eq(runs.initiator, "routine"), sql`${runs.taskId} is not null`)));
       if (counts!.total >= maxConcurrent || counts!.user >= 4) {
-        if (receipt) await deferBusyBackgroundJob(tx, receipt, counts!.user >= 4 ? "user-routine-capacity" : "global-routine-capacity");
-        return "busy";
+        const userLimit = counts!.user >= 4;
+        if (receipt) await deferBusyBackgroundJob(tx, receipt, userLimit ? "user-routine-capacity" : "global-routine-capacity");
+        return { deferred: userLimit ? "user_routine_limit" : "host_routine_limit" } as const;
+      }
+    }
+    if (input.startup) {
+      const deferred = await startupMemoryRefusal(tx, input.owner, input.startup);
+      if (deferred) {
+        if (receipt) await deferBackgroundJob(tx, receipt);
+        return { deferred } as const;
       }
     }
     const leased = await transitionRun(tx, { ...scope, from: ["queued"], to: "leased" });
     if (!leased.ok) return deferForThread();
     const started = await transitionRun(tx, { ...scope, from: ["leased"], to: "running" });
     if (!started.ok) throw new Error("Claimed run could not enter running state");
-    const [claimed] = await tx.update(runs).set({ leaseOwner: input.owner, leaseFence: sql`${runs.leaseFence} + 1`, leaseHeartbeatAt: sql`clock_timestamp()`, leaseUntil: sql`clock_timestamp() + ${input.durationMs} * interval '1 millisecond'` }).where(and(ownedRun(scope), eq(runs.status, "running"))).returning();
+    const [claimed] = await tx.update(runs).set({
+      leaseOwner: input.owner, leaseFence: sql`${runs.leaseFence} + 1`, leaseHeartbeatAt: sql`clock_timestamp()`,
+      leaseUntil: sql`clock_timestamp() + ${input.durationMs} * interval '1 millisecond'`,
+      startupHostId: input.startup?.hostId ?? null,
+      ...(input.trackRuntimeStart ? { executionSetupFence: sql`${runs.leaseFence} + 1` } : {}),
+    }).where(and(ownedRun(scope), eq(runs.status, "running"))).returning();
     if (claimed?.taskId) await tx.update(routineTasks).set({ status: "running" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, claimed.taskId)));
     if (claimed) await publishThreadBotChange(tx, scope);
     admitted = claimed?.createdAt;
     return claimed ? { ...scope, owner: claimed.leaseOwner!, fence: claimed.leaseFence } : deferForThread();
   });
-  if (result && typeof result === "object" && admitted) {
-    recordRunDispatch(result, admitted, dispatched, performance.now() - started);
+  if (result && typeof result === "object") {
+    if ("deferred" in result && result.deferred !== undefined) {
+      recordAdmissionRefusal(result.deferred);
+      return "busy";
+    }
+    if (admitted) recordRunDispatch(result, admitted, dispatched, performance.now() - started);
   }
   return result;
 }
@@ -233,11 +260,12 @@ export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: num
       const [time] = await tx.execute<{ now: Date }>(sql`select clock_timestamp() as now`);
       const now = new Date(time!.now);
       const job = { name: "run.continue" as const, payload: { userId: scope.userId, threadId: scope.threadId, runId: scope.runId } };
-      // Direct admission already writes the user turn and its start envelope before it is claimed.
-      const [progress] = run.directDispatch && !run.executionStartedAt ? await tx.select({ id: events.id }).from(events)
+      // Admission frames can already exist before the worker sends work to any runtime.
+      const allowsAdmissionFrames = run.directDispatch || (run.executionSetupFence === run.leaseFence && run.executionIntent?.admitted === true);
+      const [progress] = allowsAdmissionFrames && !run.executionStartedAt ? await tx.select({ id: events.id }).from(events)
         .where(and(eq(events.threadId, scope.threadId), eq(events.runId, scope.runId),
           notInArray(events.type, ["RUN_STARTED", MESSAGE_LINKED_EVENT]))).orderBy(events.seq).limit(1) : [];
-      const pristine = run.directDispatch ? !run.executionStartedAt && !progress : !event;
+      const pristine = !run.executionStartedAt && (allowsAdmissionFrames ? !progress : !event);
       if (actorAllowed && pristine && !effect && run.executionIntent !== null && !run.stopRequestedAt && run.leaseFence < maxClaims) {
         // running -> leased -> queued follows the existing run state machine.
         await transitionRun(tx, { ...scope, from: ["running"], to: "leased" });

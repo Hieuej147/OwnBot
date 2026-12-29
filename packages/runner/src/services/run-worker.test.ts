@@ -22,8 +22,9 @@ vi.mock("../executor/run-executor.ts", async (original) => ({
   startClaimedRun: vi.fn(),
 }));
 
-test("a run checks for stop every 500ms and renews its lease every ten seconds", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+test.each(["stop", "transient", "lost", "stalled"] as const)("the run monitor handles %s lease checks", async (scenario) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"] });
+  vi.clearAllMocks();
   const db = {} as Db;
   const runs = new RunRegistry({ db });
   const stop = vi.spyOn(runs, "stop");
@@ -46,6 +47,28 @@ test("a run checks for stop every 500ms and renews its lease every ten seconds",
   const running = worker.handlers["run.continue"](scope, receipt);
   try {
     await entered;
+    if (scenario === "transient") {
+      vi.mocked(readRunLease).mockRejectedValueOnce(new Error("Database connection was reset"));
+      vi.mocked(heartbeatRunLease).mockRejectedValueOnce(new Error("Database connection was reset"));
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(heartbeatRunLease).toHaveBeenCalledTimes(2);
+      expect(stop).not.toHaveBeenCalled();
+      return;
+    }
+    if (scenario === "lost") {
+      vi.mocked(readRunLease).mockResolvedValueOnce(undefined);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(stop).toHaveBeenCalledExactlyOnceWith({ ...scope, reason: "shutdown" });
+      return;
+    }
+    if (scenario === "stalled") {
+      vi.mocked(heartbeatRunLease).mockImplementationOnce(() => blocked.then(() => ({ stopRequested: false })));
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(stop).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stop).toHaveBeenCalledExactlyOnceWith({ ...scope, reason: "shutdown" });
+      return;
+    }
     await vi.advanceTimersByTimeAsync(30_000);
     expect(heartbeatRunLease).toHaveBeenCalledTimes(3);
     expect(readRunLease).toHaveBeenCalledTimes(57);

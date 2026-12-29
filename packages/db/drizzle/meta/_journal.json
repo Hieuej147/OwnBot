@@ -1562,6 +1562,20 @@
       "when": 1798387349796,
       "tag": "0222_gateway_sign_in_flows",
       "breakpoints": true
+    },
+    {
+      "idx": 223,
+      "version": "7",
+      "when": 1798520430649,
+      "tag": "0223_track_runtime_start",
+      "breakpoints": true
+    },
+    {
+      "idx": 224,
+      "version": "7",
+      "when": 1798533810569,
+      "tag": "0224_track_run_startup_memory",
+      "breakpoints": true
     }
   ]
 }

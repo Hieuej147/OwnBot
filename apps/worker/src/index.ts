@@ -131,7 +131,7 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
     process.on("SIGINT", () => { void shutdown(); });
     process.on("SIGTERM", () => { void shutdown(); });
     process.on("SIGUSR2", () => { void shutdown(true); });
-    closeMetrics = startMetricsServer("worker", metricsPort);
+    closeMetrics = startMetricsServer("worker", metricsPort, worker.renderAdmissionMetrics);
     await lifecycle.start();
     if (readyFile && !stopping) writeFileSync(readyFile, workerId, { mode: 0o600 });
   } catch (error) { failed = true; await shutdown(); throw error; }

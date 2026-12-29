@@ -4,7 +4,7 @@ import { modelGatewayEnabled } from "../executor/model-gateway.ts";
 import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError, type ActionPermit, type AgentStdioSession, type ComputerRef, type SandboxContext, type SandboxProvider } from "@ownbot/adapter-kit";
 import { DEFAULT_EGRESS, SANDBOX_AUTHORITY_MAX_TTL_MS, SANDBOX_IDLE_MS, WORKSPACE_OPERATION_TIMEOUT_MS, WorkspaceMaintenanceResultSchema, type CommandJobStatus, type ComputerMaintenance, type ComputerProviderKind, type ComputerStopReason, type RunLease, type SandboxProfile, type WorkspaceOperation, effectiveEgressPolicy } from "@ownbot/contracts";
 import {
-  claimHostProviderAccountWriter, claimProviderAccountWriter, personalProviderHome, releaseProviderAccountWriter, renewProviderAccountWriter, type ProviderAccountScope, type Db, type ComputerClaim, admitBotComputerSession, bootMaintainedBotComputer, claimBotComputer, claimBotComputerForMaintenance, claimBotComputerForRemoval,
+  readRunLease, releaseProviderAccountWriter, renewProviderAccountWriter, RunLeaseLostError, RunStopRequestedError, type Db, type ComputerClaim, admitBotComputerSession, bootMaintainedBotComputer, claimBotComputer, claimBotComputerForMaintenance, claimBotComputerForRemoval,
   claimIdleBotComputers, finishComputerResource, getBotComputer, getAccessibleBot, getBotSandboxEgress, getMemberWebAccess, getHostOwnerId, holdResourceInComputerSession, insertAuditEvent, markSessionWorkspacePending,
   recordBotComputer, releaseBotComputer, renewBotComputerMaintenance, renewBotComputerSession, startBootedBotComputerSession, touchRunningBotComputer,
   type ComputerResourceClaim, type ComputerSessionClaim,
@@ -37,8 +37,6 @@ type RunScope<T = never> = ComputerScope & {
   profile?: SandboxProfile; agentProvider?: string; agentVersion?: string; reuseAgent?: boolean; renewFileTransfer?: boolean;
   ownSignIn?: number;
   hostAccount?: boolean;
-  personalProviderHome?: PersonalProviderHome;
-  accountWriter?: { scope: ProviderAccountScope; id: string };
   modelGateway?: boolean;
   runLease?: RunLease;
   skills?: readonly EnabledSkill[];
@@ -206,25 +204,43 @@ export function createSandboxLifecycle(options: {
         if (claim) await settleResource(claim);
       }
     }
-    const admission = { ...scope, ...access, id, runId: run?.runId, lane: run?.lane ?? "operation" as const,
+    const runLease = run?.runLease?.runId === run?.runId && run?.runLease?.threadId === run?.threadId ? run?.runLease : undefined;
+    const checkRunAfterRefusal = async () => {
+      if (!runLease) return;
+      const state = await readRunLease(db, runLease);
+      if (!state) throw new RunLeaseLostError();
+      if (state.stopRequested) throw new RunStopRequestedError();
+    };
+    const needsAccount = run?.ownSignIn !== undefined || (run?.hostAccount && provider.kind !== "fake");
+    const accountProvider = needsAccount ? ProviderIdSchema.safeParse(run?.agentProvider) : undefined;
+    if (accountProvider && (!accountProvider.success || provider.kind === "fake")) throw new SandboxUnavailableError();
+    const admission = { ...scope, ...access, id, runId: run?.runId, runLease, lane: run?.lane ?? "operation" as const,
       providerKind: provider.kind, cliLimit, leaseMs: ttlMs + AGENT_LEASE_GRACE_MS,
-      replace: "replace" in source && source.replace };
+      replace: "replace" in source && source.replace,
+      ...(accountProvider ? { providerAccount: { provider: accountProvider.data, revision: run?.ownSignIn,
+        leaseMs: SANDBOX_AUTHORITY_MAX_TTL_MS + AGENT_LEASE_GRACE_MS } } : {}),
+    };
     const admit = () => acquireComputerSession(admission, (input) => admitBotComputerSession(db, input, resource),
-      now, run?.waitMs, run?.onAdmissionWait);
+      now, run?.waitMs, run?.onAdmissionWait, Boolean(runLease && run?.waitMs === undefined));
     const admitted = run
       ? resource ? await waitForComputerResource(admit, scope.signal, resourceDeadline, resourceOptions?.pauseIdle) : await admit()
       : reserved ?? await claimBotComputer(db, { ...admission, owner: id, ownerStart: true, now: now() });
-    if (admitted === "busy") throw new SandboxBusyError();
+    if (admitted === "busy" || admitted === "provider_busy") throw new SandboxBusyError();
+    if (admitted === "provider_unavailable") throw new SandboxUnavailableError();
+    if (admitted === "run_lost") {
+      await checkRunAfterRefusal();
+      throw new RunLeaseLostError();
+    }
     if (admitted === "warm") return;
     if (admitted === "not_found") throw new Error("the bot is gone");
     if ("kind" in admitted && admitted.kind === "in_use") return resourceOptions!.inUse(resourceInUse(resourceOptions!.name, admitted.title));
     const resourceClaim = "kind" in admitted ? admitted.resource : undefined;
+    const account = "kind" in admitted ? admitted.account : undefined;
     const boot = "kind" in admitted ? admitted.kind === "boot" ? admitted.claim : undefined : admitted;
     let shared = "kind" in admitted && admitted.kind === "session" ? admitted.session : undefined;
     const row = (boot?.row ?? shared?.row)!;
     const fence = row.fence;
     const where = { userId: scope.userId, botId: scope.botId, owner: id, fence };
-    const runLease = run?.runLease?.runId === run?.runId && run?.runLease?.threadId === run?.threadId ? run?.runLease : undefined;
     const sessionStop = new AbortController();
     const context: SandboxContext = {
       userId: scope.userId, botId: scope.botId,
@@ -232,10 +248,8 @@ export function createSandboxLifecycle(options: {
       signal: runLease ? AbortSignal.any([scope.signal, sessionStop.signal]) : scope.signal,
       authority: computerAuthority(scope, row, id, ttlMs, now(), run?.runId, shared?.row.sessionCapacity != null),
     };
-    const renewAccount = async (authorityExpiry: number) => {
-      const writer = run?.accountWriter;
-      return !writer || renewProviderAccountWriter(db, writer.scope, writer.id, new Date(authorityExpiry + AGENT_LEASE_GRACE_MS), now());
-    };
+    const renewAccount = async (authorityExpiry: number) => !account ||
+      renewProviderAccountWriter(db, account.scope, account.writer, new Date(authorityExpiry + AGENT_LEASE_GRACE_MS), now());
     const renewal = runLease && createAgentRenewal({
       context, ttlMs, now, stop: () => sessionStop.abort(),
       async renewLease() {
@@ -257,12 +271,13 @@ export function createSandboxLifecycle(options: {
     let provisioning = false;
     let prepared = false;
     let unconfirmed = false;
+    let accountUnconfirmed = false;
     try {
       // The network policy is read for every operation: a saved change (new revision) replaces the
       // bot's proxy at its next ensure, and the old proxy's tunnels die with it.
       const bot = await getAccessibleBot(db, scope);
       if (!bot || ("action" in source && bot.archivedAt !== null)) throw new Error("the bot is gone");
-      const personalHome = run?.personalProviderHome;
+      const personalHome = account?.personalHome;
       if (personalHome && (!bot.memberPrivate || bot.userId !== scope.userId || bot.provider !== run?.agentProvider || run.modelGateway)) {
         throw new Error("the bot provider is unavailable");
       }
@@ -326,18 +341,22 @@ export function createSandboxLifecycle(options: {
         shared = await startBootedBotComputerSession(db, {
           ...admission, claim: boot, sessionCapacity: computer.sessionCapacity, now: now(),
         });
-        if (!shared) throw new Error("the computer claim was lost");
+        if (!shared) {
+          await checkRunAfterRefusal();
+          throw new Error("the computer claim was lost");
+        }
         context.authority = computerAuthority(scope, row, id, ttlMs, now(), run.runId, shared.row.sessionCapacity !== null);
       }
-      if (!await renewAccount(context.authority.expiresAt)) throw new SandboxBusyError();
+      if (!await renewAccount(context.authority.expiresAt)) throw new SandboxUnavailableError();
       const session: ComputerSession = {
         computer, provider, context,
         ...(personalHome ? { personalProviderHome: personalHome } : {}),
         ...(renewal ? { keepAgentAlive: renewal.keepAlive } : {}),
-        markDirty: () => void (dirty = true),
-        markUnconfirmed: () => void (unconfirmed = true),
+        markDirty() { dirty = accountUnconfirmed = true; },
+        markUnconfirmed() { unconfirmed = accountUnconfirmed = true; },
         async markWorkspacePending() {
-          if (!shared || !await markSessionWorkspacePending(db, shared, { ...scope, ...access, now: now() })) {
+          if (!shared || !await markSessionWorkspacePending(db, shared, { ...scope, ...access, runLease, now: now() })) {
+            await checkRunAfterRefusal();
             throw new Error("the computer session was lost");
           }
         },
@@ -375,21 +394,25 @@ export function createSandboxLifecycle(options: {
       renewal?.close();
       sessionStop.abort();
       // Ending a request also cancels it on the computer, so a failure or Stop must not keep the resource.
-      if (resourceClaim) await settleResource(resourceClaim);
-      if (shared) {
-        await finishComputerSession(db, shared, { dirty, unconfirmed, now, stop: stopIfHeld, run });
-      } else if (boot) {
-        const reason: ComputerStopReason | null = dirty ? "dirty" : scope.signal.aborted ? "aborted" : failed ? "failed" : null;
-        let stopped = false;
-        if (computer && reason) {
-          const outcome = await stopIfHeld(where, computer, reason, run);
-          stopped = outcome === "stopped";
-          if (outcome === "failed") await recordBotComputer(db, { ...where, state: "error", dirty: true, now: now() });
-        } else if (!computer && reason) {
-          const cleanup = provisioning && !firewallRequired;
-          await recordBotComputer(db, { ...where, state: "error", firewallRequired, ...(cleanup ? { dirty: true } : {}), now: now() });
+      try {
+        if (resourceClaim) await settleResource(resourceClaim);
+        if (shared) {
+          if (await finishComputerSession(db, shared, { dirty, unconfirmed, now, stop: stopIfHeld, run })) accountUnconfirmed = false;
+        } else if (boot) {
+          const reason: ComputerStopReason | null = dirty ? "dirty" : scope.signal.aborted ? "aborted" : failed ? "failed" : null;
+          let stopped = false;
+          if (computer && reason) {
+            const outcome = await stopIfHeld(where, computer, reason, run);
+            stopped = outcome === "stopped";
+            if (outcome === "failed") await recordBotComputer(db, { ...where, state: "error", dirty: true, now: now() });
+          } else if (!computer && reason) {
+            const cleanup = provisioning && !firewallRequired;
+            await recordBotComputer(db, { ...where, state: "error", firewallRequired, ...(cleanup ? { dirty: true } : {}), now: now() });
+          }
+          await releaseBotComputer(db, { ...where, stopped, now: now() });
         }
-        await releaseBotComputer(db, { ...where, stopped, now: now() });
+      } finally {
+        if (account && !accountUnconfirmed) await releaseProviderAccountWriter(db, account.scope, account.writer);
       }
     }
   }
@@ -439,30 +462,7 @@ export function createSandboxLifecycle(options: {
       checkSignal.throwIfAborted();
     },
 
-    async run(scope, permit, operation) {
-      if (scope.ownSignIn === undefined && (!scope.hostAccount || provider.kind === "fake")) return runComputer(scope, permit, operation);
-      const parsed = ProviderIdSchema.safeParse(scope.agentProvider);
-      if (!parsed.success || provider.kind === "fake") throw new SandboxUnavailableError();
-      const accountScope = { userId: scope.userId, provider: parsed.data };
-      // The account remains fenced past the latest authority the computer could have accepted.
-      const admittedAt = now();
-      const expiresAt = new Date(admittedAt.getTime() + SANDBOX_AUTHORITY_MAX_TTL_MS + AGENT_LEASE_GRACE_MS);
-      const personal = scope.ownSignIn === undefined ? undefined
-        : await claimProviderAccountWriter(db, accountScope, scope.ownSignIn, expiresAt, admittedAt);
-      const claim = scope.ownSignIn === undefined ? await claimHostProviderAccountWriter(db, accountScope, expiresAt, admittedAt) : personal;
-      if (!claim) throw new SandboxBusyError();
-      let unconfirmed = false;
-      try {
-        return await runComputer({ ...scope, ...(personal ? { personalProviderHome: personalProviderHome(personal.account) } : {}),
-          accountWriter: { scope: accountScope, id: claim.writer } }, permit, (session) => operation({
-          ...session,
-          markDirty() { unconfirmed = true; session.markDirty(); },
-          markUnconfirmed() { unconfirmed = true; session.markUnconfirmed(); },
-        }));
-      } finally {
-        if (!unconfirmed) await releaseProviderAccountWriter(db, accountScope, claim.writer);
-      }
-    },
+    run: runComputer,
 
     async start(scope, action) {
       const ttlMs = 90_000;
@@ -543,7 +543,7 @@ export function createSandboxLifecycle(options: {
         lane: "operation", cliLimit, leaseMs: scope.ttlMs + AGENT_LEASE_GRACE_MS, now: now(),
       });
       if (admitted === "busy") throw new SandboxBusyError();
-      if (admitted === "not_found" || admitted.kind !== "session") throw new SandboxRequestError("not_found");
+      if (typeof admitted === "string" || admitted.kind !== "session") throw new SandboxRequestError("not_found");
       const { session } = admitted;
       try {
         return await provider.commandJob(scope.botId, {

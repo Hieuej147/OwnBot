@@ -1,5 +1,5 @@
 import { lockActorAccess } from "./actor-access.ts";
-import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { RunLeaseSchema, type RunLease, type RunScope } from "@ownbot/contracts";
 import type { DbTransaction } from "../client.ts";
 import { runs, threads } from "../schema.ts";
@@ -17,6 +17,15 @@ export const liveRun = () => and(
   eq(runs.status, "running"), isNull(runs.stopRequestedAt),
   or(isNull(runs.leaseOwner), gt(runs.leaseUntil, sql`clock_timestamp()`)),
 );
+
+/** The caller holds and has verified the current run lease in this transaction. */
+export async function recordRunExecutionStart(tx: DbTransaction, lease: RunLease): Promise<void> {
+  // The runtime now owns execution. Provider latency must not extend the startup reservation.
+  await tx.update(runs).set({
+    executionStartedAt: sql`coalesce(${runs.executionStartedAt}, clock_timestamp())`,
+    startupHostId: null,
+  }).where(and(ownedRun(lease), or(isNull(runs.executionStartedAt), isNotNull(runs.startupHostId))));
+}
 
 /** The caller already holds the thread lock before checking/locking the run. */
 export async function hasRunLease(tx: DbTransaction, input: RunLease, options: { allowStop?: boolean } = {}): Promise<boolean> {

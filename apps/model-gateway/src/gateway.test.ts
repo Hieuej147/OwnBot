@@ -9,12 +9,14 @@ import { createModelGateway, inferenceHeaders, upstreamRoute } from "./gateway.t
 
 test("admission and inference are logged with ids and outcomes, never credentials or bodies", async () => {
   const revision = crypto.randomUUID();
+  let canReadCredential = true;
+  let authorized = true;
   const credentials = {
     discover: async () => ({ mode: "owner_api_key" as const, revision }),
-    access: async () => ({ mode: "owner_api_key" as const, access: "fixture-owner-secret-value", revision }),
+    access: async () => canReadCredential ? { mode: "owner_api_key" as const, access: "fixture-owner-secret-value", revision } : undefined,
   } as unknown as Parameters<typeof createModelGateway>[0]["credentials"];
   const server = createModelGateway({
-    key: signingKey, deployment: "local", credentials, authorize: async () => true,
+    key: signingKey, deployment: "local", credentials, authorize: async () => authorized,
     fetchUpstream: async () => new Response('data: {"text":"fixture reply"}\n\n', { headers: { "content-type": "text/event-stream" } }),
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -33,10 +35,19 @@ test("admission and inference are logged with ids and outcomes, never credential
     const reply = await call("/inference/v1/messages?beta=true", "inference", JSON.stringify({ prompt: "fixture prompt text" }));
     expect(await reply.text()).toContain("fixture reply");
     await new Promise((resolve) => setImmediate(resolve));
+    canReadCredential = false;
+    const deniedCredential = await call("/inference/v1/messages?beta=true", "inference", "{}");
+    authorized = false;
+    const deniedRun = await call("/inference/v1/messages?beta=true", "inference", "{}");
+    expect(deniedCredential.status).toBe(403);
+    expect(await deniedCredential.text()).toBe(await deniedRun.text());
+    expect(deniedRun.status).toBe(403);
     const ids = { provider: "claude", mode: "owner_api_key", runId: scope.runId, botId: scope.botId };
     expect(logs.events).toEqual([
       { event: "model_gateway.admission", ...ids, outcome: "allowed" },
       { event: "model_gateway.inference", ...ids, probe: false, outcome: "completed", status: 200, durationMs: expect.any(Number) },
+      { event: "model_gateway.inference", ...ids, probe: false, outcome: "refused", refusal: "credential_unavailable", status: 403, durationMs: expect.any(Number) },
+      { event: "model_gateway.inference", ...ids, probe: false, outcome: "refused", refusal: "run_access_lost", status: 403, durationMs: expect.any(Number) },
     ]);
     expect(logs.output()).not.toMatch(/fixture-owner-secret|fixture prompt text|fixture reply/);
   } finally {

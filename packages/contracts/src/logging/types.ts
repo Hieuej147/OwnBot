@@ -2,6 +2,9 @@ import type { RunStatus } from "../run-status.ts";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
+type MemoryAdmissionDecision = "ready" | "memory_pressure" | "heap_pressure" | "heap_and_memory_pressure";
+type SandboxWait = { botId: string; runId?: string | undefined; lane: "interactive" | "background" | "operation"; reason: "computer" | "provider_writer" };
+
 export type SupervisorLogEvent =
   | { event: "supervisor.ready"; port: number; deployment: string }
   | { event: "supervisor.start_failed"; error: unknown }
@@ -39,12 +42,17 @@ export type ServerLogEvent =
   | { event: "queue.reconcile_failed" }
   | { event: "queue.message" | "queue.failed"; level: string }
   | { event: "worker.ready" }
+  | { event: "worker.admission_changed"; decision: MemoryAdmissionDecision | "interactive_limit" | "draining"; shadow: MemoryAdmissionDecision;
+      active: number; limit: number; reserveBytes: number; memoryAvailableBytes: number; heapAvailableBytes: number; waitedMs?: number | undefined }
+  | ({ event: "sandbox.admission_wait" } & SandboxWait)
+  | ({ event: "sandbox.admission_wait_finished"; outcome: "admitted" | "deferred" | "aborted" | "failed"; waitedMs: number } & SandboxWait)
   | { event: "model_gateway.ready" | "model_gateway.start_failed" }
   | { event: "model_gateway.account_store_failed"; code: "invalid_store_key" | "cleanup_failed" }
   | { event: "model_gateway.account_store_failed"; code: "blob_cleanup_failed"; userId: string; provider: string }
   | { event: "model_gateway.admission"; provider: string; mode: string; runId: string; botId: string; outcome: "allowed" | "refused" }
   | { event: "model_gateway.inference"; provider: string; mode: string; runId: string; botId: string; probe: boolean;
-      outcome: "completed" | "refused" | "upstream_error" | "cancelled"; status: number; durationMs: number }
+      outcome: "completed" | "refused" | "upstream_error" | "cancelled"; status: number; durationMs: number;
+      refusal?: "run_access_lost" | "credential_unavailable" | "route_unavailable" }
   | { event: "service.registration_failed"; role: "api" | "worker" | "supervisor"; reason: string }
   | { event: "service.heartbeat_failed"; role: "api" | "worker" | "supervisor" }
   | { event: "metrics.listening"; role: "api" | "worker"; port: number }
@@ -70,6 +78,7 @@ export type ServerLogEvent =
   | ({ event: "run.provider_failed"; provider: string; errorName: string; message: string; stack?: string } & RunRef)
   | ({ event: "run.refused"; reason: string } & RunRef)
   | ({ event: "run.fenced"; current: RunStatus | null } & RunRef)
+  | ({ event: "run.lease_check_failed"; operation: "read" | "renew" } & RunRef)
   | ({ event: "run.terminal_write_failed" | "run.play_failed" | "run.attach_failed" | "thread.title_write_failed"; errorName: string } & RunRef)
   | ({ event: "run.frame_refused"; reason: string; type: string } & RunRef)
   | ({ event: "run.listener_dropped" } & RunRef)

@@ -1,17 +1,18 @@
 import { and, eq } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { type ScratchDatabase, createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
-import { insertInterrupt, jobOutbox, loadMessages, retireBackgroundJob, runInterrupts, settleQueuedRunStop } from "@ownbot/db";
+import { insertInterrupt, jobOutbox, loadMessages, markRunExecutionStarted, renderRunDispatchMetrics, retireBackgroundJob, runInterrupts, settleQueuedRunStop } from "@ownbot/db";
 import { recoverWorkerLeases } from "@ownbot/runner/executor/lease-recovery.ts";
-import { executionSnapshot } from "@ownbot/runner/executor/admit-run.ts";
-import type { BaseEvent } from "@ag-ui/core";
+import { admitRun, executionSnapshot } from "@ownbot/runner/executor/admit-run.ts";
+import { EventType, type BaseEvent } from "@ag-ui/core";
 import { type RunLease, type RunScope, defaultPolicy } from "@ownbot/contracts";
 import { type DatabaseHandle, RunLeaseLostError, RunStopRequestedError, appendMessages, appendRunBatch, claimRunLease, createDb, createRun, createThread, deleteUsersByIds, externalEffects, finishRun, getThreadForUser, heartbeatRunLease, isCurrentBackgroundJob, loadThreadEvents, readRunLease, recordEffect, recoverExpiredRunLeases, requestRunStop, runs, stageBackgroundJob, transitionRun } from "@ownbot/db";
 import { createActionGateway, createRunLeaseGuard } from "@ownbot/runner/gateway/gateway.ts";
 import { createDbEffectLedger } from "@ownbot/runner/tools/governed.ts";
 import { startClaimedRun } from "@ownbot/runner/executor/run-executor.ts";
 import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
+import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 import { seedBot, seedDevUser } from "@ownbot/db/test-seed";
 
 describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable run leases and stop (Postgres)", () => {
@@ -66,6 +67,93 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable run leases and sto
     expect(results.filter((value) => value === "busy")).toHaveLength(1);
   });
 
+  test.each(["runtime handoff", "completion", "lease expiry"] as const)("two workers sharing a host wait to claim startup memory until %s", async (release) => {
+    const db = handle.db;
+    const otherWorker = createDb(scratch.url);
+    try {
+      const thread = await createThread(db, { userId: scope.userId, botId });
+      const run = await createRun(db, { threadId: thread.id, status: "queued" });
+      const targets = [scope, { userId: scope.userId, threadId: thread.id, runId: run.id }];
+      const receipts = await Promise.all(targets.map((target) => stageBackgroundJob(db, {
+        job: { name: "run.continue", payload: target }, availableAt: new Date(),
+      })));
+      const memory = { hostAvailableBytes: 150 * 1024 ** 2, workerAvailableBytes: 150 * 1024 ** 2, heapAvailableBytes: 150 * 1024 ** 2 };
+      const startup = { hostId: crypto.randomUUID(), sample: () => memory };
+      const results = await Promise.all(targets.map((target, index) => claimRunLease(index ? otherWorker.db : db, {
+        ...target, owner: crypto.randomUUID(), durationMs: 60_000, startup, receipt: receipts[index]!,
+      })));
+      expect(results.filter((value) => typeof value === "object")).toHaveLength(1);
+      expect(results.filter((value) => value === "busy")).toHaveLength(1);
+      const held = results.find((value): value is RunLease => typeof value === "object")!;
+      const waitingIndex = results.indexOf("busy");
+      const waiting = receipts[waitingIndex]!;
+      expect(await isCurrentBackgroundJob(db, waiting)).toBe(false);
+      const nextOffer = async () => (await db.select().from(jobOutbox)
+        .where(and(eq(jobOutbox.userId, waiting.userId), eq(jobOutbox.key, waiting.key))))[0]!;
+      const retry = async () => claimRunLease(otherWorker.db, {
+        ...targets[waitingIndex]!, owner: crypto.randomUUID(), durationMs: 60_000, startup,
+        receipt: { ...waiting, revision: (await nextOffer()).revision },
+      });
+      await expect(markRunExecutionStarted(db, { ...held, fence: held.fence + 1 })).rejects.toThrow(RunLeaseLostError);
+      expect(await retry()).toBe("busy");
+      if (release === "runtime handoff") {
+        await markRunExecutionStarted(db, held);
+        const [active] = await db.select({ status: runs.status, started: runs.executionStartedAt }).from(runs)
+          .where(and(eq(runs.threadId, held.threadId), eq(runs.id, held.runId)));
+        expect(active?.status).toBe("running");
+        expect(active?.started).toBeInstanceOf(Date);
+      } else if (release === "completion") {
+        expect(await finishRun(db, {
+          ...held, from: ["running"], to: "completed", finishedAt: new Date(), events: [], batch: { ...batch, lease: held },
+        })).toMatchObject({ ok: true });
+      } else {
+        await db.update(runs).set({ leaseUntil: new Date(0) }).where(and(eq(runs.threadId, held.threadId), eq(runs.id, held.runId)));
+      }
+      expect(await retry()).toMatchObject({ fence: 1 });
+    } finally { await otherWorker.close(); }
+  });
+
+  test("the worker recovers an interactive turn when startup memory is released", async () => {
+    const db = handle.db;
+    const startup = { hostId: crypto.randomUUID(), sample: () => ({
+      hostAvailableBytes: 150 * 1024 ** 2, workerAvailableBytes: 150 * 1024 ** 2, heapAvailableBytes: 150 * 1024 ** 2,
+    }) };
+    const held = await claimRunLease(db, { ...scope, owner: crypto.randomUUID(), durationMs: 60_000, startup });
+    if (!held || typeof held === "string") throw new Error("Expected a claimed startup");
+    const bot = await seedBot(db, { userId: scope.userId });
+    const thread = await createThread(db, { userId: scope.userId, botId });
+    const waiting = { userId: scope.userId, threadId: thread.id, runId: crypto.randomUUID() };
+    expect(await admitRun(db, { actorId: waiting.userId, bot, thread, runId: waiting.runId,
+      userMessages: [{ id: crypto.randomUUID(), text: "Waiting for memory" }],
+    }, { interactive: true })).toBe(true);
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const registry = new RunRegistry({ db });
+    const worker = createRunWorker({
+      db, runs: registry, host: { async start() {}, async stop() {}, completion: Promise.resolve() },
+      runtime: { async run(_input, sink) {
+        markStarted();
+        await sink({ type: EventType.RUN_FINISHED, threadId: thread.id, runId: waiting.runId });
+      } },
+    }, startup);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await worker.start();
+      await worker.wakeRun(waiting);
+      const status = async () => (await db.select({ status: runs.status }).from(runs)
+        .where(and(eq(runs.threadId, waiting.threadId), eq(runs.id, waiting.runId))))[0]?.status;
+      expect(await status()).toBe("queued");
+      await markRunExecutionStarted(db, held);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await started;
+      await registry.drain();
+      expect(await status()).toBe("completed");
+    } finally {
+      await worker.stop(true);
+      vi.useRealTimers();
+    }
+  });
+
   test("settlement offers continuations waiting on its thread and leaves other threads and users alone", async () => {
     const db = handle.db;
     const other = crypto.randomUUID();
@@ -112,11 +200,14 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable run leases and sto
       }
       const receipts = await Promise.all(targets.map((target) =>
         stageBackgroundJob(handle.db, { job: { name: "run.continue", payload: target }, availableAt: new Date() })));
+      const refusals = () => Number(/^ownbot_admission_host_routine_limit_refusals_total (\d+)$/m.exec(renderRunDispatchMetrics())?.[1]);
+      const before = refusals();
       const results = await Promise.all(targets.map((target, index) => claimRunLease(handle.db, {
         ...target, owner: crypto.randomUUID(), durationMs: 60_000, maxConcurrent: 1, receipt: receipts[index]!,
       })));
       expect(results.filter((value) => typeof value === "object")).toHaveLength(1);
       expect(results.filter((value) => value === "busy")).toHaveLength(1);
+      expect(refusals()).toBe(before + 1);
       const active = results.find((value): value is RunLease => typeof value === "object")!;
       const waitingIndex = results.indexOf("busy");
       const waiting = receipts[waitingIndex]!;

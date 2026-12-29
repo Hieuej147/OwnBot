@@ -100,6 +100,8 @@ import {
   loadTurnMemoryContext,
   memoryReviewEnabledForTurn,
   setFirstMessageTitle,
+  markRunExecutionStarted,
+  yieldUnstartedRunLease,
   withRunLease,
   isChannelExecutionThread,
   admitSteeredDelivery,
@@ -850,6 +852,14 @@ function playRun(
       if (reason === "idle_timeout") frame = { ...frame, message: IDLE_TIMEOUT_RUN_ERROR_MESSAGE } as BaseEvent;
       cause = reason;
     } else if (reason === "shutdown" && frame.type === EventType.RUN_ERROR && fieldOf(frame, "code") === "cancelled") {
+      if (deps.lease) {
+        try {
+          if (await yieldUnstartedRunLease(db, deps.lease)) return fence();
+        } catch (error) {
+          if (error instanceof RunLeaseLostError) return fence();
+          throw error;
+        }
+      }
       frame = runErrorFrame("interrupted", "interrupted");
       cause = "interrupted";
     }
@@ -1262,7 +1272,7 @@ function playRun(
           }),
           ...inserted.map((linked) => loggedMessageLinked(runId, linked)),
         ],
-        batch: { runId, ...batchOf(pending) },
+        batch: { runId, ...batchOf(pending), linkExecutionInput: true },
       });
       cursor.value = result.inserted.at(-1)?.id ?? cursor.value;
       newUserMessages = result.inserted.length;
@@ -1461,6 +1471,7 @@ function playRun(
         await push({ type: EventType.RUN_FINISHED, threadId: thread.id, runId } as BaseEvent);
         return;
       }
+      if (deps.lease && resumed.length) await markRunExecutionStarted(db, deps.lease);
       if (await answer(previousToolAnchors)) {
         await verifyLease?.(actionScope);
         const runtimeSignal = taskNotice ? AbortSignal.any([toolSignal, AbortSignal.timeout(90_000)]) : toolSignal;
@@ -1649,7 +1660,11 @@ function playRun(
         // A run stopped before its runtime starts ends like a runtime that saw the stop. The abort
         // reason is a StopReason string, so throwIfAborted() would surface it as an internal error.
         if (runtimeSignal.aborted) await push(runErrorFrame("cancelled", "cancelled by user") as BaseEvent);
-        else await runtime.run(runInput, push);
+        else {
+          // The sandbox marks CLI execution in its admission transaction, after the wait.
+          if (deps.lease && !runInput.cli) await markRunExecutionStarted(db, deps.lease);
+          await runtime.run(runInput, push);
+        }
       }
       else await push({ type: EventType.RUN_FINISHED, threadId: thread.id, runId, outcome: { type: "success" } } as BaseEvent);
     } catch (error) {

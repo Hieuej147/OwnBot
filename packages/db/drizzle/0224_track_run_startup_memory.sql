@@ -1,0 +1,2 @@
+ALTER TABLE "runs" ADD COLUMN "startup_host_id" uuid;--> statement-breakpoint
+CREATE INDEX "runs_startup_host_idx" ON "runs" USING btree ("startup_host_id","lease_until") WHERE "runs"."status" = 'running' and "runs"."startup_host_id" is not null;
