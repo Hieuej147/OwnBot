@@ -13,7 +13,7 @@ export function readMetricsPort(raw: string | undefined): number | undefined {
   return value;
 }
 
-export function startMetricsServer(role: "api" | "worker", port: number | undefined, collect?: () => Promise<string>) {
+export function startMetricsServer(role: "api" | "worker", port: number | undefined, collect?: () => string | Promise<string>) {
   if (port === undefined) return;
   let pending: Promise<string> | undefined;
   const server = createServer((request, response) => {

@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, lte, or, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import type { PersonalProviderHome, ProviderId } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { providerAccounts, providerLoginFlows } from "../schema.ts";
@@ -8,6 +8,7 @@ export type ProviderLoginFlowRecord = typeof providerLoginFlows.$inferSelect;
 export type ProviderAccountScope = { userId: string; provider: ProviderId };
 const match = (scope: ProviderAccountScope) => and(eq(providerAccounts.userId, scope.userId), eq(providerAccounts.provider, scope.provider));
 const flowMatch = (scope: ProviderAccountScope) => and(eq(providerLoginFlows.userId, scope.userId), eq(providerLoginFlows.provider, scope.provider));
+const accountLock = (scope: ProviderAccountScope) => sql`hashtextextended(${`ownbot.provider-account:${scope.userId}:${scope.provider}`}, 0)`;
 
 export function personalProviderHome(account: ProviderAccount): PersonalProviderHome {
   return { userId: account.userId, homeRef: account.homeRef, generation: account.homeGeneration };
@@ -22,12 +23,17 @@ export async function getProviderAccount(db: Db | DbTransaction, scope: Provider
   return account;
 }
 
-export async function lockProviderAccount(tx: DbTransaction, scope: ProviderAccountScope, create = false) {
+async function readAccountForUpdate(tx: DbTransaction, scope: ProviderAccountScope, create: boolean) {
   if (create) await tx.insert(providerAccounts).values({
     ...scope, homeRef: crypto.randomUUID(), homeGeneration: 1, revision: 1, state: "signed_out",
   }).onConflictDoNothing();
   const [account] = await tx.select().from(providerAccounts).where(match(scope)).for("update");
   return account;
+}
+
+export async function lockProviderAccount(tx: DbTransaction, scope: ProviderAccountScope, create = false) {
+  await tx.execute(sql`select pg_advisory_xact_lock(${accountLock(scope)})`);
+  return readAccountForUpdate(tx, scope, create);
 }
 
 export async function updateProviderAccount(tx: DbTransaction, account: ProviderAccount, values: Partial<Pick<ProviderAccount,
@@ -59,13 +65,28 @@ export async function consumeProviderLoginNonce(tx: DbTransaction, flow: Provide
   return used;
 }
 
-export async function claimProviderAccountWriter(db: Db, scope: ProviderAccountScope, revision: number, until: Date, now = new Date()) {
+/** Called inside the same transaction as any other resource required by the writer. */
+export async function reserveProviderAccountWriter(tx: DbTransaction, scope: ProviderAccountScope, revision: number | undefined, until: Date, now: Date, mode: "wait" | "try" = "wait") {
+  if (mode === "try") {
+    // Sign-in can hold the account across a supervisor call. Never wait for it while holding a computer row.
+    const [lock] = await tx.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(${accountLock(scope)}) as acquired`);
+    if (!lock?.acquired) return "busy" as const;
+  } else {
+    await tx.execute(sql`select pg_advisory_xact_lock(${accountLock(scope)})`);
+  }
+  const current = await readAccountForUpdate(tx, scope, revision === undefined);
+  if (!current || (revision !== undefined && (current.state !== "ready" || current.revision !== revision))) return "unavailable" as const;
+  if (current.writerExpiresAt && current.writerExpiresAt > now) return "busy" as const;
   const writer = crypto.randomUUID();
-  const [account] = await db.update(providerAccounts).set({ writer, writerExpiresAt: until }).where(and(
-    match(scope), eq(providerAccounts.state, "ready"), eq(providerAccounts.revision, revision),
-    or(isNull(providerAccounts.writer), lte(providerAccounts.writerExpiresAt, now)),
-  )).returning();
-  return account ? { account, writer } : undefined;
+  const [account] = await tx.update(providerAccounts).set({
+    writer, writerExpiresAt: until, ...(revision === undefined ? { state: "signed_out" as const } : {}),
+  }).where(match(scope)).returning();
+  return { account: account!, writer };
+}
+
+export async function claimProviderAccountWriter(db: Db, scope: ProviderAccountScope, revision: number, until: Date, now = new Date()) {
+  const claim = await db.transaction((tx) => reserveProviderAccountWriter(tx, scope, revision, until, now));
+  return typeof claim === "string" ? undefined : claim;
 }
 
 export async function renewProviderAccountWriter(db: Db, scope: ProviderAccountScope, writer: string, until: Date, now: Date) {
@@ -83,11 +104,6 @@ export async function releaseProviderAccountWriter(db: Db, scope: ProviderAccoun
 
 /** A host account's readiness is still checked by the supervisor. Its row coordinates writers. */
 export async function claimHostProviderAccountWriter(db: Db, scope: ProviderAccountScope, until: Date, now = new Date()) {
-  return db.transaction(async (tx) => {
-    const account = (await lockProviderAccount(tx, scope, true))!;
-    if (account.writerExpiresAt && account.writerExpiresAt > now) return undefined;
-    const writer = crypto.randomUUID();
-    await tx.update(providerAccounts).set({ state: "signed_out", writer, writerExpiresAt: until }).where(match(scope));
-    return { writer };
-  });
+  const claim = await db.transaction((tx) => reserveProviderAccountWriter(tx, scope, undefined, until, now));
+  return typeof claim === "string" ? undefined : { writer: claim.writer };
 }

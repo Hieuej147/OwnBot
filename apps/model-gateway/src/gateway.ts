@@ -356,10 +356,12 @@ export function createModelGateway(options: {
     const authorize = () => probe ? options.authorizeProbe?.(claims) ?? Promise.resolve(false) : options.authorize(claims);
     if (claims.provider !== "pi" && !upstreamRoute(claims.provider, claims.mode, method, inferencePath)) { error(response, 404); return; }
     const started = performance.now();
-    const outcome = (result: "completed" | "refused" | "upstream_error" | "cancelled", status: number) => logEvent({
+    const outcome = (result: "completed" | "refused" | "upstream_error" | "cancelled", status: number,
+      refusal?: "run_access_lost" | "credential_unavailable" | "route_unavailable") => logEvent({
       event: "model_gateway.inference", ...ids, probe, outcome: result, status, durationMs: Math.round(performance.now() - started),
+      ...(refusal ? { refusal } : {}),
     });
-    if (!await authorize()) { outcome("refused", 403); error(response, 403); return; }
+    if (!await authorize()) { outcome("refused", 403, "run_access_lost"); error(response, 403); return; }
     const abort = new AbortController();
     response.once("close", () => abort.abort());
     let checking = false;
@@ -377,9 +379,10 @@ export function createModelGateway(options: {
         ? personalProvider.success && typeof claims.credentialRevision === "number"
           && await options.personal?.credentials.access({ userId: claims.userId, provider: personalProvider.data }, claims.credentialRevision)
         : typeof claims.credentialRevision === "string" && await options.credentials.access(claims.provider, claims.mode, claims.credentialRevision);
-      if (!credential || !await authorize()) { outcome("refused", 403); error(response, 403); return; }
+      if (!credential) { outcome("refused", 403, "credential_unavailable"); error(response, 403); return; }
+      if (!await authorize()) { outcome("refused", 403, "run_access_lost"); error(response, 403); return; }
       const upstream = upstreamRoute(claims.provider, claims.mode, method, inferencePath, credential.piBackend);
-      if (!upstream) { outcome("refused", 404); error(response, 404); return; }
+      if (!upstream) { outcome("refused", 404, "route_unavailable"); error(response, 404); return; }
       const headers = inferenceHeaders(claims.provider, credential, request.headers, inferencePath);
       if (claims.provider === "opencode") headers.set("x-opencode-session", claims.threadId);
       abort.signal.throwIfAborted();
@@ -392,7 +395,7 @@ export function createModelGateway(options: {
       });
       if (personal && !await authorize()) {
         await result.body?.cancel();
-        outcome("refused", 403);
+        outcome("refused", 403, "run_access_lost");
         error(response, 403);
         return;
       }

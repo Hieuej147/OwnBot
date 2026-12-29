@@ -383,6 +383,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
           onComputerReady?.();
           agentVersion ??= computer.agentVersion;
           if (!provider.openAgentStdio) throw new SandboxUnavailableError();
+          let dialled = false;
           const report = (error: unknown) => {
             if (context.signal.aborted || !(error instanceof AgentStdioError || error instanceof SandboxRequestError)) return;
             const detail = error instanceof AgentStdioError ? error.detail : undefined;
@@ -410,6 +411,8 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
               });
             })();
             await markWorkspacePending();
+            context.signal.throwIfAborted();
+            dialled = true;
             const stdio = await provider.openAgentStdio(computer, {
               profile: sandbox.provider, args, ...(personalProviderHome ? { personalProviderHome } : {}), ...(relay ? { relay: true } : {}),
               ...(inference ? { modelGateway: inference.mode, ...(inference.piBackend ? { piBackend: inference.piBackend } : {}) } : {}),
@@ -429,7 +432,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             report(exit.failure);
           } catch (error) {
             if (!opened && error instanceof SandboxRequestError && error.code === "busy") throw new ComputerLaunchBusy();
-            if (!(error instanceof ProviderTurnError)) markUnconfirmed();
+            if (dialled && !(error instanceof ProviderTurnError)) markUnconfirmed();
             report(error);
             throw error;
           }

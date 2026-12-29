@@ -4,6 +4,8 @@ export const ATTACH_FILES_TOOL = "attach_files";
 export const ATTACHMENTS_MAX_COUNT = 10;
 export const MESSAGE_ATTACHMENTS_EVENT = "ownbot.message.attachments";
 export const DEFAULT_MEMBER_FILE_MAX_BYTES = 25 * 1024 * 1024;
+/** Startup headroom for attachment decode and copies, shared by the worker and its claim ledger. */
+export const RUN_STARTUP_MEMORY_RESERVE_BYTES = DEFAULT_MEMBER_FILE_MAX_BYTES * 4;
 export const ARTIFACT_INLINE_MAX_BYTES = 25 * 1024 * 1024;
 export const ARTIFACT_MAX_BYTES = Number.MAX_SAFE_INTEGER;
 export const DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES = 5 * 1024 ** 3;

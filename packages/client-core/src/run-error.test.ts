@@ -55,7 +55,7 @@ describe("describeRunError", () => {
     expect(describeRunError(INTERRUPTED_RUN_ERROR_MESSAGE)).toEqual({
       kind: "unknown",
       title: "Interrupted",
-      hint: "The server restarted before the bot finished. Try again.",
+      hint: "The bot's run stopped before it finished. Try again.",
     });
   });
 

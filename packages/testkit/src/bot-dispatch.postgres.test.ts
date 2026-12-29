@@ -8,7 +8,7 @@ import { compareProjection } from "@ownbot/core";
 import {
   archiveBot, archiveThread, beginHostDrain, botDeliveries, claimRunLease, countRunningHostRuns, createBot, createDb, createRun, createThread, deferBackgroundJob, deleteUsersByIds, endHostDrain,
   dispatchBotDelivery, ensureLocalBotInbox, getAccessibleBot, getBotDeliveryForThread, getRunForThreadUser, getThreadForUser, isCurrentBackgroundJob, jobOutbox,
-  finishRun, listAuditEvents, listLocalBotPeers, listThreadInterrupts, loadExecutionIntent, loadMessages, loadThreadEvents, readHostDrain,
+  finishRun, listAuditEvents, listLocalBotPeers, listThreadInterrupts, loadExecutionIntent, loadMessages, loadThreadEvents, markRunExecutionStarted, readHostDrain, recoverExpiredRunLeases, runs,
   ensureDefaultPolicy, externalEffects, insertPolicyRule, publishJobOutboxBatch, interruptBotWork, listSteerableDeliveries, queueBotDelivery, readBotDeliveryReceipt, recordEffect, requestRunStop, type DatabaseHandle,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
@@ -199,6 +199,40 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     try {
       expect((await getMessages(app, { userId: stranger, threadId })).status).toBe(404);
     } finally { await deleteUsersByIds(handle.db, [stranger]); }
+  });
+
+  test.each(["preparing", "started", "older-worker"] as const)("recovers an inbox run after losing its %s worker lease", async (phase) => {
+    const incoming = await queue();
+    const script = scriptedRuntime();
+    const { handlers } = worker(script.runtime);
+    await handlers["bot.delivery"](incoming, (await deliveryJob(incoming)).receipt);
+    const admitted = (await delivery(incoming.deliveryId))!;
+    const scope = { userId, threadId, runId: admitted.recipientRunId! };
+    const { receipt } = await runJob(scope.runId);
+    const lease = await claimRunLease(handle.db, {
+      ...scope, receipt, owner: crypto.randomUUID(), durationMs: 30_000, trackRuntimeStart: phase !== "older-worker",
+    });
+    if (!lease || typeof lease !== "object") throw new Error("Expected a run lease");
+    if (phase === "started") await markRunExecutionStarted(handle.db, lease);
+    await handle.db.update(runs).set({ leaseUntil: new Date(0) }).where(and(eq(runs.threadId, threadId), eq(runs.id, scope.runId)));
+    const shouldReplay = phase === "preparing";
+    const outcomes = await Promise.all([recoverExpiredRunLeases(handle.db, { userId }), recoverExpiredRunLeases(handle.db, { userId })]);
+    expect(outcomes).toEqual(expect.arrayContaining([{ requeued: Number(shouldReplay), settled: Number(!shouldReplay) }, { requeued: 0, settled: 0 }]));
+    await expect(markRunExecutionStarted(handle.db, lease)).rejects.toMatchObject({ name: "RunLeaseLostError" });
+    if (shouldReplay) {
+      const recovered = await runJob(scope.runId);
+      expect(recovered.revision).toBeGreaterThan(receipt.revision);
+      await handlers["run.continue"](scope, receipt);
+      expect(await getRunForThreadUser(handle.db, scope)).toMatchObject({ status: "queued" });
+      script.next(async (_input, sink) => { await sink({ type: "run.completed", payload: { threadId, runId: scope.runId } }); });
+      await handlers["run.continue"](scope, recovered.receipt);
+    }
+    expect(await getRunForThreadUser(handle.db, scope)).toMatchObject({ status: shouldReplay ? "completed" : "failed" });
+    expect(await delivery(incoming.deliveryId)).toMatchObject(admitted);
+    expect((await loadMessages(handle.db, scope)).filter(({ role }) => role === "user")).toHaveLength(1);
+    const frames = await loadThreadEvents(handle.db, scope);
+    expect(frames.filter(({ type }) => type === EventType.RUN_STARTED)).toHaveLength(1);
+    expect(frames.at(-1)?.type).toBe(shouldReplay ? EventType.RUN_FINISHED : EventType.RUN_ERROR);
   });
 
   test("a busy inbox defers delivery for 30 seconds and settlement makes it immediately publishable", async () => {

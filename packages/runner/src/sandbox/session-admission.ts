@@ -1,5 +1,6 @@
 import { COMPUTER_SESSION_POLICY, type SandboxAuthority } from "@ownbot/contracts";
 import type { admitBotComputerSession, BotComputerRow, ComputerResourceInUse } from "@ownbot/db";
+import { logEvent } from "../logging/logger.ts";
 
 export class SandboxBusyError extends Error {
   constructor() {
@@ -43,24 +44,51 @@ export async function acquireComputerSession<T>(
   now: () => Date,
   waitMs = computerWaitMs(input.lane),
   onWait?: (waiting: boolean) => void,
+  waitForAccount = false,
 ) {
-  const deadline = performance.now() + waitMs;
-  let waiting = false;
+  let deadline = performance.now() + waitMs;
+  let waitingSince: number | undefined;
+  let reason: "computer" | "provider_writer" | undefined;
+  let outcome: "admitted" | "deferred" | "failed" = "failed";
+  const scope = { botId: input.botId, runId: input.runId, lane: input.lane };
+  const trace = input.runId !== undefined && input.lane !== "operation";
   try {
     for (;;) {
       input.signal.throwIfAborted();
       const result = await admit({ ...input, now: now() });
-      if (result !== "busy") return result;
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) return result;
-      if (!waiting) {
-        waiting = true;
+      if (result !== "busy" && result !== "provider_busy") {
+        if (result && typeof result === "object" && "kind" in result && result.kind !== "in_use") outcome = "admitted";
+        return result;
+      }
+      // A durable run can wait out a writer without holding a computer session. Its run signal
+      // still enforces Stop, the run lease, and the overall execution deadline.
+      const accountWait = result === "provider_busy" && waitForAccount;
+      const waitUntil = accountWait ? Infinity : deadline;
+      const currentReason = result === "provider_busy" ? "provider_writer" : "computer";
+      const started = performance.now();
+      if (waitUntil <= started) {
+        reason = currentReason;
+        outcome = "deferred";
+        return result;
+      }
+      if (trace && reason !== currentReason) logEvent({ event: "sandbox.admission_wait", ...scope, reason: currentReason });
+      reason = currentReason;
+      if (waitingSince === undefined) {
+        waitingSince = started;
         onWait?.(true);
       }
-      await waitForComputerAdmission(input.signal, deadline);
+      await waitForComputerAdmission(input.signal, waitUntil);
+      if (accountWait) deadline += performance.now() - started;
     }
+  } catch (error) {
+    if (error instanceof SandboxBusyError) outcome = "deferred";
+    throw error;
   } finally {
-    if (waiting) onWait?.(false);
+    if (waitingSince !== undefined) onWait?.(false);
+    if (trace && reason) logEvent({ event: "sandbox.admission_wait_finished", ...scope, reason,
+      outcome: input.signal.aborted ? "aborted" : outcome,
+      waitedMs: waitingSince === undefined ? 0 : Math.round(performance.now() - waitingSince),
+    });
   }
 }
 

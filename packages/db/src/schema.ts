@@ -795,7 +795,10 @@ export const runs = pgTable(
     leaseOwner: uuid("lease_owner"),
     executionIntent: jsonb("execution_intent").$type<import("@ownbot/contracts").ExecutionIntent>(),
     directDispatch: boolean("direct_dispatch").notNull().default(false),
+    // Only a claim that follows the runtime start protocol may replay its admission frames.
+    executionSetupFence: bigint("execution_setup_fence", { mode: "number" }),
     executionStartedAt: timestamp("execution_started_at", { withTimezone: true }),
+    startupHostId: uuid("startup_host_id"),
     botMessage: jsonb("bot_message").$type<import("@ownbot/contracts").BotMessageOrigin>(),
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     leaseHeartbeatAt: timestamp("lease_heartbeat_at", { withTimezone: true }),
@@ -820,6 +823,7 @@ export const runs = pgTable(
     check("runs_initiator_check", oneOf(table.initiator, INITIATOR_KINDS)),
     check("runs_lease_check", sql`${table.leaseFence} >= 0 and ((${table.leaseOwner} is null) = (${table.leaseUntil} is null))`),
     index("runs_expired_lease_idx").on(table.leaseUntil).where(sql`${table.status} = 'running' and ${table.leaseOwner} is not null`),
+    index("runs_startup_host_idx").on(table.startupHostId, table.leaseUntil).where(sql`${table.status} = 'running' and ${table.startupHostId} is not null`),
     index("runs_direct_queued_idx").on(table.createdAt, table.threadId, table.id).where(sql`${table.directDispatch} and ${table.status} = 'queued'`),
     index("runs_direct_running_idx").on(table.leaseUntil).where(sql`${table.directDispatch} and ${table.status} = 'running'`),
   ],

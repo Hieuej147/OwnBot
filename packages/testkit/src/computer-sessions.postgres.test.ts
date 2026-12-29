@@ -6,11 +6,12 @@ import { DockerSandboxProvider } from "@ownbot/adapters";
 import type { ComputerSessionLane } from "@ownbot/contracts";
 import {
   admitBotComputerSession, botComputerSessions, claimBotComputerForMaintenance, claimBotComputerForRemoval,
-  claimIdleBotComputers, claimRunLease, createRun, createThread, endBotComputerSession, getBotComputer,
-  putBotWebAccess, recordBotComputer, renewBotComputerSession, revokeUserAccess, startBootedBotComputerSession,
+  claimIdleBotComputers, claimRunLease, createBot, createRun, createThread, endBotComputerSession, getBotComputer, getProviderAccount, lockProviderAccount,
+  putBotWebAccess, recordBotComputer, renderRunDispatchMetrics, renewBotComputerSession, requestRunStop, revokeUserAccess, runs, startBootedBotComputerSession,
 } from "@ownbot/db";
 import { applyMigrationsBefore, createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { seedBot, seedDevUser } from "@ownbot/db/test-seed";
+import { captureLogs } from "@ownbot/runner/logging/memory-sink.ts";
 import { createSandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 
 const postgresTest = test.skipIf(process.env.VERIFY_DATABASE !== "1");
@@ -33,8 +34,8 @@ async function setup() {
   const { id: botId } = await seedBot(db, { userId });
   const scope = { userId, botId };
   const provider = new DockerSandboxProvider({ supervisorUrl: "http://127.0.0.1:4300", supervisorToken: "s".repeat(40) });
-  const boots = vi.spyOn(provider, "provision").mockImplementation(async ({ generation, join }) => ({
-    id: "fixture", botId, kind: "docker", generation, providerRef: "fixture", fresh: !join, sessionCapacity: 2,
+  const boots = vi.spyOn(provider, "provision").mockImplementation(async (request) => ({
+    id: "fixture", botId: request.botId, kind: "docker", generation: request.generation, providerRef: "fixture", fresh: !request.join, sessionCapacity: 2,
   }));
   const stops = vi.spyOn(provider, "stop").mockResolvedValue();
   vi.spyOn(provider, "prepare").mockResolvedValue();
@@ -44,6 +45,169 @@ async function setup() {
   const sessions = () => db.select().from(botComputerSessions).where(eq(botComputerSessions.botId, botId));
   return { db, scope, boots, stops, lifecycle, runScope, sessions };
 }
+
+postgresTest.each([
+  ["another OpenCode bot's chat", "interactive", true, "opencode"],
+  ["another Codex thread on the same bot", "interactive", false, "codex"],
+  ["a Claude task started by the chat", "background", false, "claude"],
+] as const)("%s waits for the direct provider account and continues after release", async (_label, lane, differentBot, provider) => {
+  const { db, scope, lifecycle, runScope, sessions } = await setup();
+  const botId = differentBot ? (await createBot(db, { userId: scope.userId, name: "Other bot" })).id : scope.botId;
+  const account = { userId: scope.userId, provider };
+  const direct = { hostAccount: true, agentProvider: account.provider };
+  const entered = gate();
+  const leave = gate();
+  const waiting = gate();
+  const first = lifecycle.run({ ...runScope("interactive"), ...direct }, permit, async () => {
+    entered.open();
+    await leave.wait;
+  });
+  await entered.wait;
+  const writerRefusals = () => Number(/^ownbot_admission_provider_writer_refusals_total (\d+)$/m.exec(renderRunDispatchMetrics())?.[1]);
+  const beforeWait = writerRefusals();
+  const logs = captureLogs();
+  onTestFinished(logs.restore);
+  const pendingScope = runScope(lane);
+  const second = lifecycle.run({ ...pendingScope, botId, ...direct, waitMs: 5_000,
+    onAdmissionWait: (active) => { if (active) waiting.open(); } }, permit, async () => "completed");
+  try {
+    expect(await Promise.race([waiting.wait.then(() => "waiting"), second.catch(() => "failed")])).toBe("waiting");
+    expect(writerRefusals()).toBeGreaterThan(beforeWait);
+    expect(logs.events).toContainEqual(expect.objectContaining({ event: "sandbox.admission_wait", runId: pendingScope.runId, reason: "provider_writer" }));
+    expect(await sessions()).toHaveLength(1);
+    if (differentBot) expect((await getBotComputer(db, { ...scope, botId }))?.state).not.toBe("booting");
+    expect((await getProviderAccount(db, account))?.writer).toBeTruthy();
+    leave.open();
+    await expect(second).resolves.toBe("completed");
+    expect(logs.events).toContainEqual(expect.objectContaining({ event: "sandbox.admission_wait_finished", runId: pendingScope.runId, outcome: "admitted" }));
+  } finally {
+    leave.open();
+    await Promise.allSettled([first, second]);
+  }
+  expect((await getProviderAccount(db, account))?.writer).toBeNull();
+});
+
+postgresTest("another provider and a gateway session can start while a direct account is held", async () => {
+  const { db, scope, lifecycle, runScope } = await setup();
+  const otherBot = await createBot(db, { userId: scope.userId, name: "Other bot" });
+  const entered = gate();
+  const leave = gate();
+  const direct = lifecycle.run({ ...runScope("interactive"), hostAccount: true, agentProvider: "codex" }, permit, async () => {
+    entered.open();
+    await leave.wait;
+  });
+  try {
+    await entered.wait;
+    const target = { ...runScope("interactive"), botId: otherBot.id, waitMs: 0 };
+    await expect(lifecycle.run({ ...target, hostAccount: true, agentProvider: "opencode" }, permit, async () => "other provider")).resolves.toBe("other provider");
+    await expect(lifecycle.run({ ...target, modelGateway: true, agentProvider: "codex" }, permit, async () => "gateway")).resolves.toBe("gateway");
+  } finally {
+    leave.open();
+    await Promise.allSettled([direct]);
+  }
+});
+
+postgresTest("a full computer does not reserve the provider account, and cancelling its waiter changes neither lease", async () => {
+  const { db, scope, lifecycle, runScope, sessions } = await setup();
+  const otherBot = await createBot(db, { userId: scope.userId, name: "Other bot" });
+  const account = { userId: scope.userId, provider: "opencode" as const };
+  const direct = { hostAccount: true, agentProvider: account.provider };
+  const enteredA = gate();
+  const enteredB = gate();
+  const leave = gate();
+  const occupying = [enteredA, enteredB].map((entered) => lifecycle.run(runScope("interactive"), permit, async () => {
+    entered.open();
+    await leave.wait;
+  }));
+  const waiting = gate();
+  const cancelled = new AbortController();
+  let blocked: Promise<void> | undefined;
+  try {
+    await Promise.all([enteredA.wait, enteredB.wait]);
+    blocked = lifecycle.run({ ...runScope("interactive"), ...direct, signal: cancelled.signal,
+      onAdmissionWait: (active) => { if (active) waiting.open(); } }, permit, async () => { throw new Error("Unexpected admission"); });
+    await Promise.race([waiting.wait, blocked]);
+    expect((await getProviderAccount(db, account))?.writer ?? null).toBeNull();
+    await expect(lifecycle.run({ ...runScope("interactive"), ...direct, botId: otherBot.id, waitMs: 0 }, permit, async () => "completed")).resolves.toBe("completed");
+    cancelled.abort();
+    await expect(blocked).rejects.toMatchObject({ name: "AbortError" });
+    expect(await sessions()).toHaveLength(2);
+    expect((await getProviderAccount(db, account))?.writer).toBeNull();
+  } finally {
+    cancelled.abort();
+    leave.open();
+    await Promise.allSettled([...occupying, blocked]);
+  }
+});
+
+postgresTest("provider sign-in does not hold a waiting turn's computer row", async () => {
+  const { db, scope, lifecycle, runScope } = await setup();
+  const account = { userId: scope.userId, provider: "opencode" as const };
+  const editing = gate();
+  const finishedEditing = gate();
+  const waiting = gate();
+  const signIn = db.transaction(async (tx) => {
+    await lockProviderAccount(tx, account, true);
+    editing.open();
+    await finishedEditing.wait;
+  });
+  await editing.wait;
+  const turn = lifecycle.run({ ...runScope("interactive"), hostAccount: true, agentProvider: account.provider,
+    onAdmissionWait: (active) => { if (active) waiting.open(); } }, permit, async () => "completed");
+  try {
+    expect(await Promise.race([waiting.wait.then(() => "waiting"), turn])).toBe("waiting");
+    await expect(lifecycle.run(runScope("operation"), permit, async () => "operation completed")).resolves.toBe("operation completed");
+    finishedEditing.open();
+    await expect(turn).resolves.toBe("completed");
+  } finally {
+    finishedEditing.open();
+    await Promise.allSettled([signIn, turn]);
+  }
+});
+
+postgresTest.each(["expired", "stopped"] as const)("a %s run in the provider queue never launches a CLI", async (reason) => {
+  const { db, scope, lifecycle, runScope, boots } = await setup();
+  const thread = await createThread(db, scope);
+  const { id: runId } = await createRun(db, { threadId: thread.id });
+  const runLease = await claimRunLease(db, { ...scope, threadId: thread.id, runId, owner: crypto.randomUUID(), durationMs: 60_000 });
+  if (!runLease || typeof runLease === "string") throw new Error("Could not claim the test run");
+  const entered = gate();
+  const leave = gate();
+  const waiting = gate();
+  const direct = { hostAccount: true, agentProvider: "opencode" };
+  const first = lifecycle.run({ ...runScope("interactive"), ...direct }, permit, async () => {
+    entered.open();
+    await leave.wait;
+  });
+  await entered.wait;
+  const second = lifecycle.run({ ...runScope("interactive"), ...direct, threadId: thread.id, runId, runLease,
+    onAdmissionWait: (active) => { if (active) waiting.open(); } }, permit, async () => { throw new Error("Unexpected launch"); });
+  try {
+    await Promise.race([waiting.wait, second]);
+    if (reason === "stopped") expect(await requestRunStop(db, { userId: scope.userId, threadId: thread.id, runId })).toBe("requested");
+    else await db.update(runs).set({ leaseUntil: sql`clock_timestamp() - interval '1 second'` }).where(eq(runs.id, runId));
+    leave.open();
+    await expect(second).rejects.toMatchObject({ name: reason === "stopped" ? "RunStopRequestedError" : "RunLeaseLostError" });
+    expect(boots).toHaveBeenCalledOnce();
+  } finally {
+    leave.open();
+    await Promise.allSettled([first, second]);
+  }
+});
+
+postgresTest.each([true, false])("an unconfirmed exit releases the writer only if the computer confirms stop (%s)", async (canStop) => {
+  const { db, scope, lifecycle, runScope, stops } = await setup();
+  const account = { userId: scope.userId, provider: "opencode" as const };
+  if (!canStop) stops.mockRejectedValueOnce(new Error("Supervisor unavailable"));
+  let writer: string | null | undefined;
+  await lifecycle.run({ ...runScope("interactive"), hostAccount: true, agentProvider: account.provider }, permit, async (session) => {
+    writer = (await getProviderAccount(db, account))?.writer;
+    expect(writer).toBeTruthy();
+    session.markUnconfirmed();
+  });
+  expect(stops).toHaveBeenCalledOnce();
+  expect((await getProviderAccount(db, account))?.writer).toBe(canStop ? null : writer);
+});
 
 postgresTest("boot transfers the hold atomically, then a chat completes alongside background work", async () => {
   const { db, scope, boots, lifecycle, runScope, sessions } = await setup();

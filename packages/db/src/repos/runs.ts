@@ -86,7 +86,9 @@ export async function transitionRun(
 ): Promise<TransitionRunResult> {
   const where = and(eq(runs.threadId, input.threadId), eq(runs.id, input.runId));
   const [run] = await db.update(runs)
-    .set({ status: input.to, finishedAt: input.finishedAt ?? null, ...(input.to === "running" || input.to === "leased" ? {} : { leaseOwner: null, leaseUntil: null }) })
+    .set({ status: input.to, finishedAt: input.finishedAt ?? null,
+      ...(input.to === "running" || input.to === "leased" ? {} : { leaseOwner: null, leaseUntil: null, startupHostId: null }),
+    })
     .where(and(where, inArray(runs.status, [...input.from]))).returning();
   if (run) return { ok: true, run };
   const [current] = await db.select({ status: runs.status }).from(runs).where(where).limit(1);

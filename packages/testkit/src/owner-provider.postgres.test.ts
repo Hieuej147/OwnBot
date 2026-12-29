@@ -3,7 +3,7 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { expect, test, vi } from "vitest";
 import {
   changeSharedProviderQuota, listSharedProviderUsage, updateHostMemberProvider, answerCliApproval, auditEvents, authorizeOwnerProviderRun, changeOwnerProviderGrant, createSchedule, fireScheduleNow, getRunForThreadUser, insertPolicyRule, jobOutbox, loadExecutionIntent, loadRunEventsThrough, providerAccounts, botComputers, botComputerSessions, claimRunLease, createBot, createThread, hostBotGrants, listOwnerProviderUsage,
-  markInteractiveExecutionStarted, setProviderNativeToolMode, runs, threads, users, type Db, type OwnerProviderRunScope,
+  markRunExecutionStarted, setProviderNativeToolMode, runs, threads, users, type Db, type OwnerProviderRunScope,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { z } from "zod";
@@ -59,7 +59,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each([
       const scope = await queue();
       const lease = await claimRunLease(db, { ...scope, owner: crypto.randomUUID(), durationMs: 60_000, maxInteractive: 10 });
       if (!lease || typeof lease === "string") throw new Error("Run claim failed");
-      await markInteractiveExecutionStarted(db, lease);
+      await markRunExecutionStarted(db, lease);
       const sessionId = crypto.randomUUID();
       await db.insert(botComputerSessions).values({ id: sessionId, userId: member, botId: bot.id, runId: scope.runId,
         generation: 1, fence: 1, lane: "interactive", leaseUntil: new Date(Date.now() + 60_000), createdAt: new Date() });
@@ -312,7 +312,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["opencode", "copilot"] as
       const scope = await queue();
       const lease = await claimRunLease(db, { ...scope, owner: crypto.randomUUID(), durationMs: 60_000, maxInteractive: 10 });
       if (!lease || typeof lease === "string") throw new Error("Run claim failed");
-      await markInteractiveExecutionStarted(db, lease);
+      await markRunExecutionStarted(db, lease);
       const sessionId = crypto.randomUUID();
       await db.insert(botComputerSessions).values({ id: sessionId, userId, botId: bot.id, runId: scope.runId,
         generation: 1, fence: 1, lane: "interactive", leaseUntil: new Date(Date.now() + 60_000), createdAt: new Date() });

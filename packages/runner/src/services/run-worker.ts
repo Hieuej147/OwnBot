@@ -1,13 +1,11 @@
-import { readFileSync } from "node:fs";
-import { getHeapStatistics } from "node:v8";
 import { userComputerForRun, type UserComputerGateway } from "./user-computer-gateway.ts";
-import { ATTACHMENTS_MAX_COUNT, DEFAULT_MEMBER_FILE_MAX_BYTES, RunScopeSchema, usesUserComputerScreenControl, type Attachment, type RunScope, type UserComputerRun } from "@ownbot/contracts";
+import { ATTACHMENTS_MAX_COUNT, RunScopeSchema, usesUserComputerScreenControl, type Attachment, type RunScope, type UserComputerRun } from "@ownbot/contracts";
 import { eligibleUserComputerRun, isDirectUserComputerGroupTurn, listUserComputers, dispatchTaskContinuation, dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
 import type { BackgroundJobHandlers, JobWorkerHost, SecretStore } from "@ownbot/adapter-kit";
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
 import { nextRoutineRun, ROUTINE_MIN_INTERVAL_MS } from "./schedule-timing.ts";
-import { ACTOR_REVOKED_CHANNEL, INTERACTIVE_RUN_CHANNEL, RUN_STOP_CHANNEL, listQueuedInteractiveRuns, markInteractiveExecutionStarted, getAccessibleBot, getHostOwnerId, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, pinPersonalGatewayIntent, getReadyPersonalGatewayRevision, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
+import { ACTOR_REVOKED_CHANNEL, INTERACTIVE_RUN_CHANNEL, RUN_STOP_CHANNEL, listQueuedInteractiveRuns, getAccessibleBot, getHostOwnerId, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, pinPersonalGatewayIntent, getReadyPersonalGatewayRevision, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
 import { env } from "../env.ts";
 import { startClaimedRun, type RunExecutorDeps } from "../executor/run-executor.ts";
 import { admitRun, wakeCommittedInteractiveRun } from "../executor/admit-run.ts";
@@ -28,27 +26,11 @@ import { createRunPreviewPublisher } from "./run-preview-notifications.ts";
 import { taskNoticeContext } from "../executor/task-context.ts";
 import { modelGatewayDeployment } from "../executor/model-gateway.ts";
 import { resolveProviderAccess } from "../executor/provider-access.ts";
+import { createInteractiveAdmission, sampleWorkerMemory } from "./interactive-admission.ts";
+import { createStartupAdmission } from "./startup-admission.ts";
+import type { RunStartupAdmission } from "@ownbot/db";
 
-// Allow room for an attachment and its decoding and copying during startup.
-const INTERACTIVE_MEMORY_RESERVE = DEFAULT_MEMBER_FILE_MAX_BYTES * 4;
-
-function hasPhysicalMemory(): boolean {
-  const available = process.availableMemory();
-  if (available > INTERACTIVE_MEMORY_RESERVE) return true;
-  if (!process.constrainedMemory()) return false;
-  // A cgroup v2 limit counts inactive file cache that the kernel can reclaim.
-  try {
-    const group = /^0::(\/.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1];
-    if (!group) return false;
-    const memory = readFileSync(`/sys/fs/cgroup${group === "/" ? "" : group}/memory.stat`, "utf8");
-    const inactiveFile = Number(/^inactive_file (\d+)$/m.exec(memory)?.[1] ?? 0);
-    return available + inactiveFile > INTERACTIVE_MEMORY_RESERVE;
-  } catch {
-    return false;
-  }
-}
-
-export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; host: JobWorkerHost; listen?: SubscribeRunEvents; owner?: string; shortCall?: ProviderShortCall; messagingDeliver?: BackgroundJobHandlers["messaging.deliver"]; abortMessagingForActor?: (userId: string) => void; memoryEmbedder?: MemoryEmbedder; userComputers?: UserComputerGateway; remoteSecrets?: Pick<SecretStore, "load"> }) {
+export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; host: JobWorkerHost; listen?: SubscribeRunEvents; owner?: string; shortCall?: ProviderShortCall; messagingDeliver?: BackgroundJobHandlers["messaging.deliver"]; abortMessagingForActor?: (userId: string) => void; memoryEmbedder?: MemoryEmbedder; userComputers?: UserComputerGateway; remoteSecrets?: Pick<SecretStore, "load"> }, startupOverride?: RunStartupAdmission) {
   const owner = deps.owner ?? crypto.randomUUID();
   const leaseMs = 30_000;
   const active = new Map<string, { userId: string; check(): Promise<void> }>();
@@ -58,12 +40,13 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
   let recovering: Promise<unknown> | undefined;
   let stopping = false;
   const interactive = new Map<string, Promise<void>>();
+  const memory = createStartupAdmission(owner);
+  const startup = startupOverride ?? memory;
+  const admission = createInteractiveAdmission(env.maxInteractiveRuns, sampleWorkerMemory, memory.observeWorkerMemory);
   const reportRecoveryFailure = () => logEvent({ event: "queue.reconcile_failed" });
 
   function hasInteractiveCapacity(): boolean {
-    if (stopping || interactive.size >= env.maxInteractiveRuns) return false;
-    const heap = getHeapStatistics();
-    return heap.heap_size_limit - heap.used_heap_size > INTERACTIVE_MEMORY_RESERVE && hasPhysicalMemory();
+    return admission.hasCapacity(interactive.size, stopping);
   }
 
   function wakeRun(scope: RunScope): Promise<void> {
@@ -99,9 +82,10 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
   })().finally(() => { recovering = undefined; });
   async function execute(scope: RunScope, receipt?: Parameters<BackgroundJobHandlers["run.continue"]>[1]): Promise<void> {
     const renewInterval = leaseMs / 3;
-    let renewAt = performance.now() + renewInterval;
+    const claimStartedAt = performance.now();
+    let renewAt = claimStartedAt + renewInterval;
     const lease = await claimRunLease(deps.db, {
-      ...scope, owner, durationMs: leaseMs, receipt, maxConcurrent: receipt ? env.routines.maxConcurrent : undefined,
+      ...scope, owner, durationMs: leaseMs, receipt, startup, trackRuntimeStart: true, maxConcurrent: receipt ? env.routines.maxConcurrent : undefined,
       maxInteractive: receipt ? undefined : env.maxInteractiveRuns,
     });
     if (lease === "busy") return;
@@ -120,13 +104,41 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
     if (deployment !== undefined) await pinPersonalGatewayIntent(deps.db, lease, intent, deployment);
     if (receipt) await markRoutineExecutionStarted(deps.db, lease);
     let checking: Promise<void> | undefined;
+    let monitorClosed = false;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    const stopRun = (reason: "stop" | "shutdown") => {
+      if (monitorClosed) return;
+      monitorClosed = true;
+      clearTimeout(expiryTimer);
+      deps.runs.stop({ ...scope, reason });
+    };
+    const armExpiry = (requestedAt: number) => {
+      clearTimeout(expiryTimer);
+      // Measure from before the DB request, so a slow or hung response never extends local authority.
+      expiryTimer = setTimeout(() => stopRun("shutdown"), Math.max(0, requestedAt + leaseMs - performance.now()));
+      expiryTimer.unref();
+    };
     const check = () => checking ??= (async () => {
+      if (monitorClosed) return;
+      const requestedAt = performance.now();
+      const renew = requestedAt >= renewAt;
+      let state: Awaited<ReturnType<typeof readRunLease>>;
       try {
-        const now = performance.now();
-        const renew = now >= renewAt;
-        const state = renew ? await heartbeatRunLease(deps.db, lease, leaseMs) : await readRunLease(deps.db, lease);
-        if (renew) renewAt = now + renewInterval;
-        const bot = state && await getAccessibleBot(deps.db, { userId: scope.userId, botId: thread.botId });
+        state = renew ? await heartbeatRunLease(deps.db, lease, leaseMs) : await readRunLease(deps.db, lease);
+      } catch {
+        // Retry a failed observation within the confirmed lease. Effects still require a fresh fence.
+        if (!monitorClosed) logEvent({ event: "run.lease_check_failed", runId: scope.runId, threadId: scope.threadId, operation: renew ? "renew" : "read" });
+        return;
+      }
+      if (monitorClosed) return;
+      if (!state) return stopRun("shutdown");
+      if (state.stopRequested) return stopRun("stop");
+      if (renew) {
+        renewAt = requestedAt + renewInterval;
+        armExpiry(requestedAt);
+      }
+      try {
+        const bot = await getAccessibleBot(deps.db, { userId: scope.userId, botId: thread.botId });
         const provider = intent.bot.provider;
         const personal = intent.bot.personalProvider;
         const personalGateway = personal?.mode === "personal_gateway";
@@ -139,19 +151,16 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
             restricted: bot.memberPrivate || bot.memberEdited || intent.bot.memberEdited,
           })
           : undefined;
-        if (!state || state.stopRequested || !bot || bot.archivedAt ||
+        if (!bot || bot.archivedAt ||
             (personalGateway ? !personalValid : hostOwner && access !== "host" && access !== "shared" && access !== "own_sign_in" && access !== "owner_subscription" && access !== "owner_api_key")) {
-          deps.runs.stop({ ...scope, reason: state ? "stop" : "shutdown" });
+          stopRun("stop");
         }
       } catch {
-        // An uncertain heartbeat never grants permission to keep calling providers.
-        deps.runs.stop({ ...scope, reason: "shutdown" });
+        stopRun("shutdown");
       }
     })().finally(() => { checking = undefined; });
     const key = `${scope.threadId}:${scope.runId}`;
-    active.set(key, { userId: scope.userId, check });
-    const timer = setInterval(() => { void check(); }, receipt ? 500 : 5_000);
-    timer.unref();
+    let timer: ReturnType<typeof setInterval> | undefined;
     const titleThread = createThreadTitler({
       db: deps.db, runtime: deps.runtime, shortCall: deps.shortCall,
       verify: () => withCompletedRunFence(deps.db, lease, async () => {}),
@@ -179,7 +188,6 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
           }) satisfies typeof gateway.request,
         },
       } : undefined;
-      if (!receipt) await markInteractiveExecutionStarted(deps.db, lease);
       const running = startClaimedRun({
         ...deps, lease, titleThread, userComputer, semanticMemoryEnabled: deps.memoryEmbedder !== undefined,
         ...(previews ? { publishPreview: previews.publish } : {}),
@@ -193,9 +201,15 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
         vaultResult: intent.vaultResult,
         surfaceAction: intent.surfaceAction,
       }, intent.resumed, intent.remote);
+      active.set(key, { userId: scope.userId, check });
+      timer = setInterval(() => { void check(); }, receipt ? 500 : 5_000);
+      timer.unref();
+      armExpiry(claimStartedAt);
       if (!receipt) void check();
       await running;
     } finally {
+      monitorClosed = true;
+      clearTimeout(expiryTimer);
       clearInterval(timer); active.delete(key);
       if (screenComputerId && deps.userComputers) {
         try {
@@ -204,7 +218,6 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
           }
         } catch { /* The API also monitors run eligibility. */ }
       }
-      await checking;
     }
     if (receipt) await retireBackgroundJob(deps.db, receipt);
   }
@@ -310,6 +323,7 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
   };
   return {
     handlers, wakeRun,
+    renderAdmissionMetrics: () => admission.renderMetrics(interactive.size, stopping),
     async userComputerForRun(scope: UserComputerRun) {
       const intent = await loadExecutionIntent(deps.db, scope);
       return deps.userComputers && intent ? userComputerForRun(deps.userComputers, scope, intent) : undefined;
