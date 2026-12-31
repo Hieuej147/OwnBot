@@ -108,9 +108,13 @@ export type RemoteAgentTestBody = z.infer<typeof RemoteAgentTestBodySchema>;
 export const REMOTE_AGENT_TEST_FAILURES = [
   "timeout", "unreachable", "unauthorized", "http_error", "not_agui", "broken", "secret_unavailable",
 ] as const;
+/** Text an agent reports about itself: one line with no control or direction-changing characters. */
+const plainText = (max: number) => z.string().min(1).max(max)
+  .refine((value) => !/[\p{Cc}\p{Bidi_Control}]/u.test(value), "plain text without control characters");
+
 export const RemoteAgentIdentitySchema = z.object({
-  name: z.string().min(1).max(BOT_NAME_MAX_LENGTH).optional(),
-  description: z.string().min(1).max(BOT_DESCRIPTION_MAX_LENGTH).optional(),
+  name: plainText(BOT_NAME_MAX_LENGTH).optional(),
+  description: plainText(BOT_DESCRIPTION_MAX_LENGTH).optional(),
   version: z.string().min(1).max(64).optional(),
   hostTools: z.array(z.string().min(1).max(64)).max(32).optional(),
 }).strict();

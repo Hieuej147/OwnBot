@@ -1,9 +1,9 @@
 import { BOT_DESCRIPTION_MAX_LENGTH, BOT_INSTRUCTIONS_MAX_LENGTH, BOT_NAME_MAX_LENGTH, BOT_TITLE_MAX_LENGTH, BusyMessageModeSchema, CLI_APPROVAL_LIMIT,
-  PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, type ProviderId, type RemoteAgentIdentity } from "@ownbot/contracts";
+  PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, type ProviderId } from "@ownbot/contracts";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { testRemoteAgent } from "../../lib/bots/api";
-import { agentProblem, botProviderOptions, type BotForm } from "../../lib/bots/form";
+import { agentProblem, botProviderOptions, type AgentTest, type BotForm } from "../../lib/bots/form";
 import { useBotProviders, useMember, useModels, useRefreshModels } from "../../lib/bots/queries";
 import { useSession } from "../../lib/session/session";
 import { useRole } from "../../lib/settings/queries";
@@ -28,13 +28,13 @@ export function InstructionFields({ form, disabled, update, lines }: FieldsProps
     maxLength={BOT_INSTRUCTIONS_MAX_LENGTH} onChangeText={(instructions) => update({ instructions })} />;
 }
 
-export function RuntimeFields({ form, disabled, update, creating, locked, savedProvider, botId, keyText, setKeyText, keySaved, onIdentity }: FieldsProps & {
+export function RuntimeFields({ form, disabled, update, creating, locked, savedProvider, botId, keyText, setKeyText, keySaved, onPassed }: FieldsProps & {
   creating: boolean;
   /** The runtime of a granted bot is controlled by its owner. */
   locked: boolean;
   savedProvider?: ProviderId | null;
   botId?: string; keyText: string; setKeyText: (value: string) => void; keySaved: boolean;
-  onIdentity?: ((identity: RemoteAgentIdentity, address: string) => void) | undefined;
+  onPassed?: ((test: AgentTest) => void) | undefined;
 }) {
   const member = useMember();
   const owner = useRole() === "owner";
@@ -60,7 +60,7 @@ export function RuntimeFields({ form, disabled, update, creating, locked, savedP
     {!locked && !member && <SelectField label="Runs on" testID="bot-runtime" value={form.kind} disabled={disabled} onChange={(kind) => update({ kind })}
       options={[{ value: "cli", label: "Provider CLI" }, { value: "agui_remote", label: "External AG-UI agent" }]} />}
     {remote ? !locked && !member && <RemoteFields form={form} disabled={disabled} update={update} botId={botId}
-      keyText={keyText} setKeyText={setKeyText} keySaved={keySaved} onIdentity={creating ? onIdentity : undefined} /> : <>
+      keyText={keyText} setKeyText={setKeyText} keySaved={keySaved} onPassed={creating ? onPassed : undefined} /> : <>
       {!locked && <SelectField label="Provider" testID="bot-provider" value={selectedProvider} disabled={disabled || (creating && !providers.data?.length)}
         options={listed}
         error={(creating || !owner) && providers.isError ? "Could not load providers. Check your connection." : undefined}
@@ -101,18 +101,19 @@ export function BehaviorFields({ form, disabled, update }: FieldsProps) {
   </>;
 }
 
-function RemoteFields({ form, disabled, update, botId, keyText, setKeyText, keySaved, onIdentity }: FieldsProps & {
+function RemoteFields({ form, disabled, update, botId, keyText, setKeyText, keySaved, onPassed }: FieldsProps & {
   botId: string | undefined; keyText: string; setKeyText: (value: string) => void; keySaved: boolean;
-  onIdentity?: ((identity: RemoteAgentIdentity, address: string) => void) | undefined;
+  onPassed?: ((test: AgentTest) => void) | undefined;
 }) {
   const { request } = useSession();
   const [test, setTest] = useState<{ ok?: boolean; text: string }>();
   async function check() {
     setTest({ text: "Testing…" });
+    const tested = { endpointUrl: form.endpointUrl.trim(), secretHeader: form.secretHeader, keyText };
     try {
-      const result = await testRemoteAgent(request, { endpointUrl: form.endpointUrl.trim(), ...(botId ? { botId } : {}),
+      const result = await testRemoteAgent(request, { endpointUrl: tested.endpointUrl, ...(botId ? { botId } : {}),
         ...(keyText ? { credential: { header: form.secretHeader.trim(), value: keyText } } : {}) });
-      if (result.ok && result.identity) onIdentity?.(result.identity, form.endpointUrl.trim());
+      if (result.ok) onPassed?.({ ...tested, identity: result.identity });
       setTest(result.ok ? { ok: true, text: "The agent answered." } : { ok: false, text: agentProblem(result.reason) });
     } catch { setTest({ ok: false, text: "Could not test the connection. Check your connection and try again." }); }
   }

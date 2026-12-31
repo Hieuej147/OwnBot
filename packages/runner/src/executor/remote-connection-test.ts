@@ -49,7 +49,19 @@ const INFO_TIMEOUT_MS = 3_000;
 const capabilities = z.object({
   identity: z.object({ name: z.string().optional(), description: z.string().optional(), version: z.string().optional() }).optional(),
   custom: z.object({ ownbot: z.object({ hostTools: z.array(z.string()).optional() }).optional() }).optional(),
+  // A CopilotKit runtime's info lists its agents by id (RuntimeInfo.agents).
+  agents: z.record(z.string(), z.unknown()).optional(),
 });
+const listedAgent = z.object({ name: z.string().optional(), description: z.string().optional() });
+
+/** The runtime's only agent, or the one whose id is a segment of the endpoint path. */
+function runtimeAgent(url: URL, agents: Record<string, unknown> | undefined) {
+  const entries = Object.entries(agents ?? {});
+  const segments = url.pathname.split("/");
+  const listed = entries.length === 1 ? entries[0]?.[1] : entries.find(([id]) => id !== "" && segments.includes(id))?.[1];
+  const parsed = listedAgent.safeParse(listed);
+  return parsed.success ? parsed.data : undefined;
+}
 
 function cleanText(value: string | undefined, limit: number, credential?: RemoteAgentCredential) {
   if (!value) return undefined;
@@ -79,9 +91,11 @@ async function readIdentity(url: URL, allowPrivate: boolean, credential?: Remote
     for await (const chunk of response.body) body += decoder.decode(chunk, { stream: true });
     const parsed = capabilities.safeParse(JSON.parse(body + decoder.decode()));
     if (!parsed.success) return undefined;
-    const { identity, custom } = parsed.data;
-    const name = cleanText(identity?.name, BOT_NAME_MAX_LENGTH, credential);
-    const description = cleanText(identity?.description, BOT_DESCRIPTION_MAX_LENGTH, credential);
+    const { identity, custom, agents } = parsed.data;
+    // The agent's own AG-UI identity wins; a runtime's agent list only fills in when it has none.
+    const named = identity?.name || identity?.description ? identity : runtimeAgent(url, agents);
+    const name = cleanText(named?.name, BOT_NAME_MAX_LENGTH, credential);
+    const description = cleanText(named?.description, BOT_DESCRIPTION_MAX_LENGTH, credential);
     const version = cleanText(identity?.version, 64, credential);
     const hostTools = [...new Set(custom?.ownbot?.hostTools?.map((tool) => cleanText(tool, 64, credential))
       .filter((tool): tool is string => tool !== undefined))].slice(0, 32);

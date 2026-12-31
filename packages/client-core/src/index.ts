@@ -48,3 +48,4 @@ export * from "./trace-timing.ts";
 export * from "./tool-app.ts";
 export * from "./browser-activity.ts";
 export * from "./live-tool-errors.ts";
+export * from "./remote-agent-profile.ts";

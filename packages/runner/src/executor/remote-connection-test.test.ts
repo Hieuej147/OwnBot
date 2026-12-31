@@ -133,3 +133,43 @@ describe("bot credential at dial time", () => {
     expect(outbound).toEqual([expect.objectContaining({ type: "RUN_ERROR", code: "refused" })]);
   });
 });
+
+describe("connection test identity from GET /info", () => {
+  async function identityFrom(info: Awaited<ReturnType<typeof guardedRequest>> | Error, endpointUrl = `${origin}/agent/`) {
+    const request = vi.mocked(guardedRequest).mockReset().mockResolvedValueOnce(stream([data(started), data({ type: "RUN_FINISHED" })]));
+    if (info instanceof Error) request.mockRejectedValueOnce(info);
+    else request.mockResolvedValueOnce(info);
+    const result = await testRemoteAgentConnection({ endpointUrl, settings: envSettings });
+    expect(result.ok).toBe(true);
+    return result.ok ? result.identity : undefined;
+  }
+
+  test("a missing, malformed, oversized or failing /info leaves a passing test without identity", async () => {
+    expect(await identityFrom(stream(["not found"], 404))).toBeUndefined();
+    expect(await identityFrom(stream(["{\"identity\":"]))).toBeUndefined();
+    expect(await identityFrom(stream([JSON.stringify({ identity: { name: 42 } })]))).toBeUndefined();
+    expect(await identityFrom(new GuardedHttpError("too_large"))).toBeUndefined();
+    expect(await identityFrom(new GuardedHttpError("connect_timeout"))).toBeUndefined();
+  });
+
+  test("names with control characters, markup or the credential come back as plain text", async () => {
+    expect(await identityFrom(stream([JSON.stringify({ identity: { name: "\u0007Bell\u0000 Agent\u2066", description: "Uses env_credential_value <i>daily</i>" } })])))
+      .toEqual({ name: "Bell Agent", description: "Uses daily" });
+    expect(await identityFrom(stream([JSON.stringify({ identity: { name: "\u0000\n<b></b>" } })]))).toBeUndefined();
+  });
+
+  test("reads a CopilotKit runtime info agent when it is the only one or its key is in the endpoint path", async () => {
+    const agent = (name: string) => ({ name, className: "LangGraphAgent", description: `${name} helps.` });
+    expect(await identityFrom(stream([JSON.stringify({ version: "1.50.0", agents: { ledger: agent("Ledger") } })])))
+      .toEqual({ name: "Ledger", description: "Ledger helps." });
+    const agents = { ledger: agent("Ledger"), travel: agent("Travel") };
+    expect(await identityFrom(stream([JSON.stringify({ version: "1.50.0", agents })]), `${origin}/agent/travel`))
+      .toEqual({ name: "Travel", description: "Travel helps." });
+    expect(await identityFrom(stream([JSON.stringify({ version: "1.50.0", agents })]))).toBeUndefined();
+  });
+
+  test("the agent's own AG-UI identity wins over a runtime info agent", async () => {
+    expect(await identityFrom(stream([JSON.stringify({ identity: { name: "Own" }, agents: { a: { name: "Listed", description: "" } } })])))
+      .toEqual({ name: "Own" });
+  });
+});
