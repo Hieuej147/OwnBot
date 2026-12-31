@@ -1,7 +1,7 @@
 import { ReadableStream } from "node:stream/web";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { SSEClientTransport, SseError } from "@modelcontextprotocol/sdk/client/sse.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { ActionPermit, ConnectorCall, ConnectorContext, ConnectorProvider, ConnectorResult, ConnectorTool, SecretStore } from "@ownbot/adapter-kit";
 import { classifyAddress, hostAddress } from "./address.ts";
@@ -151,10 +151,28 @@ export function checkMcpEndpoint(raw: string, settings: Pick<McpSettings, "origi
 }
 
 class McpUnusableError extends Error {
-  constructor(readonly failure: McpFailure) {
+  /** `answer`: what the server itself replied (a protocol or HTTP error), redacted and cut, for the bot only. */
+  constructor(readonly failure: McpFailure, readonly answer?: string) {
     super(`mcp server unusable: ${failure}`);
     this.name = "McpUnusableError";
   }
+}
+
+const SERVER_ANSWER_MAX_CHARS = 8192;
+/** The SSE transport reports an HTTP error status of a POST as a plain Error. */
+const SSE_POST_ERROR = /^Error POSTing to endpoint \(HTTP \d{3}\): /;
+
+/**
+ * The server's own reply in a failed request, as the SDK words it: a JSON-RPC error with its data, or an
+ * HTTP error status with the body. Failures of OwnBot's guard or of the SDK itself are not replies.
+ */
+function serverAnswer(error: unknown): string | undefined {
+  if (error instanceof McpError) return error.data === undefined ? error.message : `${error.message} ${JSON.stringify(error.data)}`;
+  // These keep the HTTP status in `code`, not in the text.
+  if (error instanceof StreamableHTTPError || error instanceof SseError) {
+    return typeof error.code === "number" && error.code >= 100 ? `HTTP ${error.code}: ${error.message}` : error.message;
+  }
+  return error instanceof Error && SSE_POST_ERROR.test(error.message) ? error.message : undefined;
 }
 
 const namespacedName = (slug: string, tool: string) => `mcp__${slug}__${tool}`;
@@ -310,7 +328,10 @@ async function withClient<T>(
     if (deadline.aborted || (error instanceof McpError && error.code === ErrorCode.RequestTimeout)) {
       throw new McpUnusableError("timeout");
     }
-    throw new McpUnusableError("protocol_error");
+    // Redacted whole before the cut, so no part of the credential is left at the edge.
+    const answer = serverAnswer(error);
+    throw new McpUnusableError("protocol_error",
+      answer === undefined ? undefined : Array.from(createRedact(credential)(answer)).slice(0, SERVER_ANSWER_MAX_CHARS).join(""));
   } finally {
     if (transport instanceof StreamableHTTPClientTransport && !context.signal.aborted) {
       signal = AbortSignal.any([context.signal, AbortSignal.timeout(TERMINATE_TIMEOUT_MS)]);
@@ -446,7 +467,8 @@ export function createMcpConnector(options: McpConnectorOptions): ConnectorProvi
         });
       } catch (error) {
         context.signal.throwIfAborted();
-        return { ok: false, message: `mcp call failed: ${error instanceof McpUnusableError ? error.failure : "protocol_error"}` };
+        // The server's own error is what the bot can act on (ask for less, fix an argument); OwnBot's code otherwise.
+        return { ok: false, message: `mcp call failed: ${error instanceof McpUnusableError ? error.answer ?? error.failure : "protocol_error"}` };
       }
     },
   };

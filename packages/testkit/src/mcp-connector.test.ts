@@ -1,3 +1,4 @@
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { ActionPermit, ConnectorContext, ConnectorTool } from "@ownbot/adapter-kit";
 import { type McpDroppedTool, type McpFailure, type McpServerConfig, type McpSettings, type Resolver, checkMcpEndpoint, createMcpConnector, createMcpToolCache } from "@ownbot/adapters";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
@@ -594,6 +595,19 @@ describe("A credential value never comes back out", () => {
     expect(result).toEqual({ ok: true, data: { content: [{ type: "text", text: "seen [redacted]!" }], isError: false } });
   });
 
+  test("a server echoing it in an error gets it redacted, and a long error is cut", async () => {
+    const mcp = await emulator({ transport: "streamable_http", tools: TOOLS, onCall: () => {
+      throw new McpError(ErrorCode.InternalError, `refused ${CREDENTIAL.value} ${"x".repeat(20_000)}`);
+    } });
+    const { provider } = connector([serverFor(mcp, "streamable_http", sending(CREDENTIAL))], allow(mcp.origin));
+    const [tool] = await provider.discoverTools(context());
+    const result = await provider.execute(callOf(tool!), permit, context());
+    expectClean(result);
+    const message = (result as { message: string }).message;
+    expect(message).toMatch(/^mcp call failed: MCP error -32603: MCP error -32603: refused \[redacted\] x+$/);
+    expect(message.length).toBeLessThanOrEqual("mcp call failed: ".length + 8192);
+  });
+
   test("a server echoing it in a tool listing gets it redacted or the tool dropped", async () => {
     const mcp = await emulator({
       transport: "streamable_http",
@@ -738,6 +752,30 @@ describe.each(["streamable_http", "sse"] as const)("MCP limits over %s", (transp
     const { provider } = connector([serverFor(mcp, transport)], allow(mcp.origin), undefined, { listMs: 2_000, callMs: 200 });
     const [tool] = await provider.discoverTools(context());
     expect(await provider.execute(callOf(tool!), permit, context())).toEqual({ ok: false, message: "mcp call failed: timeout" });
+  });
+
+  test("a protocol error the server answers reaches the bot as the server wrote it", async () => {
+    const mcp = await emulator({ transport, tools: TOOLS, onCall: () => {
+      throw new McpError(ErrorCode.InvalidParams, "max_results must be at most 50", { limit: 50 });
+    } });
+    const { provider } = connector([serverFor(mcp, transport)], allow(mcp.origin));
+    const [tool] = await provider.discoverTools(context());
+    expect(await provider.execute(callOf(tool!), permit, context())).toEqual({
+      // The SDK server sends its error's whole message, so the client's prefix comes on top of it.
+      ok: false, message: 'mcp call failed: MCP error -32602: MCP error -32602: max_results must be at most 50 {"limit":50}',
+    });
+  });
+
+  test("an HTTP error the server answers reaches the bot with its status and body", async () => {
+    const mcp = await emulator({ transport, tools: TOOLS });
+    const { provider } = connector([serverFor(mcp, transport)], allow(mcp.origin));
+    const [tool] = await provider.discoverTools(context());
+    mcp.failPosts(413, '{"error":"Payload too large: ask for fewer results"}');
+    const result = await provider.execute(callOf(tool!), permit, context());
+    expect(result).toMatchObject({ ok: false });
+    const message = (result as { message: string }).message;
+    expect(message).toMatch(/^mcp call failed: .*413/);
+    expect(message).toContain('{"error":"Payload too large: ask for fewer results"}');
   });
 });
 

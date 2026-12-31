@@ -1,6 +1,6 @@
 # Integrations
 
-Use connections to expose selected tools to a provider CLI bot or a remote agent. OwnBot makes each call, so a remote agent never receives the connection's credentials. It finds these tools through `tool_search`. The connection decides which credentials and calls are available. OwnBot policy decides whether each call can run.
+Use connections to expose selected tools to a provider CLI bot or a remote agent. OwnBot makes each call, so a remote agent never receives the connection's credentials. It finds these tools through `tool_search`. The connection decides which credentials and calls are available. OwnBot policy decides whether each call can run. When an MCP server or Composio rejects a call, the bot receives the provider's own error text with its status or protocol code, up to 8,192 characters, so it can correct the call. OwnBot masks the connection's credential and the Composio key and account ID in that text.
 
 ## Add an MCP server
 

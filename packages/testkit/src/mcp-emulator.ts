@@ -37,6 +37,8 @@ export interface McpEmulator {
   listCount(): number;
   /** From now on every request is answered with this redirect. */
   redirectAll(location: string, status?: number): void;
+  /** From now on every POST is answered with this status and JSON body. */
+  failPosts(status: number, body: string): void;
   /** Sessions a client ended with DELETE. */
   terminatedSessions: string[];
   close(): Promise<void>;
@@ -52,6 +54,7 @@ export async function startMcpEmulator(options: McpEmulatorOptions): Promise<Mcp
   const streamable = new Map<string, StreamableHTTPServerTransport>();
   const sse = new Map<string, SSEServerTransport>();
   let redirect: { location: string; status: number } | undefined;
+  let postFailure: { status: number; body: string } | undefined;
   let lists = 0;
 
   const newServer = () => {
@@ -115,6 +118,10 @@ export async function startMcpEmulator(options: McpEmulatorOptions): Promise<Mcp
       response.writeHead(redirect.status, { location: redirect.location }).end();
       return;
     }
+    if (postFailure && request.method === "POST") {
+      response.writeHead(postFailure.status, { "content-type": "application/json" }).end(postFailure.body);
+      return;
+    }
     const handled = options.transport === "sse" ? handleSse(request, response, url) : handleStreamable(request, response);
     handled.catch(() => {
       if (!response.headersSent) response.writeHead(500);
@@ -133,6 +140,9 @@ export async function startMcpEmulator(options: McpEmulatorOptions): Promise<Mcp
     terminatedSessions,
     redirectAll: (location, status = 307) => {
       redirect = { location, status };
+    },
+    failPosts: (status, body) => {
+      postFailure = { status, body };
     },
     close: async () => {
       await Promise.allSettled([...streamable.values(), ...sse.values()].map((transport) => transport.close()));
