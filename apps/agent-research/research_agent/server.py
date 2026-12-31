@@ -6,7 +6,7 @@ from ag_ui.core.events import (
     EventType, ReasoningEndEvent, ReasoningMessageEndEvent, TextMessageEndEvent, ToolCallEndEvent,
 )
 from langsmith import tracing_context
-from ownbot_agent_kit import CHAT_HOST_TOOLS, AgentSettings, create_app
+from ownbot_agent_kit import CHAT_HOST_TOOLS, AgentSettings
 from ownbot_agent_kit.langgraph import LangGraphAdapter
 from ownbot_agent_kit.models import OpenAICompatibleChat, model_from_environment
 from ownbot_agent_kit.storage import storage_from_environment
@@ -86,11 +86,10 @@ def build_app(
         model=model, subagent_model=subagent_model, toolkit=toolkit,
         checkpointer=storage.checkpointer, store=storage.store,
     )
-    return create_app(
-        ResearchAdapter(name="research-lead", graph=graph, allowed_host_tools=CHAT_HOST_TOOLS, storage=storage),
+    adapter = ResearchAdapter(name="research-lead", graph=graph, allowed_host_tools=CHAT_HOST_TOOLS, storage=storage)
+    return adapter.asgi_app(
         settings=settings,
         identity={"name": "Research Lead", "description": "Plans, checks, and cites research.", "version": "0.1.0"},
-        host_tools=sorted(CHAT_HOST_TOOLS),
     )
 
 

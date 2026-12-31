@@ -332,7 +332,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages, resolveM
     if (bytes.length > maxBytes) return failure("invalid_arguments", retriesLeft(), `The page exceeds the ${maxBytes}-byte storage limit.`);
     try {
       const { input: artifact } = await stageArtifactVersion(store, {
-        id: artifactId, userId, botId, channelId: null, operationKey: HTML_PAGE_OPERATION_PREFIX + toolCallId,
+        id: artifactId, userId, botId, channelId: null, operationKey: `${HTML_PAGE_OPERATION_PREFIX}${threadId}:${runId}:${toolCallId}`,
         name: `page-${surfaceId}.html`, source: { threadId, runId, toolCallId }, signal,
         bytes: (async function* () { yield bytes; })(),
       }, maxBytes);

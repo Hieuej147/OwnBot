@@ -13,7 +13,7 @@ import { createRunPersistence } from "./run-persistence.ts";
 import { createReplyAttachments } from "./reply-attachments.ts";
 import { createVisualMediaResolver } from "./visual-media.ts";
 import { createUiShowRun } from "./ui-show.ts";
-import { createRichUiPreview } from "./rich-ui-preview.ts";
+import { createRichUiPreview, richUiPreviewOutcome } from "./rich-ui-preview.ts";
 import { createFrameGate } from "./frame-gate.ts";
 import { createRunInput, latestRequest, remoteCheckpointIndex, runUsage, runtimeMessages, toRunMessage } from "./run-input.ts";
 import { completeRemoteShortCall } from "./remote-short-call.ts";
@@ -1112,7 +1112,7 @@ function playRun(
       outcome = { error: outcome.error, content: '{"error":"Native A2UI surface was rejected."}' };
     }
     await handleNormalized(toolResultFrame({ messageId: crypto.randomUUID(), toolCallId, ...outcome }), undefined, true);
-    if (previewId) preview?.finish(previewId, outcome.error ? "failed" : "removed");
+    if (previewId) preview?.finish(previewId, richUiPreviewOutcome(outcome));
     if (!settled && !stopped && !pipeline.halted) return outcome;
   };
 

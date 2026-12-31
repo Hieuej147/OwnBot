@@ -20,7 +20,7 @@ Install the `serve` and `langgraph` extras for the integrations below. To serve 
 ```python
 from langchain.agents import create_agent
 
-from ownbot_agent_kit import CHAT_HOST_TOOLS, AgentSettings, create_app
+from ownbot_agent_kit import CHAT_HOST_TOOLS, AgentSettings
 from ownbot_agent_kit.langgraph import LangGraphAdapter
 from ownbot_agent_kit.langgraph.middleware import OwnBotMiddleware
 from ownbot_agent_kit.models import model_from_environment
@@ -40,10 +40,9 @@ graph = create_agent(
 agent = LangGraphAdapter(
     name="notes", graph=graph, allowed_host_tools=host_tools, storage=storage,
 )
-app = create_app(
-    agent, settings=settings,
+app = agent.asgi_app(
+    settings=settings,
     identity={"name": "Notes", "description": "Helps organize notes", "version": "0.1.0"},
-    host_tools=sorted(host_tools),
 )
 ```
 
@@ -61,7 +60,7 @@ Host tools are model-visible when OwnBot advertises them and they appear in the 
 | `CATALOG_HOST_TOOLS` | Search, describe, and call catalog tools |
 | `CHAT_HOST_TOOLS` | The seven chat groups above, excluding routines |
 
-Combine groups with `|`, for example `QUESTION_HOST_TOOLS | SKILL_HOST_TOOLS`. Add routines with `CHAT_HOST_TOOLS | ROUTINE_HOST_TOOLS`. The `host_tools` argument to `create_app` describes your allowlist in the authenticated `GET /info` response. `identity` and its name, description, and version are optional. The server limits this response to 16 KiB.
+Combine groups with `|`, for example `QUESTION_HOST_TOOLS | SKILL_HOST_TOOLS`. Add routines with `CHAT_HOST_TOOLS | ROUTINE_HOST_TOOLS`. `LangGraphAdapter.asgi_app()` advertises the adapter's allowed tools in the authenticated `GET /info` response. Other adapters can pass `host_tools` to `create_app`. The server limits this response to 16 KiB.
 
 Commands, file access, browsing, and long-running work are tools your agent runs in its own service. Write them as LangChain `@tool` functions, pass them in `tools`, and gate effects with `request_approval(runtime, message)` from `ownbot_agent_kit.langgraph.approval`.
 

@@ -18,7 +18,7 @@ def test_chat_host_tools_keep_the_default_allowlist():
         "list_skills", "read_skill", "read_skill_file",
         "list_agents", "send_message", "list_channels", "send_to_channel",
         "channel_history", "channel_assign", "channel_result", "channel_reply", "channel_transfer", "channel_cancel",
-        "ui_show", "ui_update", "ui_close", "tool_search", "tool_describe", "tool_call",
+        "ui_show", "ui_update", "ui_close", "html_render", "tool_search", "tool_describe", "tool_call",
     }
 
 

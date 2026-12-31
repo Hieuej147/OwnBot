@@ -1,4 +1,4 @@
-import type { BaseEvent } from "@ag-ui/core";
+import type { ActivitySnapshotEvent, BaseEvent } from "@ag-ui/core";
 import { verifyEvents } from "@ag-ui/client";
 import { FakeArtifactStore } from "@ownbot/adapters";
 import { and, asc, eq } from "drizzle-orm";
@@ -228,6 +228,36 @@ describe.skipIf(!enabled)("remote AG-UI runs (Postgres, emulator)", () => {
     const messages = (emulator.requests.at(-1)?.body?.messages ?? []) as Array<{ toolCallId?: string; content?: string }>;
     const receipt = messages.find((message) => message.toolCallId === toolCallId);
     expect(JSON.parse(receipt?.content ?? "{}")).toMatchObject({ status: "shown", note: UI_SHOWN_NOTE });
+  });
+
+  test("persists independent pages when remote turns reuse a tool call ID", async () => {
+    vi.stubEnv("TOOL_POLICY_MODE", "always_allow");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const userId = await actor();
+    const botId = await remoteBot(harness.app, userId);
+    const toolCallId = "render-card";
+    const start = { type: "RUN_STARTED", threadId: "wire", runId: "wire" };
+    const finish = { type: "RUN_FINISHED", threadId: "wire", runId: "wire" };
+    const seen = new Set<string>();
+    for (const title of ["First card", "Second card"]) {
+      const html = `<h1>${title}</h1>`;
+      emulator.respondWith({ kind: "replay", frames: [start,
+        { type: "TOOL_CALL_START", toolCallId, toolCallName: "html_render", parentMessageId: "card" },
+        { type: "TOOL_CALL_ARGS", toolCallId, delta: JSON.stringify({ title, summary: title, html }) },
+        { type: "TOOL_CALL_END", toolCallId }, finish,
+      ] });
+      emulator.respondWith({ kind: "replay", frames: [start, finish] });
+      const { threadId, frames } = await run({ userId, botId });
+      expect(frames.at(-1)?.type).toBe("RUN_FINISHED");
+      const page = frames.find((frame): frame is ActivitySnapshotEvent => frame.type === "ACTIVITY_SNAPSHOT" && "htmlPage" in (frame as ActivitySnapshotEvent).content);
+      expect(page).toBeDefined();
+      const surfaceId = page!.messageId;
+      expect(seen.has(surfaceId)).toBe(false);
+      seen.add(surfaceId);
+      const stored = await harness.app.request(`/api/threads/${threadId}/surfaces/${surfaceId}`, { headers: asUser(userId) });
+      expect(stored.status).toBe(200);
+      expect(await stored.json()).toMatchObject({ html });
+    }
   });
 
   test("keeps an agent tool that shares a withheld name and refuses the withheld tool in the catalog", async () => {

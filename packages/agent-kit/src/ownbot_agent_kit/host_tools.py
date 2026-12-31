@@ -9,7 +9,7 @@ GROUP_HOST_TOOLS = frozenset({
     "channel_history", "channel_assign", "channel_result", "channel_reply", "channel_transfer", "channel_cancel",
 })
 ROUTINE_HOST_TOOLS = frozenset({"schedule_create", "schedule_update", "schedule_list", "schedule_cancel", "report_outcome"})
-VISUAL_HOST_TOOLS = frozenset({"ui_show", "ui_update", "ui_close"})
+VISUAL_HOST_TOOLS = frozenset({"ui_show", "ui_update", "ui_close", "html_render"})
 CATALOG_HOST_TOOLS = frozenset({"tool_search", "tool_describe", "tool_call"})
 
 CHAT_HOST_TOOLS = (

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_MAX_CHARS, readRichUiPreview } from "@ownbot/contracts";
-import { createRichUiPreview, HTML_PREVIEW_MAX_CHARS, richUiPreviewFrame } from "./rich-ui-preview.ts";
+import { createRichUiPreview, HTML_PREVIEW_MAX_CHARS, richUiPreviewFrame, richUiPreviewOutcome } from "./rich-ui-preview.ts";
 
 function harness() {
   const frames: Parameters<typeof richUiPreviewFrame>[0][] = [];
@@ -9,6 +9,14 @@ function harness() {
     publish: (frame) => frames.push(frame), now: () => time });
   return { frames, preview, tick: () => { time += 100; } };
 }
+
+test("only a validation error with retries remaining keeps the visual preview available", () => {
+  expect(richUiPreviewOutcome({ error: "invalid_arguments", content: '{"retriesLeft":1,"code":"invalid_arguments"}' })).toBe("retrying");
+  expect(richUiPreviewOutcome({ error: "invalid_arguments", content: '{"code":"invalid_arguments","retriesLeft":0}' })).toBe("failed");
+  expect(richUiPreviewOutcome({ error: "invalid_arguments", content: '{"code":"storage_unavailable","retriesLeft":1}' })).toBe("failed");
+  expect(richUiPreviewOutcome({ error: "invalid_arguments", content: "Bad input" })).toBe("failed");
+  expect(richUiPreviewOutcome({ error: "refused", content: "Approval declined" })).toBe("removed");
+});
 
 test("previews closed flow nodes and waits for a half-written node and edge", () => {
   const { frames, preview, tick } = harness();

@@ -23,7 +23,7 @@ import { skillInstructionsBlock } from "./skills.ts";
 import { ContextCompactedSchema, ContextUsageSchema, contextCompactionWarning, providerCompaction, type ContextCompacted, type ContextUsage } from "@ownbot/contracts";
 import { contextGrew, failedRotation, newContextState, observeContext, type RunContextCompaction } from "./context-compaction.ts";
 import { RunLeaseLostError, RunStopRequestedError } from "@ownbot/db";
-import type { createRichUiPreview } from "./rich-ui-preview.ts";
+import { richUiPreviewOutcome, type createRichUiPreview } from "./rich-ui-preview.ts";
 
 interface CliRuntimeOptions {
   botId?: string;
@@ -400,10 +400,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
             }
             const { content: text, error, image } = outcome;
             await push(toolResultFrame({ messageId: crypto.randomUUID(), toolCallId, content: text, ...(error ? { error } : {}) }));
-            if (surfaceId) {
-              if (!error || error === "refused") previewOutcome = "removed"; // A committed surface already replaced the slot.
-              else if (error === "invalid_arguments" && /^\{"code":"invalid_arguments","retriesLeft":[12],/.test(text)) previewOutcome = "retrying";
-            }
+            if (surfaceId) previewOutcome = richUiPreviewOutcome(outcome);
             return { text: outcome.providerText ?? text, error: error !== undefined && error !== "truncated", ...(image ? { image } : {}) };
           } finally {
             if (surfaceId) preview?.finish(surfaceId, previewOutcome);

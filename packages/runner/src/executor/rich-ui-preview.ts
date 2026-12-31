@@ -5,9 +5,10 @@ import {
   A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_MAX_SURFACES, A2UI_PREVIEW_ACTIVITY, HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_MAX_BYTES, HTML_RENDER_MAX_CHARS,
   HTML_RENDER_TOOL, HtmlPagePreviewSchema, TOOL_CALL, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, UiShowHelpSchema, UiShowPreviewInputSchema,
   RichUiPreviewPresentationSchema, a2uiBytes, a2uiCatalog, a2uiDisplayTitle, partialA2uiFlow, buildA2uiCompositionPreview, holdsCredential, ownBotCatalogId, redactCliOutput,
-  type A2uiPreviewSurface, type HtmlPagePreview, type RichUiPreview, type UiShowInput,
+  type A2uiPreviewSurface, type HtmlPagePreview, type RichUiPreview, type UiShowFailure, type UiShowInput,
 } from "@ownbot/contracts";
 import { PartialToolJson } from "./partial-tool-json.ts";
+import type { ToolOutcome } from "../tools/governed.ts";
 
 const MAX_OPEN_CALLS = 4;
 const MAX_CALL_KEYS = 64;
@@ -19,6 +20,18 @@ const TOKEN_STEP = 20;
 const MAX_DISPLAY_STRING = 2_048;
 type Tool = typeof UI_SHOW_TOOL | typeof HTML_RENDER_TOOL;
 const isPreviewTool = (name: string): name is Tool => name === UI_SHOW_TOOL || name === HTML_RENDER_TOOL;
+
+export function richUiPreviewOutcome({ error, content }: ToolOutcome): "removed" | "retrying" | "failed" {
+  if (!error || error === "refused") return "removed";
+  if (error === "invalid_arguments") {
+    try {
+      const failure = JSON.parse(content) as Partial<UiShowFailure> | null;
+      if (failure?.code === "invalid_arguments" && typeof failure.retriesLeft === "number" && failure.retriesLeft > 0) return "retrying";
+    } catch { /* An unstructured tool error cannot reserve a retry slot. */ }
+  }
+  return "failed";
+}
+
 type Call = {
   offered: string;
   args: PartialToolJson;

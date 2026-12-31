@@ -5,7 +5,7 @@ from langchain.agents import create_agent
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
 
-from ownbot_agent_kit import CHAT_HOST_TOOLS, AgentSettings, create_app
+from ownbot_agent_kit import CHAT_HOST_TOOLS, AgentSettings
 from ownbot_agent_kit.langgraph import LangGraphAdapter
 from ownbot_agent_kit.langgraph.approval import request_approval
 from ownbot_agent_kit.langgraph.middleware import OwnBotMiddleware
@@ -46,10 +46,8 @@ def build_app(*, settings, model, checkpointer=None, storage=None, require_appro
         middleware=[OwnBotMiddleware(allowed_host_tools=CHAT_HOST_TOOLS)],
         checkpointer=storage.checkpointer, store=storage.store,
     )
-    return create_app(
-        LangGraphAdapter(name="ownbot-langgraph", graph=graph, allowed_host_tools=CHAT_HOST_TOOLS, storage=storage),
-        settings=settings, identity=IDENTITY, host_tools=sorted(CHAT_HOST_TOOLS),
-    )
+    adapter = LangGraphAdapter(name="ownbot-langgraph", graph=graph, allowed_host_tools=CHAT_HOST_TOOLS, storage=storage)
+    return adapter.asgi_app(settings=settings, identity=IDENTITY)
 
 
 def app():
