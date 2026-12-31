@@ -1,4 +1,3 @@
-import Slider from "@react-native-community/slider";
 import { ratingMarks } from "@ownbot/client-core";
 import { a2uiMediaSource, type A2uiRenderComponent } from "@ownbot/contracts";
 import { useState } from "react";
@@ -84,19 +83,25 @@ export function RatingControl({ component, path }: ControlProps<"Rating">) {
   const theme = useTheme();
   const accent = component.color ?? primary ?? theme.primary;
   const max = component.max ?? 5;
+  // Each mark holds one target, or two halves with allowHalf; picking the current value clears it.
+  const parts = component.allowHalf ? 2 : 1;
   return <View className="gap-1">
-    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" className="flex-row flex-wrap gap-1">
+    <View accessibilityRole={component.readOnly ? undefined : "radiogroup"} accessibilityLabel="Rating" className="flex-row flex-wrap gap-1">
       {Array.from({ length: max }, (_, index) => <View key={index} style={{ width: 27 }}>
-        <Text className="text-xl text-muted-foreground opacity-50">{ratingMarks[component.shape]}</Text>
-        <View className="absolute left-0 overflow-hidden" style={{ width: `${Math.min(1, Math.max(0, field.value - index)) * 100}%` }}>
-          <Text className="text-xl" style={{ color: accent, width: 27 }} numberOfLines={1}>{ratingMarks[component.shape]}</Text>
+        <Text accessibilityElementsHidden importantForAccessibility="no" className="text-xl text-muted-foreground opacity-50">{ratingMarks[component.shape]}</Text>
+        <View pointerEvents="none" className="absolute left-0 overflow-hidden" style={{ width: `${Math.min(1, Math.max(0, field.value - index)) * 100}%` }}>
+          <Text accessibilityElementsHidden importantForAccessibility="no" className="text-xl" style={{ color: accent, width: 27 }} numberOfLines={1}>{ratingMarks[component.shape]}</Text>
         </View>
+        {!component.readOnly && Array.from({ length: parts }, (_, part) => {
+          const value = index + (part + 1) / parts;
+          return <Pressable key={part} accessibilityRole="radio" accessibilityLabel={`${value} / ${max}`}
+            accessibilityState={{ checked: field.value === value, disabled: field.disabled }} disabled={field.disabled}
+            onPress={() => field.update(field.value === value ? 0 : value)}
+            className="absolute inset-y-0" style={{ left: `${(part * 100) / parts}%`, width: `${100 / parts}%` }} />;
+        })}
       </View>)}
     </View>
     <Text className="text-foreground">{field.value} / {max}</Text>
-    {!component.readOnly && <Slider accessibilityLabel="Set rating" minimumValue={0} maximumValue={max}
-      step={component.allowHalf ? 0.5 : 1} value={field.value} disabled={field.disabled} minimumTrackTintColor={accent}
-      onValueChange={field.update} />}
   </View>;
 }
 

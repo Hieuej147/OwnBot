@@ -9,7 +9,7 @@ import { a2uiAccent, useA2uiEvent, useFormField } from "./a2ui-form";
 type Component<Name extends A2uiRenderComponent["component"]> = Extract<A2uiRenderComponent, { component: Name }>;
 type IconView = (name: Component<"Icon">["name"]) => ReactNode;
 type ImageSource = { artifactId?: string | undefined; url?: string | undefined };
-const control = "rounded-md border border-border px-2.5 py-1.5 text-sm hover:bg-muted disabled:opacity-50";
+const control = "border border-border px-2.5 py-1.5 text-sm hover:bg-muted disabled:opacity-50";
 const statusColors = { online: "#16a34a", away: "#d97706", busy: "#dc2626", offline: "#6b7280" };
 
 export function useVisualPages(length: number, pageSize?: number) {
@@ -24,23 +24,23 @@ export function Toggle({ component, path, icon }: { component: Component<"Toggle
   const accent = color ?? a2uiAccent;
   const scale = { sm: "min-h-7 text-xs", md: "min-h-9 text-sm", lg: "min-h-11 text-base" }[size];
   const name = label ?? "Toggle";
-  if (variant === "checkbox") return <label className={`inline-flex items-center gap-2 ${scale}`}>
+  if (variant === "checkbox") return <label className={`inline-flex items-center gap-2 self-start ${scale}`}>
     <input type="checkbox" aria-label={name} checked={value} disabled={disabled} onChange={() => update(!value)} style={{ accentColor: accent }} />
     {mark && icon(mark)}{label}
   </label>;
   if (variant === "pill") return <button type="button" role="switch" aria-label={name} aria-checked={value}
-    disabled={disabled} onClick={() => update(!value)} className={`${control} ${scale} inline-flex items-center gap-2 rounded-full`}
+    disabled={disabled} onClick={() => update(!value)} className={`${control} ${scale} inline-flex items-center gap-2 self-start rounded-full`}
     style={value ? { borderColor: accent, color: accent, backgroundColor: "var(--muted)" } : undefined}>
     {mark && icon(mark)}{label ?? name} <span className="text-xs">{value ? "On" : "Off"}</span>
   </button>;
   const button = variant === "button";
   return <button type="button" role={button ? undefined : "switch"} aria-label={name} aria-pressed={button ? value : undefined}
     aria-checked={button ? undefined : value} disabled={disabled} onClick={() => update(!value)}
-    className={`inline-flex items-center gap-2 px-2 disabled:opacity-50 ${scale} ${button ? control : ""}`}
+    className={`inline-flex items-center gap-2 self-start px-2 disabled:opacity-50 ${scale} ${button ? `${control} rounded-md` : ""}`}
     style={button && value ? { borderColor: accent, color: accent } : undefined}>
-    {!button && <span aria-hidden="true" className={`inline-flex h-[1.4em] w-[2.6em] items-center p-[.15em] ${variant === "square" ? "rounded-sm" : "rounded-full"} ${value ? "justify-end" : "justify-start bg-muted"}`}
+    {!button && <span aria-hidden="true" className={`inline-flex h-[1.4em] w-[2.6em] items-center p-[.15em] ${variant === "square" ? "rounded-none" : "rounded-full"} ${value ? "justify-end" : "justify-start bg-muted"}`}
       style={{ backgroundColor: value ? accent : undefined }}>
-      <span className={`grid size-[1.1em] place-items-center bg-background ${variant === "square" ? "rounded-sm" : "rounded-full"}`}>{mark && icon(mark)}</span>
+      <span className={`grid size-[1.1em] place-items-center bg-background ${variant === "square" ? "rounded-none" : "rounded-full"}`}>{mark && icon(mark)}</span>
     </span>}
     {button && mark && icon(mark)}{label ?? (button ? name : null)}
   </button>;
@@ -66,17 +66,24 @@ export function Rating({ component, path }: { component: Component<"Rating">; pa
   const field = useFormField(path, component.value);
   const max = component.max ?? 5;
   const mark = ratingMarks[component.shape];
+  // Each mark holds one target, or two halves with allowHalf; picking the current value clears it.
+  const parts = component.allowHalf ? 2 : 1;
   return <div className="space-y-1 text-sm">
-    <span aria-hidden="true" className="flex flex-wrap gap-1 text-xl">
+    <div role={component.readOnly ? undefined : "radiogroup"} aria-label="Rating" className="flex flex-wrap gap-1 text-xl">
       {Array.from({ length: max }, (_, index) => <span key={index} className="relative text-muted-foreground">
-        <span className="opacity-50">{mark}</span>
-        <span className="absolute inset-0 overflow-hidden" style={{ width: `${Math.min(1, Math.max(0, field.value - index)) * 100}%`, color: component.color ?? a2uiAccent }}>{mark}</span>
+        <span aria-hidden="true" className="opacity-50">{mark}</span>
+        <span aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden"
+          style={{ width: `${Math.min(1, Math.max(0, field.value - index)) * 100}%`, color: component.color ?? a2uiAccent }}>{mark}</span>
+        {!component.readOnly && Array.from({ length: parts }, (_, part) => {
+          const value = index + (part + 1) / parts;
+          return <button key={part} type="button" role="radio" aria-checked={field.value === value} aria-label={`${value} / ${max}`}
+            disabled={field.disabled} onClick={() => field.update(field.value === value ? 0 : value)}
+            className="absolute inset-y-0 cursor-pointer rounded-sm focus-visible:outline-2 disabled:cursor-default"
+            style={{ left: `${(part * 100) / parts}%`, width: `${100 / parts}%` }} />;
+        })}
       </span>)}
-    </span>
-    <output aria-label="Rating">{field.value} / {max}</output>
-    {!component.readOnly && <input type="range" aria-label="Set rating" className="block w-full" disabled={field.disabled}
-      min={0} max={max} step={component.allowHalf ? 0.5 : 1} value={field.value}
-      style={{ accentColor: component.color ?? a2uiAccent }} onChange={(event) => field.update(event.currentTarget.valueAsNumber)} />}
+    </div>
+    <output aria-live="polite">{field.value} / {max}</output>
   </div>;
 }
 
@@ -151,7 +158,7 @@ export function Tooltip({ component, children }: { component: Component<"Tooltip
 export function Overlay({ kind, trigger, label, children, theme, complexTrigger }: {
   kind: "Modal" | "Popover"; trigger: ReactNode; label: string; children: ReactNode; theme: CSSProperties | undefined; complexTrigger: boolean;
 }) {
-  const style = `${control} max-w-full wrap-anywhere`;
+  const style = `${control} max-w-full rounded-md wrap-anywhere`;
   const launcher = {
     className: style, "aria-label": label,
     ...(complexTrigger ? { nativeButton: false, render: <div className="w-fit cursor-pointer" /> } : {}),

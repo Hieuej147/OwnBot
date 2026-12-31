@@ -103,7 +103,11 @@ test("renders themed controls and submits an edited toggle", async () => {
   onTestFinished(view.unmount);
   expect(view.container.querySelector<HTMLElement>("[style*='--a2ui-primary']")?.style.getPropertyValue("--a2ui-primary")).toBe("#166494");
   expect(view.container.querySelectorAll('input[type="radio"]')).toHaveLength(3);
-  expect(view.container.querySelector('input[type="range"]')?.getAttribute("step")).toBe("0.5");
+  const ratingParts = [...view.container.querySelectorAll<HTMLButtonElement>('[aria-label="Rating"] [role="radio"]')];
+  expect(ratingParts).toHaveLength(10);
+  expect(ratingParts.find((part) => part.getAttribute("aria-checked") === "true")?.getAttribute("aria-label")).toBe("2.5 / 5");
+  await act(() => ratingParts.find((part) => part.getAttribute("aria-label") === "4 / 5")!.click());
+  expect(view.container.querySelector("output")?.textContent).toBe("4 / 5");
   expect(view.container.querySelector('input[type="color"]')).not.toBeNull();
   const toggle = view.container.querySelector<HTMLButtonElement>('[role="switch"]')!;
   await act(() => toggle.click());
