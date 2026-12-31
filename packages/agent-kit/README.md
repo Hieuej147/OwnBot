@@ -56,9 +56,10 @@ Host tools are model-visible when OwnBot advertises them and they appear in the 
 | `BOT_HOST_TOOLS` | List and message bots |
 | `GROUP_HOST_TOOLS` | Find and message groups, read history, and coordinate group work |
 | `ROUTINE_HOST_TOOLS` | Manage schedules and report a routine outcome |
-| `VISUAL_HOST_TOOLS` | Show, update, and close rich UI surfaces |
+| `VISUAL_HOST_TOOLS` | Show, update, and close rich UI surfaces and HTML pages |
 | `CATALOG_HOST_TOOLS` | Search, describe, and call catalog tools |
-| `CHAT_HOST_TOOLS` | The seven chat groups above, excluding routines |
+| `RESULT_HOST_TOOLS` | Read the rest of a result OwnBot shortened |
+| `CHAT_HOST_TOOLS` | The eight chat groups above, excluding routines |
 
 Combine groups with `|`, for example `QUESTION_HOST_TOOLS | SKILL_HOST_TOOLS`. Add routines with `CHAT_HOST_TOOLS | ROUTINE_HOST_TOOLS`. `LangGraphAdapter.asgi_app()` advertises the adapter's allowed tools in the authenticated `GET /info` response. Other adapters can pass `host_tools` to `create_app`. The server limits this response to 16 KiB.
 
