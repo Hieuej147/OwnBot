@@ -3,7 +3,8 @@
 @import "@fontsource-variable/inter";
 
 @layer components {
-  /* Width lives here, not in a w-full utility: utilities outrank this layer and would undo the wide sizes below. */
+  /* Width lives here, not in a w-full utility: utilities outrank this layer and would undo the full size below.
+     Normal and wide visuals fill the chat column, so they line up with the messages. */
   .a2ui-visual,
   .html-page-slot {
     width: 100%;
@@ -25,19 +26,11 @@
     .a2ui-grid { --a2ui-grid-columns: var(--a2ui-grid-narrow); }
   }
 
-  :is(.a2ui-visual, .html-page-slot)[data-width="normal"] {
-    max-width: 672px;
-  }
-
   @container chat-pane (width >= 48rem) {
-    :is(.a2ui-visual, .html-page-slot):is([data-width="wide"], [data-width="full"]) {
+    :is(.a2ui-visual, .html-page-slot)[data-width="full"] {
       --visual-width: calc(100cqw - 3rem);
       width: var(--visual-width);
       margin-inline: calc((100% - var(--visual-width)) / 2);
-    }
-
-    :is(.a2ui-visual, .html-page-slot)[data-width="wide"] {
-      --visual-width: min(896px, 100cqw - 3rem);
     }
   }
 }

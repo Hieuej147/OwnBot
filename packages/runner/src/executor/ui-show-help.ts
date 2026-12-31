@@ -13,7 +13,7 @@ function metric(id: string, label: string, value: string) {
 }
 
 export const uiShowHelp = {
-  guidance: `${VISUAL_DECISION} ${VISUAL_TOOL_CHOICE} ${VISUAL_PLACEMENT} Include a short plain-text summary. Optional width: normal, wide (chat column), or full (chat pane).`,
+  guidance: `${VISUAL_DECISION} ${VISUAL_TOOL_CHOICE} ${VISUAL_PLACEMENT} Include a short plain-text summary. Optional width: normal or wide (both fill the chat column), or full (chat pane).`,
   lifecycle: {
     guidance: "Use the latest surfaceId and revision as expectedRevision for ui_update or ui_close on a visual in this thread. Replace components or data, or patch them in order. componentUpdates sets complete components by ID or removes IDs in a composed surface. Keep all child references valid. dataUpdates uses absolute JSON Pointers, starting at /data for templates. Omit op to set, append an array of items, or remove an existing key or index. The update is atomic. Closing preserves the summary.",
     update: { surfaceId: "<surfaceId>", expectedRevision: 1, componentUpdates: [

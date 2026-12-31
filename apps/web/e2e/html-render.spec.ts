@@ -67,7 +67,7 @@ test("contains bot pages and keeps them across reconnect, reload and clear conte
   await expect(content.locator("#checks")).toHaveText("parent blocked, storage blocked, cookies blocked, fetch blocked");
   await expect(content.locator("#cdn")).toHaveText("CDN loaded");
   const fitsColumn = () => card.evaluate((element) => element.getBoundingClientRect().width
-    === Math.min(672, element.closest("[class~='group/message']")!.getBoundingClientRect().width));
+    === element.closest("[class~='group/message']")!.getBoundingClientRect().width);
   await expect.poll(fitsColumn).toBe(true);
   expect(requests.some((path) => path.includes("/api/page-fixture"))).toBe(false);
   expect(page.context().pages()).toHaveLength(1);
