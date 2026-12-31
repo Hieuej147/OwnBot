@@ -692,7 +692,7 @@ test("stages only an owned page reference and refuses secrets before storing the
   expect(await ui.renderHtml(loginId, anchor, login)).not.toHaveProperty("code");
   await ui.discard(ui.take(loginId, true)!.artifact!, false);
 
-  const secret = { ...page, html: '<div data-token="credential-value">Hi</div>' };
+  const secret = { ...page, html: '<div data-access-token="credential-value">Hi</div>' };
   expect(ui.begin(id, JSON.stringify(secret), HTML_RENDER_ARGUMENT_MAX_BYTES)).toBeUndefined();
   expect(await ui.renderHtml(id, anchor, secret)).toMatchObject({ code: "invalid_arguments" });
   expect(ui.take(id, false)).toBeUndefined();
