@@ -54,7 +54,7 @@ Host tools are model-visible when OwnBot advertises them and they appear in the 
 | `MEMORY_HOST_TOOLS` | Remember, forget, search, and recall |
 | `SKILL_HOST_TOOLS` | List and read skills and their files |
 | `BOT_HOST_TOOLS` | List and message bots |
-| `GROUP_HOST_TOOLS` | Find and message groups, read history, and coordinate group work |
+| `GROUP_HOST_TOOLS` | Find and message groups, read history, coordinate group work, and keep group memory |
 | `ROUTINE_HOST_TOOLS` | Manage schedules and report a routine outcome |
 | `VISUAL_HOST_TOOLS` | Show, update, and close rich UI surfaces and HTML pages |
 | `CATALOG_HOST_TOOLS` | Search, describe, and call catalog tools |

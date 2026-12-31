@@ -7,6 +7,8 @@ BOT_HOST_TOOLS = frozenset({"list_agents", "send_message"})
 GROUP_HOST_TOOLS = frozenset({
     "list_channels", "send_to_channel",
     "channel_history", "channel_assign", "channel_result", "channel_reply", "channel_transfer", "channel_cancel",
+    # A group's shared memory, which OwnBot offers remote agents with the other group tools.
+    "channel_remember", "channel_forget_memory",
 })
 ROUTINE_HOST_TOOLS = frozenset({"schedule_create", "schedule_update", "schedule_list", "schedule_cancel", "report_outcome"})
 VISUAL_HOST_TOOLS = frozenset({"ui_show", "ui_update", "ui_close", "html_render"})
