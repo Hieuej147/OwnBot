@@ -33,6 +33,7 @@ export * from "./tasks.ts";
 
 export * from "./live-retry.ts";
 export * from "./run-status.ts";
+export * from "./avatar-motion.ts";
 export * from "./run-completion.ts";
 export * from "./run-status-clock.ts";
 export * from "./worker-status.ts";

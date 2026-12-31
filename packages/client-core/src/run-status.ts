@@ -1,9 +1,10 @@
 import type { ThreadMessage, ToolCallMessagePart } from "@assistant-ui/core";
 import {
-  ASK_UI_TOOL, ASK_USER_TOOL, CHANNEL_ASSIGN_TOOL, CHANNEL_REPLY_TOOL, CHANNEL_TRANSFER_TOOL,
-  CLAUDE_QUESTION_TOOL, HTML_RENDER_TOOL, SEND_TO_CHANNEL_TOOL, type RunActivitySource,
+  ASK_UI_TOOL, ASK_USER_TOOL, CHANNEL_ASSIGN_TOOL, CHANNEL_TRANSFER_TOOL, RUN_HANDOFF_TOOLS,
+  CLAUDE_QUESTION_TOOL, HTML_RENDER_TOOL, type RunActivitySource,
   UI_SHOW_TOOL, UI_UPDATE_TOOL, USER_COMPUTER_TOOLS,
 } from "@ownbot/contracts";
+import { runHandsOff, runMotion, type RunMotion, type RunMotionState } from "./avatar-motion.ts";
 import { ACTIVITY_PART_NAME } from "./resume-fold.ts";
 import { mappedToolIcon, traceCallInput } from "./tool-line.ts";
 
@@ -41,7 +42,7 @@ type Options = {
   outcome?: "completed" | "failed" | undefined;
 };
 
-export type RunStatus = { motion: "thinking" | "working" | "waiting" | "rate-limited" | "handoff" | "routine" | "done" | "failed"; label: string | undefined };
+export type RunStatus = { motion: RunMotion | "done" | "failed"; label: string | undefined };
 
 function activeToolLabel(name: string) {
   if (name === UI_SHOW_TOOL || name === UI_UPDATE_TOOL || name === HTML_RENDER_TOOL) return "Preparing a visual";
@@ -54,24 +55,28 @@ function activeToolLabel(name: string) {
   return "Working";
 }
 
-const handoffTools = new Set([
-  "send_message", "task_create", "task_continue", CHANNEL_ASSIGN_TOOL, CHANNEL_REPLY_TOOL,
-  CHANNEL_TRANSFER_TOOL, SEND_TO_CHANNEL_TOOL, "agent", "task", "spawn_agent", "subagent", "run_subagent",
-]);
+/** The run state of a live reply, for its avatar and status line. Group replies hand off only by assigning or transferring. */
+export function liveRunState(activity: Activity, { group, retry, workerNotice, source }: Options = {}): RunMotionState {
+  const tool = activity.active && traceCallInput(activity.active).name.toLowerCase();
+  const handoff = tool !== undefined && (group ? tool === CHANNEL_ASSIGN_TOOL || tool === CHANNEL_TRANSFER_TOOL : RUN_HANDOFF_TOOLS.includes(tool));
+  return { hasParts: activity.hasParts, waiting: activity.waiting, retry: !!retry, queued: !!workerNotice, handoff, source };
+}
+
+const RUN_LABELS = { "rate-limited": undefined, waiting: "Waiting for you", handoff: "Handing off", routine: "Running a routine", thinking: "Thinking", working: "Working" };
 
 /** The status at the end of a live reply. The caller owns the run's lifetime and tool visibility. */
-export function runStatus(activity: Activity, { group, streaming, toolInView, retry, workerNotice, source, outcome }: Options = {}): RunStatus | undefined {
+export function runStatus(activity: Activity, options: Options = {}): RunStatus | undefined {
+  const { streaming, toolInView, retry, workerNotice, source, outcome } = options;
   if (outcome === "failed") return { motion: "failed", label: undefined };
   if (outcome === "completed") return { motion: "done", label: "Done" };
+  const run = liveRunState(activity, options);
+  // Streamed text speaks for itself, except while a routine runs or work is handed off.
+  if (streaming && source !== "routine" && !runHandsOff(run)) return;
+  const motion = runMotion(run);
   const tool = activity.active && traceCallInput(activity.active).name.toLowerCase();
-  const handingOff = group ? tool === CHANNEL_ASSIGN_TOOL || tool === CHANNEL_TRANSFER_TOOL
-    : (tool !== undefined && handoffTools.has(tool)) || (source === "handoff" && !activity.hasParts);
-  if (streaming && source !== "routine" && !handingOff) return;
-  if (retry) return { motion: "rate-limited", label: retry };
-  if (activity.waiting) return { motion: "waiting", label: "Waiting for you" };
-  if (!activity.hasParts && workerNotice) return { motion: "waiting", label: workerNotice };
-  if (handingOff) return { motion: "handoff", label: tool === "send_message" ? "Messaging a bot" : "Handing off" };
-  if (source === "routine") return { motion: "routine", label: "Running a routine" };
-  if (!activity.hasParts) return { motion: "thinking", label: "Thinking" };
-  return { motion: "working", label: tool ? (toolInView ? undefined : activeToolLabel(tool)) : "Working" };
+  if (motion === "rate-limited") return { motion, label: retry };
+  if (motion === "waiting") return { motion, label: activity.waiting ? RUN_LABELS.waiting : workerNotice };
+  if (motion === "handoff") return { motion, label: tool === "send_message" ? "Messaging a bot" : RUN_LABELS.handoff };
+  if (motion === "working" && tool) return { motion, label: toolInView ? undefined : activeToolLabel(tool) };
+  return { motion, label: RUN_LABELS[motion] };
 }
