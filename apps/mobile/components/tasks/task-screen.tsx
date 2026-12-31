@@ -64,7 +64,7 @@ export function TaskScreen() {
       <TaskWaitingStatus status={task.status} waiting={waiting} note={note} compact />
     </View>}
     beforeComposer={error}
-    taskFailure={task.status === "failed" && !task.archivedAt && task.latestRunId ? (bot) => <TaskFailedNotice bot={bot} reduced={reduced} reason={task.next}
+    taskFailure={task.status === "failed" && !task.archivedAt && task.latestRunId ? (bot) => <TaskFailedNotice bot={bot} reason={task.next}
       busy={busy} retry={() => apply({ action: "retry", runId: task.latestRunId! })} /> : undefined} />;
 }
 

@@ -12,6 +12,7 @@ import { GroupAvatar } from "../groups/group-avatar";
 import { SessionScreen } from "../session/session-screen";
 import { AvatarLoading } from "../shared/avatar-loading";
 import { BotAvatar } from "../shared/bot-avatar";
+import { chatRowMotion } from "../../lib/avatar/bot-motion";
 import { Button } from "../shared/button";
 import { Icon } from "../shared/icon";
 import { SafeArea } from "../shared/safe-area";
@@ -62,7 +63,8 @@ function InboxScreen() {
     if ("group" in item) return <GroupRow group={item.group} bots={inbox.bots} open={openGroup} />;
     const { thread, bot, title } = item.chat;
     const time = relativeTime(thread.updatedAt);
-    const running = !offline && !showingSaved && !!bot?.activity.running;
+    const live = !offline && !showingSaved;
+    const running = live && !!bot?.activity.chats.find((chat) => chat.threadId === thread.id)?.run;
     const name = bot?.name ?? "OwnBot";
     return (
       <Pressable testID={`chat-row-${thread.id}`} accessibilityRole="button"
@@ -71,7 +73,7 @@ function InboxScreen() {
         accessibilityActions={[{ name: "longpress", label: "Chat options" }]}
         onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "longpress") setSelected(thread); }}
         className="min-h-18 flex-row items-center gap-3 rounded-2xl px-2 py-2.5 active:bg-muted">
-        <BotAvatar bot={bot ?? { name, avatar: null }} size={52} />
+        <BotAvatar bot={bot ?? { name, avatar: null }} size={52} motion={live ? chatRowMotion(bot, thread.id, Date.now()) : undefined} />
         <View className="flex-1 gap-0.5">
           <View className="flex-row items-center gap-2">
             {thread.unread && <View className="size-2 shrink-0 rounded-full bg-working" />}

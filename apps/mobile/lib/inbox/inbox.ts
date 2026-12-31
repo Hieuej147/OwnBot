@@ -13,6 +13,8 @@ const inboxBotSchema = BotOverviewSchema.pick({ id: true, name: true, avatar: tr
     id: BotIdSchema,
     // Older saved inboxes omit these fields. Retain only the runtime kind in inbox data.
     pinned: z.boolean().default(false),
+    pendingApprovals: z.number().default(0),
+    lastActivityAt: z.string().nullable().default(null),
     runtime: z.object({ kind: z.enum(["cli", "agui_remote"]) }).optional(),
   });
 export const inboxThreadSchema = ThreadRecordSchema.extend({ id: ThreadIdSchema, botId: BotIdSchema });

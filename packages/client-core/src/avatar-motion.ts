@@ -82,6 +82,12 @@ export function isAsleep(lastActivityAt: string | null, now: number): boolean {
   return lastActivityAt !== null && now - Date.parse(lastActivityAt) > SLEEP_AFTER_MS;
 }
 
+/** A polled completion this recent still plays Done; older ones ended before the client saw them. */
+export function freshlyCompleted(chat: ThreadRunActivity, now: number): boolean {
+  return chat.completedAt !== null && now - Date.parse(chat.completedAt) <= FRESH_COMPLETION_MS;
+}
+const FRESH_COMPLETION_MS = 10_000;
+
 /** The polled state of a chat that is not open. */
 export function chatMotionState(chat: ThreadRunActivity): AvatarMotionState {
   return { run: chat.run ?? undefined, waiting: chat.waiting, failure: chat.failure ?? undefined };

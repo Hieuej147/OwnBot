@@ -1,5 +1,5 @@
 // Thinking adapted from OpenBot chat-transcript.tsx (MIT, Copyright (c) 2026 CopilotKit).
-import { createRunElapsed, RUN_DONE_MS, type RunStatus } from "@ownbot/client-core";
+import { avatarMotion, createRunElapsed, type AvatarMotionState, type RunStatus } from "@ownbot/client-core";
 import { useMemo, useSyncExternalStore, type ComponentProps } from "react";
 import { Text, View } from "react-native";
 import { BotAvatar } from "../shared/bot-avatar";
@@ -13,7 +13,7 @@ export function Thinking({ bot, status, startedAt, reduceMotion }: {
 }) {
   const { label, motion } = status;
   return <View testID={motion === "done" ? "chat-run-done" : "chat-thinking"} className="flex-row items-center gap-2 py-2">
-    {bot && <BotAvatar bot={bot} size={24} motion={reduceMotion ? undefined : motion} duration={motion === "done" ? RUN_DONE_MS : undefined} />}
+    {bot && <BotAvatar bot={bot} size={24} motion={motion} />}
     {label && <View role="status" accessibilityLiveRegion="polite" className="min-w-0 shrink">
       {motion === "thinking" && !reduceMotion ? <ShimmerText label={label} /> : <Text className="text-sm text-muted-foreground">{label}</Text>}
     </View>}
@@ -21,13 +21,13 @@ export function Thinking({ bot, status, startedAt, reduceMotion }: {
   </View>;
 }
 
-export function RunErrorNotice({ bot, message, reduceMotion }: {
+export function RunErrorNotice({ bot, message, failure = "failed" }: {
   bot: ComponentProps<typeof BotAvatar>["bot"] | undefined;
   message: string;
-  reduceMotion: boolean;
+  failure?: AvatarMotionState["failure"];
 }) {
   return <View className="flex-row items-start gap-2 py-2">
-    {bot && <BotAvatar bot={bot} size={24} motion={reduceMotion ? undefined : "failed"} />}
+    {bot && <BotAvatar bot={bot} size={24} motion={avatarMotion({ failure })} />}
     <Text accessibilityRole="alert" accessibilityLiveRegion="polite" testID="chat-error" className="min-w-0 shrink text-sm text-destructive">
       {message}
     </Text>

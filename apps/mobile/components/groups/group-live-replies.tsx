@@ -1,4 +1,4 @@
-import { groupReplyStatus, RUN_DONE_MS, type GroupLiveReply } from "@ownbot/client-core";
+import { groupReplyStatus, type GroupLiveReply } from "@ownbot/client-core";
 import type { BotRecord } from "@ownbot/contracts";
 import { Text, View } from "react-native";
 import { PlanCard } from "../chat/plan-card";
@@ -10,12 +10,12 @@ import { BotAvatar } from "../shared/bot-avatar";
 export type GroupBot = Pick<BotRecord, "id" | "name" | "avatar" | "color">;
 
 /** One member's live reply, including the brief Done status before it is removed. */
-export function LiveReply({ reply, bot, name, reduced }: { reply: GroupLiveReply; bot: GroupBot | undefined; name: string; reduced: boolean }) {
+export function LiveReply({ reply, bot, name }: { reply: GroupLiveReply; bot: GroupBot | undefined; name: string }) {
   const { target, draft, startedAt } = reply;
   const status = groupReplyStatus(reply);
   if (!draft.visible || !status) return null;
   return <View testID={`group-live-${target.id}`} accessibilityState={{ busy: !draft.finished }} className="flex-row gap-2">
-    {bot && <BotAvatar bot={bot} size={32} motion={reduced ? undefined : status.motion} duration={draft.finished ? RUN_DONE_MS : undefined} />}
+    {bot && <BotAvatar bot={bot} size={32} motion={status.motion} />}
     <View className="min-w-0 flex-1 gap-1.5">
       <View className="flex-row flex-wrap items-baseline gap-x-2">
         <Text className="text-sm font-semibold text-foreground">{name}</Text>
@@ -29,13 +29,13 @@ export function LiveReply({ reply, bot, name, reduced }: { reply: GroupLiveReply
 }
 
 /** The replies members are writing now, streamed from their runs. */
-export function GroupLiveReplies({ replies, botsById, nameOf, reduced }: {
-  replies: readonly GroupLiveReply[]; botsById: ReadonlyMap<string, GroupBot>; nameOf: (botId: string) => string; reduced: boolean;
+export function GroupLiveReplies({ replies, botsById, nameOf }: {
+  replies: readonly GroupLiveReply[]; botsById: ReadonlyMap<string, GroupBot>; nameOf: (botId: string) => string;
 }) {
   const visible = replies.filter(({ draft }) => draft.visible);
   if (!visible.length) return null;
   return <View accessibilityLabel="Replies being written" className="gap-4">
     {visible.map((reply) => <LiveReply key={reply.target.runId} reply={reply} bot={botsById.get(reply.target.recipientBotId)}
-      name={nameOf(reply.target.recipientBotId)} reduced={reduced} />)}
+      name={nameOf(reply.target.recipientBotId)} />)}
   </View>;
 }

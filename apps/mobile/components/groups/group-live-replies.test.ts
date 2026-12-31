@@ -30,11 +30,11 @@ const parts = (row: ReactElement<{ children?: ReactNode }>) => {
 
 afterEach(() => vi.useRealTimers());
 
-test.each([false, true])("renders a shared label and hidden elapsed time with reduced motion %s", (reduced) => {
+test("renders a shared label and hidden elapsed time", () => {
   vi.useFakeTimers({ now: 0 });
   const draft = frame({ type: EventType.TOOL_CALL_START, toolCallId: "call", toolCallName: "browser_navigate" });
-  const { avatar, label, elapsed } = parts(LiveReply({ reply: { target, draft, startedAt: 0 }, bot, name: bot.name, reduced })!);
-  expect(avatar).toMatchObject({ props: { motion: reduced ? undefined : "working" } });
+  const { avatar, label, elapsed } = parts(LiveReply({ reply: { target, draft, startedAt: 0 }, bot, name: bot.name })!);
+  expect(avatar).toMatchObject({ props: { motion: "working" } });
   expect(label?.props.children).toBe("Using the browser");
   expect(elapsed?.type).toBe(RunElapsed);
   vi.advanceTimersByTime(2000);
@@ -49,7 +49,7 @@ test("keeps Done for one motion when the open task disappears before the termina
   const store = createGroupLiveReplies((_target, _signal, publish) => { receive = publish; });
   const row = () => {
     const reply = store.getSnapshot()[0];
-    return reply ? LiveReply({ reply, bot, name: bot.name, reduced: false }) : null;
+    return reply ? LiveReply({ reply, bot, name: bot.name }) : null;
   };
   store.update([target]);
   receive(frame({ type: EventType.TOOL_CALL_START, toolCallId: "call", toolCallName: "channel_transfer" }));
@@ -58,7 +58,7 @@ test("keeps Done for one motion when the open task disappears before the termina
   expect(row()).toBeNull();
   const done = frame({ type: EventType.RUN_FINISHED, threadId: "thread", runId: "run" });
   receive(done);
-  expect(parts(row()!)).toMatchObject({ avatar: { props: { motion: "done", duration: RUN_DONE_MS } }, label: { props: { children: "Done" } }, elapsed: undefined });
+  expect(parts(row()!)).toMatchObject({ avatar: { props: { motion: "done" } }, label: { props: { children: "Done" } }, elapsed: undefined });
   vi.advanceTimersByTime(RUN_DONE_MS - 1);
   receive(done);
   expect(row()).not.toBeNull();

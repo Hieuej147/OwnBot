@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot } from "../../api/bots";
-import { ONE_SHOT_MS, avatarMotion, botMotionState, chatMotionState, isAsleep, type AvatarMotionState } from "@ownbot/client-core";
+import { ONE_SHOT_MS, avatarMotion, botMotionState, chatMotionState, freshlyCompleted, isAsleep, type AvatarMotionState } from "@ownbot/client-core";
 import type { AvatarMotionId } from "../avatar/avatar-motion";
 import type { RunActivity } from "../chat/use-run-activity";
 
@@ -51,9 +51,6 @@ interface OpenChat extends RunActivity {
 
 type MotionBot = Pick<Bot, "id" | "lastActivityAt" | "pendingApprovals" | "activity">;
 
-/** A polled completion this recent still plays Done; older ones finished before the page saw them. */
-const FRESH_COMPLETION_MS = 10_000;
-
 interface BotMotion {
   /** The open chat reports its live run state, and null when it closes. */
   onRunActivity: (botId: string, activity: RunActivity | null) => void;
@@ -103,7 +100,7 @@ export function useBotMotion(bots: readonly Pick<Bot, "id" | "pendingApprovals" 
       for (const chat of bot.activity.chats) {
         if (!chat.completedAt || seenCompletions.current.has(chat.runId)) continue;
         seenCompletions.current.add(chat.runId);
-        if (chat.threadId === openThreadRef.current || now - Date.parse(chat.completedAt) > FRESH_COMPLETION_MS) continue;
+        if (chat.threadId === openThreadRef.current || !freshlyCompleted(chat, now)) continue;
         addCompleted([bot.id]);
         addCompletedChats([chat.threadId]);
       }

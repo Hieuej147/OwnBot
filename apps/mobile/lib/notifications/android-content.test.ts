@@ -33,7 +33,7 @@ function fixture(onHistory = () => {}) {
       runtime: { kind: "agui_remote", endpointUrl: "https://agent.example" },
       pinned: false, position: 0, memoryLimit: 64, memoryReviewInterval: 0,
       archivedAt: null, createdAt: at, updatedAt: at, lastActivityAt: null, lastMessagePreview: null,
-      pendingApprovals: 0, activity: { running: null, lastFailure: null },
+      pendingApprovals: 0, activity: { running: null, lastFailure: null, chats: [] },
     }] });
     if (path === `/api/threads/${threadId}/messages`) {
       onHistory();
