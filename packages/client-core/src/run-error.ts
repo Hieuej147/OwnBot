@@ -60,7 +60,7 @@ const RULES: readonly { test: RegExp; description: RunErrorDescription }[] = [
 const INTERRUPTED: RunErrorDescription = {
   kind: "unknown",
   title: "Interrupted",
-  hint: "The bot's run stopped before it finished. Try again.",
+  hint: "The host restarted or stopped responding before the run finished. Try again.",
 };
 
 const TIMED_OUT: RunErrorDescription = {

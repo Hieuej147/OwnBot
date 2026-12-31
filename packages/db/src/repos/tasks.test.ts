@@ -1,6 +1,10 @@
 import { expect, test } from "vitest";
-import { REMOTE_MODEL_ERROR_MESSAGES } from "@ownbot/contracts";
+import { INTERRUPTED_RUN_ERROR_MESSAGE, REMOTE_MODEL_ERROR_MESSAGES } from "@ownbot/contracts";
 import { plainTaskPreview, taskDisplayStatus, taskFailureReason } from "./task-status.ts";
+
+test("an interrupted task says the host restarted or stopped responding, not only that a server stopped", () => {
+  expect(taskFailureReason("interrupted", INTERRUPTED_RUN_ERROR_MESSAGE)).toBe("The host restarted or stopped responding during the run.");
+});
 
 test("remote task failures use the fixed external model messages", () => {
   for (const message of Object.values(REMOTE_MODEL_ERROR_MESSAGES)) expect(taskFailureReason("remote", message)).toBe(message);

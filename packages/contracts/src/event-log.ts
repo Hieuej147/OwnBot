@@ -37,10 +37,11 @@ export const SANDBOX_BUSY_RUN_ERROR_MESSAGE = "This bot is busy with other work.
 export const INTERNAL_RUN_ERROR_MESSAGE = "The run failed because of an internal error.";
 
 /**
- * The RUN_ERROR.message for code "interrupted": the run was still running when the server
- * stopped (stopped by the shutdown, or failed by the startup sweep). Fixed, no details.
+ * The RUN_ERROR.message for code "interrupted": the run was still running when the host stopped working on it:
+ * a shutdown or restart (stopped by the shutdown, or failed by the startup sweep), or a worker that stopped
+ * renewing its run lease while the server kept running (failed by lease recovery). Fixed, no details.
  */
-export const INTERRUPTED_RUN_ERROR_MESSAGE = "The run was interrupted because the server stopped.";
+export const INTERRUPTED_RUN_ERROR_MESSAGE = "The run was interrupted because the host restarted or stopped responding.";
 
 /** The RUN_ERROR.message for code "timeout": the run reached RUN_MAX_DURATION_MS and was stopped. Fixed. */
 export const TIMEOUT_RUN_ERROR_MESSAGE = "The run was stopped because it took longer than the time limit.";
