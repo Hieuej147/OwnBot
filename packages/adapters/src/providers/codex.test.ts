@@ -143,7 +143,7 @@ test("Codex native-off mode retains OwnBot tools and refuses native approvals", 
   const started = sent.find(({ method }) => method === "thread/start")?.params;
   expect(started).toMatchObject({ ephemeral: true, sandbox: "read-only", approvalPolicy: "never",
     dynamicTools: [{ name: "ownbot", tools: [{ name: "remember" }] }],
-    config: { web_search: "disabled", agents: { enabled: false }, "features.code_mode.direct_only_tool_namespaces": expect.arrayContaining(["ownbot"]),
+    config: { web_search: "disabled", agents: { enabled: false }, tool_output_token_limit: 100_000, "features.code_mode.direct_only_tool_namespaces": expect.arrayContaining(["ownbot"]),
       features: { shell_tool: false, unified_exec: false, view_image: false, goals: false, web_search: false, image_generation: false } } });
   expect(sent.filter(({ id, method }) => (id === "shell-1" || id === "patch-1") && !method).map(({ result }) => result))
     .toEqual([{ decision: "decline" }, { decision: "decline" }]);

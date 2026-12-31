@@ -65,6 +65,8 @@ function stepOf(item: Item) {
   }
 }
 
+/** Tokens Codex keeps from one tool result; about 400 KB of text, well inside current Codex context windows. */
+const CODEX_TOOL_OUTPUT_TOKEN_LIMIT = 100_000;
 /** Codex refuses a thread whose dynamic tools use its own "mcp__" prefix. A server slug never starts with "_", so the name stays unique. */
 const codexToolName = (name: string) => name.startsWith(MCP_TOOL_PREFIX) ? `mcp_${name.slice(MCP_TOOL_PREFIX.length)}` : name;
 
@@ -313,8 +315,11 @@ export const codexSession: ProviderSessionFactory = async (start) => {
       ...(start.instructions ? { developerInstructions: start.instructions } : {}),
       // Memory is OwnBot's (bot_memories): Codex keeps none of its own, on every turn (start and resume).
       // Codex reports hosted web search as activity. Regular turns follow the provider's search settings.
+      // Codex cuts every tool result over its model's default (about 10k tokens) and keeps no full copy.
+      // OwnBot dynamic tools cannot declare a larger size, so raise the shared limit.
       config: {
-        "features.code_mode.direct_only_tool_namespaces": [...OWNBOT_TOOL_NAMESPACES], "features.memories": false, "features.memory_tool": false },
+        "features.code_mode.direct_only_tool_namespaces": [...OWNBOT_TOOL_NAMESPACES], "features.memories": false, "features.memory_tool": false,
+        tool_output_token_limit: CODEX_TOOL_OUTPUT_TOKEN_LIMIT },
     };
     if (savedThread) {
       try {
