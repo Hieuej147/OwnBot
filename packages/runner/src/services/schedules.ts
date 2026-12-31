@@ -1,6 +1,7 @@
 import type { BotWait, CreateScheduleBody, RoutineRunNowResponse, Schedule, UpdateScheduleBody } from "@ownbot/contracts";
-import { type Db, type ScheduleRow, listRoutineRuns, accountTimezone, closeBotWait, listBotWaits, changeSchedule, createSchedule, databaseNow, deleteSchedule, fireScheduleNow, getOwnedSchedule, hasActiveBotAccess, listSchedules, listScheduleFires, pauseOwnedSchedule } from "@ownbot/db";
+import { type Db, type ScheduleRow, listRoutineRuns, accountTimezone, closeBotWait, listBotWaits, changeSchedule, createSchedule, databaseNow, deleteSchedule, fireScheduleNow, getAccessibleBot, getOwnedSchedule, hasActiveBotAccess, listSchedules, listScheduleFires, pauseOwnedSchedule } from "@ownbot/db";
 import { InvalidScheduleError, firstScheduleBoundary, nextRoutineRun, resolveScheduleTriggers } from "./schedule-timing.ts";
+import { hasOwnerModelLock } from "../executor/provider-access.ts";
 import { toWireEvent } from "../agui/event-log.ts";
 import { logEvent } from "../logging/logger.ts";
 
@@ -32,10 +33,23 @@ function timing<T>(fn: () => T): T {
 export function createScheduleService(db: Db, options: { now?: () => Date } = {}) {
   /** The database's clock (a test's clock when given): due times, delays and "in the past" agree with the worker's. */
   const clock = async (): Promise<Date> => options.now?.() ?? databaseNow(db);
+  async function lockedModel(userId: string, botId: string) {
+    const bot = await getAccessibleBot(db, { userId, botId });
+    if (bot?.runtimeKind !== "cli" || !bot.provider) return false;
+    return hasOwnerModelLock(db, userId, bot.provider, bot.memberPrivate);
+  }
   const update = async (userId: string, id: string, fields: UpdateScheduleBody & { enabled?: boolean }): Promise<Schedule> => {
     if (typeof fields.threadId === "string") {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(fields.threadId)) throw new ScheduleError("not_found");
       fields = { ...fields, threadId: fields.threadId.toLowerCase() };
+    }
+    if (fields.modelId !== undefined) {
+      const routine = await getOwnedSchedule(db, userId, id);
+      if (!routine) throw new ScheduleError("not_found");
+      if (await lockedModel(userId, routine.botId)) {
+        const { modelId: _modelId, ...rest } = fields;
+        fields = rest;
+      }
     }
     const now = await clock();
     const result = await changeSchedule(db, { userId, id, fields: (old) => {
@@ -99,7 +113,8 @@ export function createScheduleService(db: Db, options: { now?: () => Date } = {}
       const nextRunAt = timing(() => nextRoutineRun(cron, timezone, firstScheduleBoundary(now, body.startAt, triggers), triggers));
       if (!nextRunAt && !body.webhookEnabled && !body.githubEnabled && !body.messageProvider) throw new ScheduleError("invalid_schedule");
       if (body.channelId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.channelId)) throw new ScheduleError("not_found");
-      const result = await createSchedule(db, { userId, botId: body.botId, ...(body.channelId ? { channelId: body.channelId.toLowerCase() } : body.threadId ? { threadId: body.threadId } : {}), ...(body.name ? { name: body.name } : {}), prompt: body.prompt, modelId: body.modelId ?? null, thinkingLevel: body.thinkingLevel ?? null, notify: body.notify ?? true, notificationBindingIds: body.notificationBindingIds ?? [], webhookEnabled: body.webhookEnabled ?? false, githubEnabled: body.githubEnabled ?? false, messageProvider: body.messageProvider ?? null, cron, timezone, triggers, nextRunAt });
+      const modelId = body.modelId != null && !await lockedModel(userId, body.botId) ? body.modelId : null;
+      const result = await createSchedule(db, { userId, botId: body.botId, ...(body.channelId ? { channelId: body.channelId.toLowerCase() } : body.threadId ? { threadId: body.threadId } : {}), ...(body.name ? { name: body.name } : {}), prompt: body.prompt, modelId, thinkingLevel: body.thinkingLevel ?? null, notify: body.notify ?? true, notificationBindingIds: body.notificationBindingIds ?? [], webhookEnabled: body.webhookEnabled ?? false, githubEnabled: body.githubEnabled ?? false, messageProvider: body.messageProvider ?? null, cron, timezone, triggers, nextRunAt });
       if (result === "not_found") throw new ScheduleError("not_found");
       if (result === "forbidden") throw new ScheduleError("forbidden");
       if (result === "duplicate_name") throw new ScheduleError("duplicate_name");

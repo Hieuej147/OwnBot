@@ -536,7 +536,7 @@ export const InventoryEntrySchema = z
   .strict();
 export type InventoryEntry = z.infer<typeof InventoryEntrySchema>;
 
-export const SUPERVISOR_ERRORS = ["unauthorized", "invalid_request", "conflict", "busy", "not_found", "too_large", "insufficient_space", "backup_failed", "unavailable", "egress_firewall_required", "skills_snapshot_invalid", "provider_config_invalid", "provider_not_installed", "provider_private_only", "failed"] as const;
+export const SUPERVISOR_ERRORS = ["unauthorized", "invalid_request", "conflict", "busy", "not_found", "too_large", "insufficient_space", "backup_failed", "unavailable", "egress_firewall_required", "skills_snapshot_invalid", "provider_config_invalid", "provider_not_installed", "provider_pin_not_installed", "provider_private_only", "failed"] as const;
 export const SANDBOX_EGRESS_FIREWALL_MESSAGE = "Web access requires host firewall rules. On the Docker host, run: sudo bash apps/supervisor/scripts/restrict-computer-egress.sh";
 export const SupervisorErrorSchema = z.object({ error: z.enum(SUPERVISOR_ERRORS) }).strict();
 

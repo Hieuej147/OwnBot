@@ -5,7 +5,7 @@ import { ScrollView, Text, View } from "react-native";
 import { createRoutine, routineFailure, updateRoutine } from "../../lib/routines/api";
 import { createRoutineBody, fixedTiming, routineForm, routineFormProblem, routinePatch, type RoutineForm } from "../../lib/routines/form";
 import { useAccountTimezone, useRoutinesChanged } from "../../lib/routines/queries";
-import { useMember } from "../../lib/bots/queries";
+import { useBotRecord, useMember, useModels, useOwnerModel } from "../../lib/bots/queries";
 import { useSession } from "../../lib/session/session";
 import { Disclosure } from "../content/primitives";
 import { ScreenHeader } from "../inbox/screen-header";
@@ -24,6 +24,10 @@ export function RoutineEditor({ routine, botId, channelId, onDone }: {
 }) {
   const { request } = useSession();
   const member = useMember();
+  const bot = useBotRecord(botId).bot;
+  const provider = bot?.runtime.kind === "cli" ? bot.runtime.provider : null;
+  const ownerModel = useOwnerModel(provider, bot?.memberPrivate === true);
+  const catalog = useModels(ownerModel.model ? provider : null);
   const changed = useRoutinesChanged();
   const account = useAccountTimezone().data;
   const [saved] = useState(() => routineForm(routine));
@@ -43,10 +47,11 @@ export function RoutineEditor({ routine, botId, channelId, onDone }: {
     if (problem || saving) return;
     setSaving(true);
     try {
+      const submitted = ownerModel.model === undefined ? form : { ...form, modelId: saved.modelId };
       if (routine) {
-        const patch = routinePatch(routine, form, account ?? here);
+        const patch = routinePatch(routine, submitted, account ?? here);
         if (Object.keys(patch).length) await updateRoutine(request, routine.id, patch);
-      } else await createRoutine(request, createRoutineBody(form, { botId, channelId }));
+      } else await createRoutine(request, createRoutineBody(submitted, { botId, channelId }));
       await changed();
       onDone();
     } catch (cause) { setError(routineFailure(cause)); setSaving(false); }
@@ -78,8 +83,9 @@ export function RoutineEditor({ routine, botId, channelId, onDone }: {
       <ToggleField label="Notify me when it finishes" value={form.notify} disabled={saving} onChange={(notify) => update({ notify })} />
       <Disclosure label="Advanced" initiallyOpen={false}>
         <View className="gap-4">
-          <TextField label="Model" placeholder="Use the bot's model" autoCapitalize="none" autoCorrect={false} maxLength={200} editable={!saving}
-            value={form.modelId} onChangeText={(modelId) => update({ modelId })} />
+          {ownerModel.model !== undefined ? <Text className="text-muted-foreground">Model chosen by the host owner: {catalog.data?.find(({ id }) => id === ownerModel.model)?.name ?? ownerModel.model ?? "Provider default"}</Text>
+            : !ownerModel.loading && <TextField label="Model" placeholder="Use the bot's model" autoCapitalize="none" autoCorrect={false} maxLength={200} editable={!saving}
+              value={form.modelId} onChangeText={(modelId) => update({ modelId })} />}
           <SelectField label="Thinking" value={form.thinking} options={levels} disabled={saving} onChange={(thinking) => update({ thinking })} />
           {!member && <>
             <ToggleField label="Run on a webhook" note="Get its address and secret on the web, under the routine's Webhook tab." value={form.webhook} disabled={saving}

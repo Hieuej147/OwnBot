@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import { testRemoteAgent } from "../../lib/bots/api";
 import { agentProblem, botProviderOptions, type BotForm } from "../../lib/bots/form";
-import { useBotProviders, useMember, useModels, useRefreshModels } from "../../lib/bots/queries";
+import { useBotProviders, useMember, useModels, useOwnerModel, useRefreshModels } from "../../lib/bots/queries";
 import { useSession } from "../../lib/session/session";
 import { useRole } from "../../lib/settings/queries";
 import { Button } from "../shared/button";
@@ -28,10 +28,11 @@ export function InstructionFields({ form, disabled, update, lines }: FieldsProps
     maxLength={BOT_INSTRUCTIONS_MAX_LENGTH} onChangeText={(instructions) => update({ instructions })} />;
 }
 
-export function RuntimeFields({ form, disabled, update, creating, locked, savedProvider, botId, keyText, setKeyText, keySaved, onIdentity }: FieldsProps & {
+export function RuntimeFields({ form, disabled, update, creating, locked, privateBot = creating, savedProvider, botId, keyText, setKeyText, keySaved, onIdentity }: FieldsProps & {
   creating: boolean;
   /** The runtime of a granted bot is controlled by its owner. */
   locked: boolean;
+  privateBot?: boolean;
   savedProvider?: ProviderId | null;
   botId?: string; keyText: string; setKeyText: (value: string) => void; keySaved: boolean;
   onIdentity?: ((identity: RemoteAgentIdentity, address: string) => void) | undefined;
@@ -41,13 +42,15 @@ export function RuntimeFields({ form, disabled, update, creating, locked, savedP
   const provider = form.kind === "cli" ? form.provider : null;
   const providers = useBotProviders(form.kind === "cli" && !locked);
   const models = useModels(provider);
+  const ownerModel = useOwnerModel(provider, privateBot);
   const refresh = useRefreshModels();
   const remote = form.kind === "agui_remote";
   const offered = creating || !owner ? providers.data ?? [] : ProviderIdSchema.options;
   const listed = botProviderOptions(offered, owner ? provider : savedProvider ?? null, !owner && providers.data !== undefined);
   const selectedProvider = listed.some(({ value }) => value === provider) ? provider ?? "" : "";
-  const model = models.data?.find((entry) => form.modelId ? entry.id === form.modelId : entry.isDefault);
-  const efforts = models.data?.length ? model?.efforts ?? [] : ThinkingLevelSchema.options;
+  const displayedModel = ownerModel.model === undefined ? form.modelId : ownerModel.model;
+  const model = models.data?.find((entry) => displayedModel ? entry.id === displayedModel : entry.isDefault);
+  const efforts = models.data?.length && (ownerModel.model === undefined || model) ? model?.efforts ?? [] : ThinkingLevelSchema.options;
   // A catalog can stop listing a saved level. Keep showing it until the person changes it.
   const levels = form.thinkingLevel && !efforts.includes(form.thinkingLevel) ? [form.thinkingLevel, ...efforts] : efforts;
 
@@ -68,7 +71,8 @@ export function RuntimeFields({ form, disabled, update, creating, locked, savedP
           ? "No provider is available."
           : form.provider && PROVIDER_NATIVE_APPROVALS[form.provider] !== "enforced" ? CLI_APPROVAL_LIMIT : undefined}
         onChange={(provider) => { if (provider && provider !== form.provider) update({ provider, modelId: "", thinkingLevel: "" }); }} />}
-      {models.data?.length ? <SelectField label="Model" testID="bot-model" value={form.modelId} disabled={disabled} onChange={chooseModel}
+      {ownerModel.model !== undefined ? <Text className="text-muted-foreground">Model chosen by the host owner: {ownerModel.model === null ? "Provider default" : model?.name ?? ownerModel.model}</Text>
+        : ownerModel.loading ? null : models.data?.length ? <SelectField label="Model" testID="bot-model" value={form.modelId} disabled={disabled} onChange={chooseModel}
         options={[{ value: "", label: "Provider default" },
           ...(form.modelId && !models.data.some(({ id }) => id === form.modelId) ? [{ value: form.modelId, label: form.modelId }] : []),
           ...models.data.map(({ id, name }) => ({ value: id, label: name }))]} />

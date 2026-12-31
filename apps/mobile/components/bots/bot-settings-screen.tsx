@@ -3,7 +3,7 @@ import { useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { Alert, ScrollView, Text, View } from "react-native";
 import { archiveBot, getSandboxEgress, setSandboxWebAccess, updateBot } from "../../lib/bots/api";
-import { useBotsChanged, useMember } from "../../lib/bots/queries";
+import { useBotsChanged, useMember, useModels, useOwnerModel } from "../../lib/bots/queries";
 import { HostResponseError } from "../../lib/api/json";
 import { useSession } from "../../lib/session/session";
 import { ScreenHeader } from "../inbox/screen-header";
@@ -31,8 +31,13 @@ function BotSettings({ bot }: { bot: BotOverview }) {
   const editable = workspaceAccess || bot.accessLevel === "manage";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const provider = bot.runtime.kind === "cli" ? bot.runtime.provider : null;
+  const ownerModel = useOwnerModel(provider, bot.memberPrivate === true);
+  const catalog = useModels(ownerModel.model ? provider : null);
+  const model = ownerModel.model === undefined ? bot.modelId
+    : `Model chosen by the host owner: ${catalog.data?.find(({ id }) => id === ownerModel.model)?.name ?? ownerModel.model ?? "Provider default"}`;
   const runtime = bot.runtime.kind === "agui_remote" ? "External AG-UI agent"
-    : [bot.runtime.provider ? PROVIDER_NAMES[bot.runtime.provider] : "No provider", bot.modelId].filter(Boolean).join(" · ");
+    : [bot.runtime.provider ? PROVIDER_NAMES[bot.runtime.provider] : "No provider", model].filter(Boolean).join(" · ");
 
   async function change(action: () => Promise<unknown>, failure: string, done?: () => void) {
     if (busy) return;

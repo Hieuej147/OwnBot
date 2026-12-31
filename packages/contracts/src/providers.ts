@@ -171,9 +171,11 @@ const ProviderQuota = {
   dailyRunLimit: z.number().int().min(1).max(10_000).nullable(),
   concurrentRunLimit: z.number().int().min(1).max(100).nullable(),
 };
+const OwnerGrantModelSchema = z.string().trim().min(1).max(200).nullable();
 export const OwnerProviderGrantBodySchema = z.object({
   mode: OwnerProviderModeSchema,
   termsVersion: z.literal(OWNER_PROVIDER_TERMS_VERSION),
+  model: OwnerGrantModelSchema.optional(),
   dailyRunLimit: ProviderQuota.dailyRunLimit.optional(),
   concurrentRunLimit: ProviderQuota.concurrentRunLimit.optional(),
 }).strict();
@@ -195,6 +197,7 @@ export type SharedProviderUsage = z.infer<typeof SharedProviderUsageSchema>;
 export const OwnerProviderUsageSchema = z.object({
   provider: OwnerGatewayProviderSchema,
   mode: OwnerProviderModeSchema,
+  model: OwnerGrantModelSchema.optional(),
   ...ProviderQuota,
   ...ProviderUsage,
 }).strict();
@@ -223,6 +226,14 @@ export const WorkspaceProvidersSchema = z.object({
   providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema, personal: z.enum(["signed_out", "connecting", "ready", "unavailable"]).optional(), signInUnavailableReason: CliSignInUnavailableReasonSchema.optional(), gatewaySignIn: GatewaySignInAvailabilitySchema.optional(), ownerUsage: OwnerProviderUsageSchema.optional(), sharedUsage: SharedProviderUsageSchema.optional() })),
 });
 export type WorkspaceProvider = z.infer<typeof WorkspaceProvidersSchema>["providers"][number];
+
+/** An undefined result leaves the model editable. A null model uses the provider default. */
+export function workspaceOwnerModel(provider: WorkspaceProvider | undefined, privateBot = true): string | null | undefined {
+  if (provider?.access === "owner_subscription" || provider?.access === "owner_api_key" ||
+      (provider?.access === "own_sign_in" && !privateBot && provider.ownerUsage && provider.gatewaySignIn?.state !== "ready")) {
+    return provider.ownerUsage?.model ?? null;
+  }
+}
 
 /** Codex config the locked CLI always gets (sign-in and runs): no analytics, telemetry or update check, file credentials. */
 export const CODEX_CONFIG_FLAGS: readonly string[] = [

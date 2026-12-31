@@ -14,7 +14,9 @@ Before upgrading, stop and remove computers from the old member Team-key path an
 
 For Team keys, enable the provider under **People → Team keys for members** after saving the key. Under a person’s **Access and sessions**, set optional daily or concurrent limits per provider. The daily limit resets at midnight UTC. Shared model lists come from the gateway catalog. The Inception catalog lists the chat models available to the pinned Pi adapter. Inception serves the Mercury API through December 28, 2026. See the [Inception wind-down notice](https://docs.inceptionlabs.ai/support/wind-down). Turning off a Team provider stops the members’ running Team-key runs and refuses later requests. Quota-limited shared access requires a durable run reservation, so helper probes are refused for that access.
 
-For owner-account grants, choose the provider and credential under the person’s **Access and sessions** and acknowledge that provider’s terms. Revoking a grant stops pending runs, cancels active streams and denies subsequent provider calls. Claude uses the configured model or CLI default. Codex uses HTTPS Responses and falls back to HTTPS when an upgrade is refused by the computer relay.
+For owner-account grants, choose the provider, credential, and model under the person’s **Access and sessions**, then acknowledge that provider’s terms. The grant's model or **Provider default** applies to each new run that uses the grant, including routines. Revoking a grant stops pending runs, cancels active streams and denies subsequent provider calls. Codex uses HTTPS Responses and falls back to HTTPS when an upgrade is refused by the computer relay.
+
+The supervisor reads the owner's Claude catalog from the installed CLI with networking disabled and a temporary empty home. Owner runs in individual gateway computers can use an installed release with the pinned launch configuration. Member and Team gateway computers use pinned releases.
 
 | Provider pin | Host credential and routes |
 | --- | --- |

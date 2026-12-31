@@ -108,11 +108,12 @@ export class AgentStdioError extends Error {
 
 /** No computer can be reached (provider none, Docker or the supervisor down): nothing ran. Fixed message. */
 export class SandboxUnavailableError extends Error {
-  constructor(readonly reason?: "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_private_only" | "backup_failed" | "kubernetes_takeover_unavailable" | "kubernetes_cli_signin_unavailable") {
+  constructor(readonly reason?: "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_pin_not_installed" | "provider_private_only" | "backup_failed" | "kubernetes_takeover_unavailable" | "kubernetes_cli_signin_unavailable") {
     super(reason === "egress_firewall_required" ? PROVIDER_RUN_ERROR_MESSAGES.egressFirewallRequired
       : reason === "skills_snapshot_invalid" ? PROVIDER_RUN_ERROR_MESSAGES.skillsSnapshotInvalid
       : reason === "provider_config_invalid" ? PROVIDER_RUN_ERROR_MESSAGES.providerConfigInvalid
       : reason === "provider_not_installed" ? PROVIDER_RUN_ERROR_MESSAGES.notInstalled
+      : reason === "provider_pin_not_installed" ? PROVIDER_RUN_ERROR_MESSAGES.pinNotInstalled
       : reason === "provider_private_only" ? PROVIDER_RUN_ERROR_MESSAGES.providerPrivateOnly
       : reason === "kubernetes_takeover_unavailable" ? "Agent-requested desktop takeover is unavailable on Kubernetes."
       : reason === "kubernetes_cli_signin_unavailable" ? KUBERNETES_CLI_SIGNIN_UNAVAILABLE

@@ -28,6 +28,8 @@ Invited members and administrators each get a workspace for their bots, chats, f
 
 You can configure a private bot with any listed CLI provider. **Settings → Providers** shows your workspace’s access. A new private bot needs provider access before it can run. When the owner enables a Team key through the model gateway, members can use it for private bots and eligible host bots they have been granted access to.
 
+The owner can also grant access to their provider account under **People → Access and sessions**. The grant sets the model or uses the provider default. If a bot or routine runs through that grant, its settings show the owner's model. Changes to the grant apply to the member's next run.
+
 ## Grant bot access
 
 Open a person’s access settings in **People** to manage which bots they can use. A bot grant is separate from host membership. Connection credentials, computer access, and shared provider access have their own authorization. A conversation held by one member stays scoped to that member.

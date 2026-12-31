@@ -1,5 +1,5 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ProviderCommand, ProviderId, ProviderNativeToolMode } from "@ownbot/contracts";
+import { workspaceOwnerModel, type ProviderCommand, type ProviderId, type ProviderNativeToolMode } from "@ownbot/contracts";
 import { useMe } from "../auth/queries";
 import { ApiError } from "../../api/client";
 import { listWorkspaceProviders, listProviderModels, listProviderSettings, updateProviderNativeTools, updateProviderPreference, updateProviderSetting } from "../../api/providers";
@@ -23,6 +23,18 @@ export function useProviderModels(id: ProviderId | null, personal = false) {
     ...(personal ? { gcTime: 0 } : {}),
     retry: false,
   });
+}
+
+export function useOwnerModelLabel(provider: ProviderId | null, privateBot: boolean, enabled?: boolean) {
+  const me = useMe().data;
+  const member = enabled ?? (me?.role === "member");
+  const workspace = useWorkspaceProviders(member && provider !== null);
+  const model = workspaceOwnerModel(member ? workspace.data?.find(({ id }) => id === provider) : undefined, privateBot);
+  const catalog = useProviderModels(model ? provider : null, true);
+  return {
+    label: model === undefined ? undefined : catalog.data?.models.find(({ id }) => id === model)?.name ?? model ?? "Provider default",
+    loading: member && provider !== null && workspace.data === undefined,
+  };
 }
 
 export function isProviderSettingsForbidden(error: unknown) {

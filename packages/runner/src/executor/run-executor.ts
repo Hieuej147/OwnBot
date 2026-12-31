@@ -155,7 +155,7 @@ import { STEERED_MESSAGE_EVENT } from "./cli-runtime.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { OwnerSubscriptionProviderSchema } from "@ownbot/contracts";
 import { modelGatewayDeployment, modelGatewayEnabled, type ModelGatewaySelection } from "./model-gateway.ts";
-import { resolveProviderAccess } from "./provider-access.ts";
+import { resolveProviderSelection } from "./provider-access.ts";
 
 /** A string field of a frame (its producer, the mapper or a remote runtime's ingress, checked it). */
 function fieldOf(frame: BaseEvent, name: string): string {
@@ -173,11 +173,11 @@ async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; b
     const revision = deployment === personal.deployment && provider
       ? await getReadyPersonalGatewayRevision(deps.db, { userId: scope.userId, provider }, deployment) : undefined;
     const modelGateway: ModelGatewaySelection | undefined = deps.lease && deps.cliSandbox && revision === personal.revision ? personal : undefined;
-    return { ownerCli: Boolean(modelGateway && !restricted && await deps.cliOwner?.(scope.userId)), ownSignIn: undefined, modelGateway };
+    return { ownerCli: Boolean(modelGateway && !restricted && await deps.cliOwner?.(scope.userId)), ownSignIn: undefined, modelGateway, model: undefined };
   }
-  const access = provider ? await resolveProviderAccess(deps, scope.userId, provider, {
+  const { access, model } = provider ? await resolveProviderSelection(deps, scope.userId, provider, {
     botId: scope.botId, restricted, workspacePrivate, allowShared: Boolean(deps.cliRuntime),
-  }) : "unavailable";
+  }) : { access: "unavailable" as const, model: undefined };
   const ownerCli = access === "host";
   const account = provider && access === "own_sign_in" ? await getProviderAccount(deps.db, { userId: scope.userId, provider }) : undefined;
   const ownSignIn = account?.state === "ready" ? account.revision : undefined;
@@ -185,7 +185,7 @@ async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; b
   const gatewayProvider = OwnerSubscriptionProviderSchema.safeParse(provider);
   const modelGateway = access === "shared" || access === "owner_api_key" || access === "owner_subscription" ? access
     : ownerCli && gatewayProvider.success && modelGatewayEnabled() ? "auto" as const : undefined;
-  return { ownerCli, ownSignIn, modelGateway };
+  return { ownerCli, ownSignIn, modelGateway, model };
 }
 
 export interface RunExecutorDeps {
@@ -1329,7 +1329,7 @@ function playRun(
       const restricted = currentBot.memberPrivate || currentBot.memberEdited || input.bot.memberEdited ||
         (!!deps.lease && input.bot.memberEdited === undefined && currentBot.instructions !== input.bot.instructions &&
           await wasBotRestrictionLifted(db, currentBot.id));
-      const { ownerCli, ownSignIn, modelGateway } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, currentBot.memberPrivate, input.personalProvider);
+      const { ownerCli, ownSignIn, modelGateway, model } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, currentBot.memberPrivate, input.personalProvider);
       const stalePersonal = input.personalProvider?.mode === "personal_gateway"
         ? !modelGateway || currentBot.provider !== input.bot.provider || currentBot.runtimeKind !== "cli"
         : input.personalProvider && ownSignIn !== input.personalProvider.revision;
@@ -1490,7 +1490,8 @@ function playRun(
               return undefined;
             }
           } } : undefined;
-        const runInput = await createRunInput({ deps, input, actionScope, gateway, verifyLease, remoteAnswers,
+        const runtimeInput = !remote && model !== undefined ? { ...input, bot: { ...input.bot, modelId: model } } : input;
+        const runInput = await createRunInput({ deps, input: runtimeInput, actionScope, gateway, verifyLease, remoteAnswers,
           signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions, cliSandbox, skills, pinnedSkills: Boolean(skills?.length),
           remoteEpoch: remoteSurfaceEpoch, replayingUserTurn: newUserMessages === 0, ...(autoCompact ? { autoCompact } : {}) });
         if (input.vaultResult) runInput.turnInstruction = `Continue the interrupted turn. request_secret returned ${JSON.stringify(input.vaultResult)}.`;
@@ -1571,6 +1572,7 @@ function playRun(
               sandbox: cliSandbox,
             }),
             ...(ownSignIn ? { ownSignIn } : {}),
+            ...(!remote && model !== undefined ? { ownerGrant: true as const } : {}),
             newUserMessageIds: new Set(input.userMessages.map(({ id }) => id)),
             fixtureFileWrites,
             ...(preview ? { richUiPreview: preview } : {}),

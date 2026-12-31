@@ -89,6 +89,7 @@ export const PROVIDER_RUN_ERROR_MESSAGES = {
   mcpLoad: "The provider could not load an MCP server. Check its configuration and try again.",
   other: "The CLI provider could not complete this run.",
   notInstalled: "The provider CLI is not installed.",
+  pinNotInstalled: "The host needs to install the pinned provider CLI version for this gateway computer.",
   computerDisconnected: "The connection to the bot's computer was lost. Try again.",
   inaccessible: "This run cannot access the CLI provider.",
   unsupported: "This provider is not available yet.",

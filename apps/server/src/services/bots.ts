@@ -18,6 +18,7 @@ import {
   updateBot,
   writeBotSkill,
 } from "@ownbot/db";
+import { hasOwnerModelLock } from "@ownbot/runner/executor/provider-access.ts";
 import { checkRemoteAgentEndpoint } from "@ownbot/adapters";
 import { botPreview } from "./bot-preview.ts";
 import { welcomePrompt } from "./bot-welcome.ts";
@@ -159,6 +160,9 @@ export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins
           throw new AuthRequestError("forbidden");
         }
         const fields = withThinkingLevel(botFields(body, privateOrigins), null);
+        if (member && fields.modelId != null && fields.provider && await hasOwnerModelLock(tx, userId, fields.provider, true)) {
+          delete fields.modelId;
+        }
         await checkRuntimeSecret(tx, userId, fields);
         const bot = await createBot(tx, { userId, name: body.name, ...fields });
         const scope = { userId, botId: bot.id };
@@ -175,6 +179,10 @@ export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins
       const workspaceOwned = current.userId === actorId;
       if (memberActorId && body.runtime && (!workspaceOwned || body.runtime.kind !== "cli")) throw new AuthRequestError("forbidden");
       const fields = withThinkingLevel(botFields(body, privateOrigins), { runtimeKind: current.runtimeKind, thinkingLevel: current.thinkingLevel });
+      const provider = fields.provider === undefined ? current.provider : fields.provider;
+      if (memberActorId && fields.modelId !== undefined && provider && await hasOwnerModelLock(db, actorId, provider, current.memberPrivate)) {
+        delete fields.modelId;
+      }
       await checkRuntimeSecret(db, current.userId, fields);
       const updated = await updateBot(db, { botId: current.id, userId: current.userId, actorId, fields,
         ...(memberActorId && !workspaceOwned ? { memberActorId } : {}) });

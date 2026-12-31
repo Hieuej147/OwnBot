@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { ownerProviderHomeLabels, ownerProviderHomeName } from "./provider-home-store.ts";
 import { ACP_PROVIDER_ARGS, CODEX_CONFIG_FLAGS, OwnerGatewayProviderSchema, type ProviderId } from "../../../packages/contracts/src/providers.ts";
 import { AGENT_NAMED_KEY, OPENCODE_GO_KEY } from "../../../packages/contracts/src/sandbox.ts";
@@ -389,10 +390,16 @@ export function supportsTeamLogin(release: ProviderRelease): boolean {
  * credential kept on the host. Team-key releases and pinned owner-grant providers qualify,
  * including the Copilot and Antigravity pins with their API-key-only relay configuration.
  */
-export function supportsModelGatewayComputer(release: ProviderRelease): boolean {
+export function supportsModelGatewayComputer(release: ProviderRelease, owner = false): boolean {
   if (supportsTeamLogin(release)) return true;
+  if (!OwnerGatewayProviderSchema.safeParse(release.id).success) return false;
   const pinned = inspectProviderRelease(release.id, release.version);
-  return pinned !== undefined && OwnerGatewayProviderSchema.safeParse(release.id).success;
+  if (pinned) return true;
+  const template = owner && inspectProviderRelease(release.id);
+  if (!template) return false;
+  const launchShape = ({ entry, home, key, isolation, catalog, teamKeyOnly, nativeWebSearch, hosts }: ProviderRelease) =>
+    ({ entry, home, key, isolation, catalog, teamKeyOnly, nativeWebSearch, hosts });
+  return isDeepStrictEqual(launchShape(release), launchShape(template));
 }
 
 export function providerVolumeNames(deployment: string, release: ProviderRelease) {

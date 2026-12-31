@@ -11,6 +11,7 @@ const EntrySchema = ProviderModelsSchema.extend({
   version: ProviderSettingSchema.shape.versions.element.min(1),
   fetchedAt: ProviderSettingSchema.shape.update.unwrap().shape.checkedAt.unwrap().int().nonnegative(),
   models: ProviderModelsSchema,
+  offline: ProviderModelsSchema.shape.models.element.shape.isDefault,
 }).strict();
 type Entry = ReturnType<typeof EntrySchema.parse>;
 type Entries = Partial<Record<ProviderId, Entry>>;
@@ -56,14 +57,14 @@ export function createProviderModelCache(file?: string, now: () => number = Date
 
   return {
     get: (id: ProviderId) => entries[id],
-    fresh(id: ProviderId, version: string): ProviderModels | undefined {
+    fresh(id: ProviderId, version: string, offline = false): ProviderModels | undefined {
       const entry = entries[id];
-      if (!entry || entry.version !== version) return;
+      if (!entry || entry.version !== version || (entry.offline ?? false) !== offline) return;
       const age = now() - entry.fetchedAt;
       if (age >= 0 && age < MODEL_CATALOG_MAX_AGE_MS) return entry.models;
     },
-    set(id: ProviderId, version: string, models: ProviderModels) {
-      const entry = EntrySchema.parse({ version, fetchedAt: now(), models });
+    set(id: ProviderId, version: string, models: ProviderModels, offline = false) {
+      const entry = EntrySchema.parse({ version, fetchedAt: now(), models, ...(offline ? { offline } : {}) });
       write({ ...entries, [id]: entry });
     },
     delete(id: ProviderId) {

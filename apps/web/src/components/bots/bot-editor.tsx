@@ -16,7 +16,7 @@ import AvatarOptionGroup from "./avatar-option-group";
 import RemoteAgentConnection from "./remote-agent-connection";
 import { createSecret, deleteSecret, rotateSecret } from "../../lib/bots/remote-agent";
 import BotModelInput from "./bot-model-input";
-import { REMOTE_AGENT_DEFAULT_SECRET_HEADER, RichUiModeSchema, BusyMessageModeSchema, CLI_APPROVAL_LIMIT, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, type BusyMessageMode, type ThinkingLevel } from "@ownbot/contracts";
+import { REMOTE_AGENT_DEFAULT_SECRET_HEADER, RichUiModeSchema, BusyMessageModeSchema, CLI_APPROVAL_LIMIT, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, workspaceOwnerModel, type BusyMessageMode, type ThinkingLevel } from "@ownbot/contracts";
 import { useDraftState } from "../account/draft-guard";
 import { useWorkspaceProviders, useProviderModels, useProviderSettings } from "../../lib/providers/queries";
 import { useSkills } from "../../lib/skills";
@@ -124,7 +124,7 @@ export default function BotEditor(props: BotEditorProps) {
   const workspaceCatalog = member || props.privateWorkspace === true;
   const runtimeLocked = !creating && member && bot?.workspaceOwned !== true;
   const providerSettings = useProviderSettings(creating && !workspaceCatalog);
-  const workspaceProviders = useWorkspaceProviders(workspaceCatalog && runtimeKind === "cli" && !runtimeLocked && (!section || section === "runtime"));
+  const workspaceProviders = useWorkspaceProviders(workspaceCatalog && runtimeKind === "cli" && (!section || section === "runtime"));
   const workspaceIds = workspaceProviders.data ? workspaceBotProviderIds(workspaceProviders.data) : [];
   const skillLibrary = useSkills(creating);
   const choice = !creating ? undefined : workspaceCatalog
@@ -148,13 +148,15 @@ export default function BotEditor(props: BotEditorProps) {
   const catalog = useProviderModels(catalogProvider, member);
   const loadingModels = !member && catalogProvider !== null && catalog.isPending;
   const models = catalogProvider && !catalog.isError && catalog.data?.models.length ? catalog.data.models : undefined;
-  const selectedModel = models?.find((entry) => modelId ? entry.id === modelId : entry.isDefault);
-  const efforts = models ? selectedModel?.efforts ?? [] : ThinkingLevelSchema.options;
+  const ownerModel = workspaceOwnerModel(workspaceProviders.data?.find(({ id }) => id === catalogProvider), bot?.memberPrivate ?? creating);
+  const displayedModel = ownerModel === undefined ? modelId : ownerModel;
+  const selectedModel = models?.find((entry) => displayedModel ? entry.id === displayedModel : entry.isDefault);
+  const efforts = models && (ownerModel === undefined || selectedModel) ? selectedModel?.efforts ?? [] : ThinkingLevelSchema.options;
   const noEffort = selectedModel?.efforts.length === 0;
   const selectedEffort = thinkingLevel && efforts.includes(thinkingLevel) ? thinkingLevel : "";
   // A remote agent keeps its own thinking level: the server accepts only null for one.
   const fields: BotInput = {
-    name: name.trim(), ...(title.trim() || bot?.title ? { title: title.trim() } : {}), description, instructions: remote ? bot?.instructions ?? "" : instructions, modelId: modelId.trim() || null, runtime,
+    name: name.trim(), ...(title.trim() || bot?.title ? { title: title.trim() } : {}), description, instructions: remote ? bot?.instructions ?? "" : instructions, modelId: ownerModel === undefined ? modelId.trim() || null : null, runtime,
     thinkingLevel: remote ? null : thinkingLevel || null, reasoningDisplay: showReasoning ? "on" : "off",
     busyMessageMode: busyMode || null, richUi, remoteFilesInPages,
     ...(bot || voice.trim() ? { voice: voice.trim() || null } : {}),
@@ -169,7 +171,8 @@ export default function BotEditor(props: BotEditorProps) {
   // A catalog can stop advertising a saved model or effort. Preserve the stored value until
   // the user changes the model, effort, or provider.
   const selectionChanged = bot === null || changed.modelId !== undefined || changed.thinkingLevel !== undefined || changed.runtime;
-  const submittedFields = models && selectionChanged ? { ...fields, thinkingLevel: selectedEffort || null } : fields;
+  const normalizedFields = models && selectionChanged ? { ...fields, thinkingLevel: selectedEffort || null } : fields;
+  const submittedFields = bot && ownerModel !== undefined ? { ...normalizedFields, modelId: base.modelId } : normalizedFields;
   const patch = changedFields(base, submittedFields);
   const typedKey = remote && keyValue !== "";
   const unchanged = bot !== null && Object.keys(patch).length === 0 && !typedKey;
@@ -358,7 +361,9 @@ export default function BotEditor(props: BotEditorProps) {
             } : undefined}
             onHeaderChange={setSecretHeader} onKeyChange={setKeyValue} onRemoveKey={() => setSavedSecretId(null)} />
         </Field>
-      )) : (
+      )) : ownerModel !== undefined ? (
+        <p className="text-sm text-muted-foreground">Model chosen by the host owner: {ownerModel === null ? "Provider default" : selectedModel?.name ?? ownerModel}</p>
+      ) : member && catalogProvider && !workspaceProviders.data ? null : (
         <Field label="Model" htmlFor={`${id}-model`}>
           <BotModelInput id={`${id}-model`} value={modelId} models={models} loading={loadingModels} showNote={!!catalogProvider}
             onChange={(next) => {

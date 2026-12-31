@@ -29,7 +29,7 @@ import {
 
 /** Fixed error codes the supervisor returns without exposing Docker errors. */
 export class SupervisorError extends Error {
-  constructor(readonly code: "conflict" | "busy" | "not_found" | "unavailable" | "too_large" | "insufficient_space" | "backup_failed" | "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_private_only") {
+  constructor(readonly code: "conflict" | "busy" | "not_found" | "unavailable" | "too_large" | "insufficient_space" | "backup_failed" | "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_pin_not_installed" | "provider_private_only") {
     super(code);
     this.name = "SupervisorError";
   }
@@ -302,6 +302,7 @@ export function createComputerService(options: {
     const runningGateway = running?.labels[LABEL.modelGateway] === "true";
     const modelGateway = request.modelGateway === true || Boolean(protectRuntime && runningGateway && !request.profile);
     const webAccess = !modelGateway && !memberWeb && request.egress.mode === "open";
+    const gatewayOwner = modelGateway && !memberUserId && !request.memberComputer && !request.sharedWorkspace && !team;
     const gatewayOwnerWeb = modelGateway && !memberUserId && !request.memberComputer && !request.sharedWorkspace &&
       (request.egress.mode === "open" || request.egress.hosts.length > 0);
     const firewalledProxy = memberWeb || gatewayOwnerWeb;
@@ -326,9 +327,11 @@ export function createComputerService(options: {
     if (protectRuntime && request.agentProvider && activePersonal !== personal?.homeRef) throw new SupervisorError("busy");
     const provider = protectRuntime ? running?.labels[LABEL.provider] : request.agentProvider;
     const version = protectRuntime ? running?.labels[LABEL.providerVersion] : request.agentVersion;
-    const release = provider ? await (options.resolveProviderRuntime ?? inspectProviderRelease)(provider, version) : undefined;
-    if (provider && !release) throw new SupervisorError("provider_not_installed");
-    if (modelGateway && (!release || !supportsModelGatewayComputer(release))) throw new SupervisorError("provider_private_only");
+    const pinned = provider && modelGateway && !gatewayOwner ? inspectProviderRelease(provider) : undefined;
+    const release = provider ? await (options.resolveProviderRuntime ?? inspectProviderRelease)(provider, version ?? pinned?.version) : undefined;
+    if (provider && !release) throw new SupervisorError(pinned && (!version || version === pinned.version)
+      ? "provider_pin_not_installed" : "provider_not_installed");
+    if (modelGateway && (!release || !supportsModelGatewayComputer(release, gatewayOwner))) throw new SupervisorError("provider_private_only");
     if (!modelGateway && team && request.profile === "agent" && (request.sharedWorkspace || !release || !supportsTeamLogin(release))) throw new SupervisorError("provider_private_only");
     const personalVolume = personal && release ? await options.homes!.resolve(release.id, personal) : undefined;
     if (personal && !personalVolume) throw new SupervisorError("not_found");
@@ -339,7 +342,10 @@ export function createComputerService(options: {
       const volumes = providerVolumeNames(config.deployment, release);
       for (const kind of personal || joiningPersonal || modelGateway ? ["runtime"] as const : ["runtime", "home"] as const) {
         const found = await engine.inspectVolume(volumes[kind]);
-        if (!found) throw new SupervisorError(kind === "runtime" ? "provider_not_installed" : "unavailable");
+        if (!found) {
+          if (kind === "home") throw new SupervisorError("unavailable");
+          throw new SupervisorError(pinned?.version === release.version ? "provider_pin_not_installed" : "provider_not_installed");
+        }
         if (!labelsMatch(found.labels, providerVolumeLabels(config.deployment, release.id, kind))) throw new SupervisorError("conflict");
       }
     }

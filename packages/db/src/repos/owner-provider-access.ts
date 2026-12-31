@@ -50,7 +50,7 @@ export async function changeOwnerProviderGrant(db: Db, ownerId: string, userId: 
     const current = await getOwnerProviderGrant(tx, userId, provider);
     if (grant) {
       const revision = current?.mode === grant.mode ? current.revision : crypto.randomUUID();
-      const saved = { ...grant, revision, dailyRunLimit: grant.dailyRunLimit ?? null, concurrentRunLimit: grant.concurrentRunLimit ?? null };
+      const saved = { ...grant, revision, model: grant.model === undefined ? current?.model ?? null : grant.model, dailyRunLimit: grant.dailyRunLimit ?? null, concurrentRunLimit: grant.concurrentRunLimit ?? null };
       await tx.insert(ownerProviderGrants).values({ ...key, ...saved }).onConflictDoUpdate({
         target: [ownerProviderGrants.ownerId, ownerProviderGrants.userId, ownerProviderGrants.provider],
         set: saved,
@@ -100,8 +100,8 @@ export async function listOwnerProviderUsage(db: Db, userId: string) {
   const ownerId = await getHostOwnerId(db);
   if (!ownerId) return [];
   const grants = await db.select().from(ownerProviderGrants).where(and(eq(ownerProviderGrants.ownerId, ownerId), eq(ownerProviderGrants.userId, userId)));
-  return Promise.all(grants.map(async ({ provider, mode, dailyRunLimit, concurrentRunLimit }) => ({
-    provider, mode, dailyRunLimit, concurrentRunLimit, ...await providerUsage(db, ownerId, userId, provider, mode),
+  return Promise.all(grants.map(async ({ provider, mode, model, dailyRunLimit, concurrentRunLimit }) => ({
+    provider, mode, model, dailyRunLimit, concurrentRunLimit, ...await providerUsage(db, ownerId, userId, provider, mode),
   })));
 }
 

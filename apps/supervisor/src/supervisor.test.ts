@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger, setLogger } from "../../../packages/contracts/src/logging/logger.ts";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema, SANDBOX_EGRESS_PROXY_HOST, type EnsureRequest } from "../../../packages/contracts/src/sandbox.ts";
+import { COMPUTER_SESSIONS_HEADER, ComputerHealthSchema, EnsureResponseSchema, SANDBOX_EGRESS_PROXY_HOST, type EnsureRequest } from "../../../packages/contracts/src/sandbox.ts";
 import { OwnerGatewayProviderSchema } from "../../../packages/contracts/src/providers.ts";
 import { skillContentDigest, skillsDigest } from "../../../packages/contracts/src/skills.node.ts";
 import { emptySkillSnapshot, planSkillMounts } from "./skills.ts";
@@ -712,6 +712,45 @@ test.each(OwnerGatewayProviderSchema.options)("a member's model-gateway computer
   const body = (containers.get(ref.providerRef)!.spec as ComputerSpec).body;
   expect(body.Env).toContain("OWNBOT_AGENT_MODEL_GATEWAY=1");
   expect(body.HostConfig.Mounts.some(({ Source }) => Source === provider.home)).toBe(false);
+});
+
+test.each(["owner", "member", "shared"] as const)("the %s gateway computer selects the permitted Claude release", async (kind) => {
+  const { engine, containers, volumes } = memoryEngine({ firewall: true });
+  const pin = inspectProviderRelease("claude")!;
+  const update = { ...pin, version: "2.1.351" };
+  engine.hasRunsc = async () => true;
+  for (const release of [pin, update]) {
+    const { runtime } = providerVolumeNames(config.deployment, release);
+    volumes.set(runtime, providerVolumeLabels(config.deployment, release.id, "runtime"));
+  }
+  const resolveProviderRuntime = vi.fn(async (_id: string, version?: string) => version === pin.version ? pin : update);
+  const computers = createComputerService({ ...DESKTOP_UP, config, engine, proxyReady: async () => true,
+    ready: async () => ComputerHealthSchema.parse({ ready: true, guard: true, offline: true, proxy: true, workspace: true, shellIsolation: "namespace" }),
+    resolveProviderRuntime });
+  const request = { ...ensureOf(1, 1), modelGateway: true, profile: "agent", agentProvider: "claude",
+    skills: emptySkillSnapshot("claude"), ...(kind === "member" ? { memberComputer: true } : {}),
+    ...(kind === "shared" ? { sharedWorkspace: true } : {}) } satisfies EnsureRequest;
+  if (kind !== "owner") {
+    await expect(computers.ensure(BOT, { ...request, agentVersion: update.version })).rejects.toMatchObject({ code: "provider_private_only" });
+  }
+  const ref = await computers.ensure(BOT, request);
+  expect(ref.agentVersion).toBe(kind === "owner" ? update.version : pin.version);
+  const body = (containers.get(ref.providerRef)!.spec as ComputerSpec).body;
+  expect(body.Env).toContain("OWNBOT_AGENT_MODEL_GATEWAY=1");
+  expect(body.HostConfig.Mounts.some(({ Source }) => Source === providerVolumeNames(config.deployment, pin).home)).toBe(false);
+});
+
+test("a gateway member gets a pinned-version refusal if only an updated CLI is installed", async () => {
+  const { engine } = memoryEngine();
+  const pin = inspectProviderRelease("claude")!;
+  engine.hasRunsc = async () => true;
+  const resolveProviderRuntime = vi.fn(async (_id: string, version?: string) =>
+    version === undefined ? { ...pin, version: "2.1.351" } : undefined);
+  const computers = createComputerService({ config, engine, proxyReady: async () => true, resolveProviderRuntime });
+  await expect(computers.ensure(BOT, { ...ensureOf(1, 1), modelGateway: true, memberComputer: true,
+    profile: "agent", agentProvider: "claude", skills: emptySkillSnapshot("claude") }))
+    .rejects.toMatchObject({ code: "provider_pin_not_installed" });
+  expect(resolveProviderRuntime).toHaveBeenCalledWith("claude", pin.version);
 });
 
 test("the member computer spec hashes its required runtime and selects the namespace jail on runsc", () => {
