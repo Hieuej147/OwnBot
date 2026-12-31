@@ -1149,7 +1149,7 @@ function playRun(
         if (isApprovalPending(result)) return "waiting";
         outcome = isQuestionPending(result)
           ? cliQuestionToolResult(name, result, await answerRemoteQuestion(result, toolCalls.get(toolCallId)?.parentMessageId))
-          : cliToolResult(name, result);
+          : tools.toolResult(name, result);
       }
     } catch (error) {
       if (error instanceof RunLeaseLostError || error instanceof RunStopRequestedError) {

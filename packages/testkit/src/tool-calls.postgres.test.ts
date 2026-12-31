@@ -536,7 +536,7 @@ describe.skipIf(!enabled)("tool calls through the event pipeline", () => {
     await chat(harness, userId, crypto.randomUUID(), "Chào");
 
     const [withTools, without] = emulator.requests.map((request) => request.body as { tools?: Array<{ function: { name: string } }> });
-    expect(withTools!.tools?.map((entry) => entry.function.name).sort()).toEqual(["get_current_time", "rename_thread", "tool_call", "tool_describe", "tool_search"]);
+    expect(withTools!.tools?.map((entry) => entry.function.name).sort()).toEqual(["get_current_time", "read_tool_result", "rename_thread", "tool_call", "tool_describe", "tool_search"]);
     expect(without).not.toHaveProperty("tools");
   });
 

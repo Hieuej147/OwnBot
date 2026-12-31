@@ -224,6 +224,8 @@ Every OwnBot tool execution goes through `govern()`. An adapter can execute a ho
 | Execute | For allowed calls, issue a permit. Use the effect ledger where applicable before performing the action. |
 | Resume or finish | Persist results, pending approval, handoff, or failure. Check the current policy on replay. |
 
+Chat and history keep the first 64 KiB of a tool result. A provider session receives the whole result, up to the agent relay limit. A remote agent receives the stored copy. When the copy an agent receives is shortened, OwnBot keeps the full masked text in memory for the run, up to 64 MiB per result and 128 MiB per run. A notice at the start of the shortened copy names an ID. The agent reads the rest in pages with `read_tool_result`. The kept text is gone when the run execution ends.
+
 When a provider reports a retry, chat shows **Reconnecting to the provider…**, with an attempt number when available, until the next text, reasoning, tool, or terminal event.
 Retry notices reset the idle timer. The [total run limit](configuration.md#set-run-and-routine-limits) still applies. Terminal failures use fixed `RUN_ERROR` messages,
 including separate messages for a busy computer, a lost computer connection, and an unreachable or interrupted external agent.

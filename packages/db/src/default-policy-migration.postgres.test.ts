@@ -147,6 +147,8 @@ describe.skipIf(!enabled)("default policy rules (migration 0015 and ensureDefaul
         "default: list and read sandbox files",
         // 0098_default_provider_session_rule.
         "default: start provider sessions",
+        // 0226_default_read_tool_result_rule.
+        "default: read shortened tool results",
         "mine: no writes",
         "mine: rename freely",
       ].sort(),

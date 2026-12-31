@@ -802,7 +802,7 @@ describe.skipIf(!enabled)("run-executor offers tools by policy", () => {
 
   test("a denied tool is not offered while an allowed one is", async () => {
     expect(await offeredTools([{ effect: "allow" }, { effect: "deny", tools: ["rename_thread"] }])).toEqual([
-      "get_current_time", "remember", "search_memories", "tool_call", "tool_describe", "tool_search",
+      "get_current_time", "read_tool_result", "remember", "search_memories", "tool_call", "tool_describe", "tool_search",
     ]);
   });
 

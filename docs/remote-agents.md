@@ -112,7 +112,7 @@ OwnBot offers a small set of tools. The run surface, lease, data sharing, and po
 
 | Group | Tools |
 | --- | --- |
-| Basics | `get_current_time`, `ask_user`, `ask_ui` |
+| Basics | `get_current_time`, `ask_user`, `ask_ui`, and `read_tool_result`, which pages through a result OwnBot shortened in the same run |
 | Memory | `remember`, `forget_memory`, `search_memories`, `recall_memory`, `messaging_remember`, `messaging_forget_memory` when sharing permits |
 | Skills | `list_skills`, `read_skill`, `read_skill_file` when sharing permits |
 | Past chats | `history_search`, `history_read` in eligible private chats |

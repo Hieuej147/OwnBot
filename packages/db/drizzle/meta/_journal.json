@@ -1583,6 +1583,13 @@
       "when": 1798713156423,
       "tag": "0225_artifact_glb_media_type",
       "breakpoints": true
+    },
+    {
+      "idx": 226,
+      "version": "7",
+      "when": 1798713688209,
+      "tag": "0226_default_read_tool_result_rule",
+      "breakpoints": true
     }
   ]
 }

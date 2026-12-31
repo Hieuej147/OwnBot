@@ -28,6 +28,7 @@ import { reportRoutineOutcome } from "./builtin/routine-outcome.ts";
 import { awaitEvent, closeWait, listWaits } from "./builtin/waits.ts";
 import { renameCurrentThread } from "./builtin/thread.ts";
 import { getCurrentTime } from "./builtin/time.ts";
+import { readToolResult } from "./builtin/tool-results.ts";
 import { createComposioTools } from "./connectors/composio.ts";
 import { createMcpTools } from "./connectors/mcp.ts";
 import { combineConnectorTools, type ConnectorTools } from "./connectors/source.ts";
@@ -61,6 +62,7 @@ export function createToolRegistry({ schedules, sandbox, websiteLogins, secretsK
 } = {}): ToolRegistry {
   return Object.freeze([
     getCurrentTime,
+    readToolResult,
     reportRoutineOutcome,
     taskCreate, taskUpdate, taskContinue,
     askUser,

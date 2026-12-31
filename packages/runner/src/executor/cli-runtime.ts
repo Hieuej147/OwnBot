@@ -393,7 +393,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
                   }) : cliToolFailure(new ToolCallError("refused", answer === "expired" ? PROVIDER_PERMISSION_REFUSALS.approval_expired : PROVIDER_PERMISSION_REFUSALS.denied_by_person));
                 }
               } else {
-                outcome = cliToolResult(target.name, result);
+                outcome = input.tools!.toolResult(target.name, result);
               }
             } catch (error) {
               outcome = cliToolFailure(error);

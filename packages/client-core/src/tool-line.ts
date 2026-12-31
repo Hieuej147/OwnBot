@@ -23,6 +23,7 @@ const categories = {
   ],
   file: [
     ["Read a file", path, "read read_file my_computer_read_file read_skill_file notebookread view"],
+    ["Read the rest of a tool result", [], "read_tool_result"],
     ["Listed files", path, "ls list_files my_computer_list_files"],
     ["Found files", ["pattern", "glob", ...path], "find glob my_computer_find_files"],
     ["Searched files", [...query, ...path], "grep search my_computer_search"],

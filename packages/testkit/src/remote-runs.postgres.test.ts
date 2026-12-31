@@ -386,7 +386,7 @@ describe.skipIf(!enabled)("remote AG-UI runs (Postgres, emulator)", () => {
     expect(request.body?.messages).toEqual([{ id: message.id, role: "user", content: message.content }]);
     // A web run offers the host tools the policy allows (rules mode: only the default allow rules).
     expect(request.body?.tools).toMatchObject([
-      { name: "get_current_time" },
+      { name: "get_current_time" }, { name: "read_tool_result" },
       { name: "ui_show" }, { name: "ui_update" }, { name: "ui_close" }, { name: "html_render" },
       { name: "tool_search" }, { name: "tool_describe" }, { name: "tool_call" },
     ]);

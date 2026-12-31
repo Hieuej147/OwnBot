@@ -54,6 +54,7 @@ import type { PreparedToolAction, ToolEffect, ToolPreparationContext, ToolSurfac
 import { type RegisteredTool, ToolCallError, type ToolCallContext, ToolRefusedError, type ToolRegistry, toolRegistry, htmlRender, uiClose, uiShow, uiUpdate } from "./registry.ts";
 import { HISTORY_TOOLS } from "./builtin/history.ts";
 import { offersRemoteTool } from "./remote-tools.ts";
+import { READ_TOOL_RESULT_TOOL, ToolResultRecovery } from "./tool-result-recovery.ts";
 
 export type { ComposioOperation, ConnectorTools, McpConnectionTest, ToolRegistry } from "./registry.ts";
 export { isQuestionPending, QuestionPending } from "./builtin/ask-user.ts";
@@ -246,6 +247,8 @@ export interface GovernedToolSet {
    * moving its effect approved -> executing -> completed | failed, or denied when it may not run.
    */
   runApproved(call: ApprovedCall | CliApprovedCall): Promise<ToolOutcome>;
+  /** A call's result as a CLI or remote agent receives it (cliToolResult), keeping a shortened one for read_tool_result. */
+  toolResult(tool: string, result: unknown): ToolOutcome;
 }
 
 /**
@@ -397,20 +400,28 @@ function visibleHead(content: string, maxBytes: number): string {
   return Buffer.byteLength(content) <= maxBytes ? content : truncateUtf8(content, maxBytes - Buffer.byteLength(TRUNCATED_SUFFIX)) + TRUNCATED_SUFFIX;
 }
 
-function cliJsonOutcome(result: unknown, error?: ToolCallErrorCode): ToolOutcome {
+/** Keeps an oversized result for read_tool_result; returns the notice that leads its shortened copies. */
+type KeepShortened = (content: string) => string | undefined;
+
+function cliJsonOutcome(result: unknown, error?: ToolCallErrorCode, keep?: KeepShortened): ToolOutcome {
   const content = safeCliJson(result);
   if (Buffer.byteLength(content) <= TOOL_RESULT_MAX_BYTES) return { content, ...(error ? { error } : {}) };
-  // Chat and history keep a visible head. The provider gets the whole result: its harness
-  // bounds a large result or saves it to a file the agent can read.
+  // Chat and history keep a visible head. The provider gets the whole result up to the relay limit:
+  // its harness bounds a large result or saves it to a file the agent can read. A kept result leads
+  // each shortened copy with the notice, so the agent can read the rest page by page.
+  const notice = keep?.(content);
+  const head = (maxBytes: number) => Buffer.byteLength(content) <= maxBytes || !notice
+    ? visibleHead(content, maxBytes)
+    : `${notice}\n${visibleHead(content, maxBytes - Buffer.byteLength(notice) - 1)}`;
   return {
-    content: visibleHead(content, TOOL_RESULT_MAX_BYTES),
-    providerText: visibleHead(content, PROVIDER_TEXT_MAX_BYTES),
+    content: head(TOOL_RESULT_MAX_BYTES),
+    providerText: head(PROVIDER_TEXT_MAX_BYTES),
     error: error ?? "truncated",
   };
 }
 
 /** CLI transports receive images separately from the text that goes into chat and run history. */
-export function cliToolResult(tool: string, result: unknown): ToolOutcome {
+export function cliToolResult(tool: string, result: unknown, keep?: KeepShortened): ToolOutcome {
   if (tool === READ_SKILL_TOOL || tool === LIST_SKILLS_TOOL || tool === READ_SKILL_FILE_TOOL) {
     const text = safeCliJson(result).replaceAll("<", "\\u003c");
     if (Buffer.byteLength(text) <= TOOL_RESULT_MAX_BYTES) return { content: text };
@@ -446,7 +457,7 @@ export function cliToolResult(tool: string, result: unknown): ToolOutcome {
   }
   const domainError = result && typeof result === "object" && "error" in result && typeof result.error === "string" &&
     result.error !== "in_use";
-  return cliJsonOutcome(result, domainError ? "failed" : undefined);
+  return cliJsonOutcome(result, domainError ? "failed" : undefined, tool === READ_TOOL_RESULT_TOOL ? undefined : keep);
 }
 
 export function cliToolFailure(error: unknown): ToolOutcome {
@@ -529,6 +540,13 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     redeem: gateway.redeem.bind(gateway),
   };
   const signal = options.signal ?? new AbortController().signal;
+  // One store per run execution: a resumed run or another run starts empty.
+  const shortened = new ToolResultRecovery();
+  // A remote agent reads the chat copy (TOOL_RESULT_MAX_BYTES); a CLI gets the provider copy, which
+  // is shortened only past the relay limit.
+  const keep: KeepShortened = (content) =>
+    options.remote || Buffer.byteLength(content) > PROVIDER_TEXT_MAX_BYTES ? shortened.keep(content) : undefined;
+  const toolResult = (tool: string, result: unknown): ToolOutcome => cliToolResult(tool, result, keep);
   const preparationContext = (toolCallId: string): ToolPreparationContext => ({
     ...context, signal,
     async readWorkspace(path, read) {
@@ -557,6 +575,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     ...(options.renderHtml ? { renderHtml: (input: unknown) => options.renderHtml!(toolCallId, input) } : {}),
     ...(reportCommand ? { reportCommand: (report: { secrets: readonly string[]; waiting?: boolean }) => reportCommand(toolCallId, report) } : {}),
     waitForPerson: options.waitForPerson,
+    readToolResult: (input) => shortened.read(input),
   });
   const failed =(tool: string): ToolCallError => new ToolCallError("failed", `tool ${tool} failed`);
 
@@ -764,7 +783,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
         return cliQuestionToolResult(entry.name, outcome.result, await call.answerQuestion(outcome.result));
       }
       if ("offeredTool" in call || options.remote) {
-        return cliToolResult(entry.name, outcome.result);
+        return toolResult(entry.name, outcome.result);
       }
       return toolOutcome(outcome.result);
     } catch (error) {
@@ -779,5 +798,5 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     }
   };
 
-  return { tools, refuseUnknownTool, runApproved } as unknown as GovernedToolSet;
+  return { tools, refuseUnknownTool, runApproved, toolResult } as unknown as GovernedToolSet;
 }

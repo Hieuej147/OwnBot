@@ -7,7 +7,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { createCliRuntime, STEERED_MESSAGE_EVENT } from "./cli-runtime.ts";
 import { openProviderProcess } from "./provider-process.ts";
 import { runtimeMessages } from "./run-input.ts";
-import { ApprovalPending, ToolCallError, type GovernedToolSet } from "../tools/governed.ts";
+import { ApprovalPending, cliToolResult, ToolCallError, type GovernedToolSet } from "../tools/governed.ts";
 import type { RunInput } from "./agent-runtime.ts";
 import { z } from "zod";
 import { skillContentDigest, skillsDigest } from "../../../contracts/src/skills.node.ts";
@@ -54,7 +54,7 @@ test.each([
   await runtime.run({
     threadId: "thread", runId: "run", messages: [],
     tools: { tools: [{ name, description: "Show", inputSchema: z.object({}), execute }],
-      refuseUnknownTool: vi.fn(), runApproved: vi.fn() } as unknown as GovernedToolSet,
+      refuseUnknownTool: vi.fn(), runApproved: vi.fn(), toolResult: cliToolResult } as unknown as GovernedToolSet,
     cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn(), rememberUiArguments },
   }, async (frame) => { frames.push(frame); });
   const safe = target === "ui_show" ? { template: "comparison" } : {};
@@ -91,7 +91,7 @@ test.each([
   await runtime.run({
     threadId: "thread", runId: "run", messages: [],
     tools: { tools: [{ name: "tool_call", description: "Call", inputSchema: z.object({}), execute }],
-      refuseUnknownTool, runApproved: vi.fn() } as unknown as GovernedToolSet,
+      refuseUnknownTool, runApproved: vi.fn(), toolResult: cliToolResult } as unknown as GovernedToolSet,
     cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn(),
       ...(hooked ? { rememberPrivateArguments } : {}) },
   }, async (frame) => { frames.push(frame); });
@@ -128,7 +128,7 @@ async function cliResult(execute: () => Promise<unknown>, approve = vi.fn()) {
     tools: {
       tools: [{ name: "schedule_cancel", description: "Cancel", inputSchema: z.object({}), execute }],
       refuseUnknownTool: vi.fn(),
-      runApproved,
+      runApproved, toolResult: cliToolResult,
     } as unknown as GovernedToolSet,
     cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve, launch: vi.fn() },
   }, async (frame) => { frames.push(frame); });
@@ -168,7 +168,7 @@ test.each([
     threadId: "thread", runId: "run", messages: [],
     tools: {
       tools: [{ name: "browser_act", description: "Act", inputSchema: z.object({}).passthrough(), execute }],
-      refuseUnknownTool: vi.fn(), runApproved: vi.fn(),
+      refuseUnknownTool: vi.fn(), runApproved: vi.fn(), toolResult: cliToolResult,
     } as unknown as GovernedToolSet,
     cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn() },
   }, async () => {});
@@ -204,7 +204,7 @@ test("a tool call that arrives while text is being written keeps the text in ord
     threadId: "thread", runId: "run", messages: [],
     tools: {
       tools: [{ name: "get_current_time", description: "Time", inputSchema: z.object({}), execute: async () => ({ ok: true }) }],
-      refuseUnknownTool: vi.fn(), runApproved: vi.fn(),
+      refuseUnknownTool: vi.fn(), runApproved: vi.fn(), toolResult: cliToolResult,
     } as unknown as GovernedToolSet,
     cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn() },
   }, async (frame) => {
@@ -254,7 +254,7 @@ test.each([
       startTool();
       await toolReleased;
       return { ok: true };
-    } }], refuseUnknownTool: vi.fn(), runApproved: vi.fn() } as unknown as GovernedToolSet,
+    } }], refuseUnknownTool: vi.fn(), runApproved: vi.fn(), toolResult: cliToolResult } as unknown as GovernedToolSet,
     cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn(), rememberUiArguments: vi.fn() },
   }, async (frame) => { frames.push(frame); });
 
@@ -341,6 +341,34 @@ test("CLI hands an oversized tool result to the provider whole and keeps a visib
   expect(content.startsWith('{"text":"📝\\"')).toBe(true);
   expect(content.endsWith("\n[Output truncated]")).toBe(true);
   expect(frame).toMatchObject({ metadata: { ownbot: { error: "truncated" } } });
+});
+
+test("CLI sends the run's own result copy, so a shortened result carries its read_tool_result notice", async () => {
+  let result: ProviderToolResult | undefined;
+  const frames: BaseEvent[] = [];
+  const notice = '[OwnBot shortened this result. Read it with read_tool_result, id "abc", and follow nextOffset.]';
+  const toolResult = vi.fn(() => ({ content: `${notice}\nhead`, providerText: `${notice}\nlonger head`, error: "truncated" as const }));
+  const runtime = createCliRuntime({
+    provider: "claude",
+    start: async ({ tools }) => ({
+      async *turn() {
+        result = await tools.call("schedule_list", {});
+        yield { type: "done" };
+      },
+      answerPermission: vi.fn(), close: async () => {},
+    }),
+  });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [],
+    tools: {
+      tools: [{ name: "schedule_list", description: "List", inputSchema: z.object({}), execute: async () => ({ rows: [] }) }],
+      refuseUnknownTool: vi.fn(), runApproved: vi.fn(), toolResult,
+    } as unknown as GovernedToolSet,
+    cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn() },
+  }, async (frame) => { frames.push(frame); });
+  expect(toolResult).toHaveBeenCalledExactlyOnceWith("schedule_list", { rows: [] });
+  expect(result).toMatchObject({ text: `${notice}\nlonger head`, error: false });
+  expect(frames.find((frame) => frame.type === EventType.TOOL_CALL_RESULT)).toMatchObject({ content: `${notice}\nhead` });
 });
 
 test("native activity closes output, emits redacted bounded results and records one observation per step", async () => {
@@ -481,7 +509,7 @@ test("a CLI gets only OwnBot tools it does not have itself", async () => {
   const names = ["run_command", "read_file", "write_file", "list_files", "get_current_time", "browser_snapshot", "request_takeover"];
   await runtime.run({
     threadId: "thread", runId: "run", messages: [],
-    tools: { tools: names.map(tool), redeem: vi.fn(), refuseUnknownTool: vi.fn() },
+    tools: { tools: names.map(tool), redeem: vi.fn(), refuseUnknownTool: vi.fn(), toolResult: cliToolResult },
     cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: async () => null, launch: vi.fn() },
   } as unknown as Parameters<typeof runtime.run>[0], async () => {});
   // CLI agents use their own command and file tools. They still get OwnBot's clock.

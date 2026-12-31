@@ -4,7 +4,7 @@ import { PassThrough } from "node:stream";
 import { AskUserArgsSchema, TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH, defaultPolicy, type CliQuestionResult, type Policy } from "@ownbot/contracts";
 import { cliPermissions } from "@ownbot/runner/executor/cli-permissions.ts";
 import { createCliRuntime } from "@ownbot/runner/executor/cli-runtime.ts";
-import type { GovernedToolSet } from "@ownbot/runner/tools/governed.ts";
+import { cliToolResult, type GovernedToolSet } from "@ownbot/runner/tools/governed.ts";
 import { QuestionPending } from "@ownbot/runner/tools/builtin/ask-user.ts";
 import { createActionGateway } from "@ownbot/runner/gateway/gateway.ts";
 import { PROVIDER_SESSIONS } from "@ownbot/adapters";
@@ -65,7 +65,7 @@ test("Claude delivers the entire sentence in one message before the MCP tool fra
     tools: { tools: [{
       name: "browser_snapshot", description: "Snapshot", execute,
       jsonSchema: { type: "object" },
-    }] } as unknown as GovernedToolSet,
+    }], toolResult: cliToolResult } as unknown as GovernedToolSet,
     cli: { launch, newUserMessageIds: new Set(["user"]), observe: vi.fn(), permission: vi.fn(), ask: vi.fn(), approve: vi.fn() },
   }, async (frame) => {
     if (frame.type === "TEXT_MESSAGE_CONTENT") await mcpRequested;

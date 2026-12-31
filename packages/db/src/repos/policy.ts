@@ -205,6 +205,8 @@ export async function deleteBotAllowRule(
  */
 export const DEFAULT_POLICY_RULES = [
   { effect: "allow", match: { tools: ["get_current_time"] }, label: "default: read the time" },
+  // It pages through a result this run already received: it reads nothing new.
+  { effect: "allow", match: { tools: ["read_tool_result"] }, label: "default: read shortened tool results" },
   { effect: "allow", match: { tools: ["list_agents"] }, label: "default: list local teammates" },
   { effect: "allow", match: { tools: [REMOTE_AGENT_TOOL] }, label: "default: dial remote agents" },
   { effect: "allow", match: { tools: [PROVIDER_SESSION_TOOL] }, label: "default: start provider sessions" },

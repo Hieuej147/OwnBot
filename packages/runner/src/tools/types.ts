@@ -4,6 +4,7 @@ import type { UiShowFailure, UiShowResult, ActionIntent, AuditTarget, ComputerRe
 import type { Db, EnabledSkill } from "@ownbot/db";
 import type { userComputerForRun } from "../services/user-computer-gateway.ts";
 import type { ReportCommand } from "./activity.ts";
+import type { ToolResultPage } from "./tool-result-recovery.ts";
 
 /**
  * A governed tool call that did not complete: its "invalid_arguments" are not the call's stored
@@ -69,6 +70,8 @@ export interface ToolCallContext extends ToolContext {
   updateUi?(input: unknown): Promise<UiShowResult | UiShowFailure>;
   closeUi?(input: unknown): Promise<UiShowResult | UiShowFailure>;
   renderHtml?(input: unknown): Promise<UiShowResult | UiShowFailure>;
+  /** Pages of a result this run shortened (read_tool_result). */
+  readToolResult?(input: { id: string; offset?: number | undefined }): ToolResultPage | { error: string };
 }
 
 export interface ToolEffect {
