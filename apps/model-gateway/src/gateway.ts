@@ -268,11 +268,8 @@ export function createModelGateway(options: {
       const mode = catalogPath[2] ? ModelGatewayModeSchema.parse(catalogPath[2]) : "auto";
       const authorizeCatalog = () => claims && options.personal ? options.personal.authorizeCatalog(claims) : Promise.resolve(false);
       if (personal && !await authorizeCatalog()) { error(response, 404); return; }
-      // The subscription-backed Claude CLI uses its bundled model catalog.
-      if (!personal && provider === "claude" && mode !== "shared") {
-        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end('{"models":[]}');
-        return;
-      }
+      // The supervisor reads the owner Claude catalog from the CLI without credentials.
+      if (!personal && provider === "claude" && mode !== "shared") { error(response, 404); return; }
       const stored = personal ? undefined : await options.credentials.discover(provider, mode);
       if (stored && (provider === "kimi" || provider === "mistral" || provider === "copilot")) {
         response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })

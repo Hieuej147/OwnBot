@@ -17,7 +17,7 @@ import type { SupervisorScreens } from "./screens.ts";
 import { DESKTOP_ROUTES, DesktopEnvelopeSchema, desktopRoute } from "../../../packages/contracts/src/sandbox-desktop.ts";
 import { SealedTeachInputSchema, TEACH_PROTECTED_INPUT_BYTES } from "../../../packages/contracts/src/teach-task.ts";
 
-const STATUS = { invalid_request: 400, unauthorized: 401, not_found: 404, conflict: 409, busy: 409, too_large: 413, insufficient_space: 507, backup_failed: 503, unavailable: 503, egress_firewall_required: 503, skills_snapshot_invalid: 503, provider_config_invalid: 503, provider_not_installed: 503, provider_private_only: 409, failed: 500 } as const;
+const STATUS = { invalid_request: 400, unauthorized: 401, not_found: 404, conflict: 409, busy: 409, too_large: 413, insufficient_space: 507, backup_failed: 503, unavailable: 503, egress_firewall_required: 503, skills_snapshot_invalid: 503, provider_config_invalid: 503, provider_not_installed: 503, provider_pin_not_installed: 503, provider_private_only: 409, failed: 500 } as const;
 type Code = keyof typeof STATUS;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -271,6 +271,10 @@ export function createSupervisorApp(options: { token: string; computers: Compute
         return c.json(await personal.execute(provider.data, command.data));
       });
     }
+    app.get("/providers/claude/offline/models", async (c) => {
+      c.header("Cache-Control", "no-store");
+      return c.json(await providers.models("claude", true));
+    });
     app.get("/providers/:id/models", async (c) => {
       const id = ProviderIdSchema.safeParse(c.req.param("id"));
       if (!id.success) return fail("not_found");

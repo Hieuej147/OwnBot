@@ -118,6 +118,30 @@ test("offline status verifies the shared home config before starting the CLI", a
   expect(spawn).toHaveBeenCalledTimes(1);
 });
 
+test("the gateway Claude catalog mounts an empty home and runs offline", async () => {
+  vi.stubEnv("MODEL_GATEWAY_ENABLED", "false");
+  try {
+    const config = { deployment: "test", image: "computer", proxyImage: "proxy", egressDns: [], masterKey: "master", limits: DEFAULT_LIMITS };
+    const release = inspectProviderRelease("claude")!;
+    const models = { models: [{ id: "sonnet", name: "Sonnet", efforts: ["high"] }] };
+    const storage = createDockerProviderStorage(config, {} as DockerEngine, {} as ComputerService, {} as Docker);
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
+    vi.mocked(spawn).mockImplementationOnce((_command, args) => {
+      expect(args).toContain("--network=none");
+      expect(args).toContainEqual(expect.stringContaining("--tmpfs=/opt/ownbot/provider-home:"));
+      expect(args).toContain("/opt/ownbot/apps/agent-computer/src/list-models.ts");
+      const { home, runtime } = providerVolumeNames(config.deployment, release);
+      expect(args?.some((arg) => arg.includes(home))).toBe(false);
+      expect(args).toContainEqual(expect.stringContaining(`src=${runtime},dst=/opt/ownbot/provider-runtime,readonly`));
+      queueMicrotask(() => { child.stdout.end(JSON.stringify(models)); child.emit("close", 0); });
+      return child as unknown as ReturnType<typeof spawn>;
+    });
+    await expect(storage.models(release, true)).resolves.toEqual(models);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 test.each(["bad checksum", "failed probe", "success"])("a staged install seals a verified runtime only after its probe (%s)", async (outcome) => {
   const config = { deployment: "test", image: "computer", proxyImage: "proxy", egressDns: [], masterKey: "master", limits: DEFAULT_LIMITS };
   const pin = inspectProviderRelease("grok")!;

@@ -256,7 +256,7 @@ Use `POST` on the gateway flow's `/login/:flowId/cancel` or the gateway account'
 
 ### Owner-shared provider access
 
-With the model gateway enabled, `GET /api/admin/people` includes `ownerProviders` for the owner. The owner can set access with `PUT /api/admin/people/:personId/owner-providers/:provider` using `OwnerProviderGrantBodySchema`, or revoke it with `DELETE` on the same path. Both operations return 204. `GET /api/me/providers` reports the member's access mode and `ownerUsage` when granted. Usage includes the daily and concurrent run counts, optional limits, and the daily reset time.
+With the model gateway enabled, `GET /api/admin/people` includes `ownerProviders` for the owner. The owner can set access with `PUT /api/admin/people/:personId/owner-providers/:provider` using `OwnerProviderGrantBodySchema`, or revoke it with `DELETE` on the same path. Both operations return 204. `GET /api/me/providers` reports the member's access mode and `ownerUsage` when granted. Usage includes the daily and concurrent run counts, optional limits, and the daily reset time. The grant body, `ownerProviders` and `ownerUsage` carry a `model` ID or `null` for the provider default. On grant updates, omitting `model` keeps its previous value. A run that uses the grant takes its model from the grant. The server ignores member model overrides for bots and routines that use the grant.
 
 Copilot and Antigravity owner grants accept `owner_api_key`. Their Team-key access uses the existing shared-provider settings and quota endpoints.
 

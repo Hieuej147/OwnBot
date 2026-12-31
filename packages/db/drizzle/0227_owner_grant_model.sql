@@ -1,0 +1,1 @@
+ALTER TABLE "owner_provider_grants" ADD COLUMN "model" text;

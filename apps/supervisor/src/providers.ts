@@ -1,4 +1,5 @@
 import {
+  OwnerSubscriptionProviderSchema,
   ProviderIdSchema,
   reportsProviderUsage,
   type ProviderCommand,
@@ -34,7 +35,7 @@ export interface ProviderStorage {
   ready(release: Release): Promise<boolean>;
   install(release: Release, stage?: (value: InstallStage) => void, probe?: boolean): Promise<void>;
   connect(release: Release): Promise<ProviderLoginProcess>;
-  models(release: Release): Promise<ProviderModels>;
+  models(release: Release, offline?: boolean): Promise<ProviderModels>;
   disconnect(release: Release): Promise<void>;
   setKey(release: Release, key: string): Promise<void>;
 }
@@ -154,7 +155,7 @@ export type ProviderService = ReturnType<typeof createProviderService>;
 
 const READY_REUSE_MS = 30_000;
 
-type ModelProbe = { result: Promise<ProviderModels>; discard: boolean };
+type ModelProbe = { result: Promise<ProviderModels>; discard: boolean; offline: boolean };
 
 export function createProviderService(
   storage: ProviderStorage,
@@ -185,7 +186,8 @@ export function createProviderService(
       lastReady.set(id, { value, version: release.version, at: clock() });
       // A different account can offer different models. Optional sign-in providers list models either way.
       const changed = before?.version === release.version && before.value !== value;
-      if ((changed || (!value && !release.signInOptional)) && catalogs.get(id)?.version === release.version) catalogs.delete(id);
+      const cached = catalogs.get(id);
+      if (!cached?.offline && (changed || (!value && !release.signInOptional)) && cached?.version === release.version) catalogs.delete(id);
       return value;
     }).finally(() => readiness.delete(id));
     readiness.set(id, probe);
@@ -261,18 +263,21 @@ export function createProviderService(
     });
   }
 
-  async function models(id: ProviderSetting["id"]): Promise<ProviderModels> {
+  async function models(id: ProviderSetting["id"], offline = false): Promise<ProviderModels> {
+    if (!offline && process.env.MODEL_GATEWAY_ENABLED === "true" && OwnerSubscriptionProviderSchema.safeParse(id).success) {
+      throw new ProviderRefusal("unavailable");
+    }
     if (active.has(id) || running.has(id)) throw new ProviderRefusal("conflict");
     const existing = probes.get(id);
     if (existing) {
-      if (!existing.discard) return existing.result;
-      // A refresh discarded its result. Wait for the account computer to be released before probing again.
+      if (!existing.discard && existing.offline === offline) return existing.result;
+      // Wait for a probe with different options or a discarded result to release the computer.
       await existing.result.catch(() => {});
-      return models(id);
+      return models(id, offline);
     }
 
     const probe: ModelProbe = {
-      discard: false,
+      discard: false, offline,
       result: Promise.resolve().then(async () => {
         // Only verify the active installation. Full status can also verify a rollback candidate.
         const release = await runtime.resolveInstalled(id);
@@ -280,15 +285,15 @@ export function createProviderService(
         if (cached && cached.version !== release?.version) catalogs.delete(id);
         if (!release && !runtime.latestRelease(id)) throw new ProviderRefusal("not_found");
         if (!release) throw new ProviderRefusal("conflict");
-        const fresh = catalogs.fresh(id, release.version);
+        const fresh = catalogs.fresh(id, release.version, offline);
         if (fresh) return fresh;
-        if (!release.signInOptional && !await ready(release)) throw new ProviderRefusal("conflict");
+        if (!offline && !release.signInOptional && !await ready(release)) throw new ProviderRefusal("conflict");
 
-        const value = await storage.models(release);
+        const value = await (offline ? storage.models(release, true) : storage.models(release));
         if (!value.models.length) throw new ProviderRefusal("unavailable");
         const known = lastReady.get(id);
-        const signedOut = !release.signInOptional && known?.value === false && known.version === release.version;
-        if (!probe.discard && !signedOut) catalogs.set(id, release.version, value);
+        const signedOut = !offline && !release.signInOptional && known?.value === false && known.version === release.version;
+        if (!probe.discard && !signedOut) catalogs.set(id, release.version, value, offline);
         return value;
       }).finally(() => probes.delete(id)),
     };

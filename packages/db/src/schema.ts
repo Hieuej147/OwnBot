@@ -836,6 +836,7 @@ export const ownerProviderGrants = pgTable("owner_provider_grants", {
   mode: text("mode").$type<OwnerProviderMode>().notNull(),
   revision: uuid("revision").notNull().defaultRandom(),
   termsVersion: integer("terms_version").notNull(),
+  model: text("model"),
   dailyRunLimit: integer("daily_run_limit"),
   concurrentRunLimit: integer("concurrent_run_limit"),
   grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),

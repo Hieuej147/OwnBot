@@ -45,6 +45,7 @@ type LaunchTimings = { ensureMs?: number; warm?: boolean; spawnMs?: number };
 export interface CliRunAccess {
   nativeTools?: ProviderNativeToolMode;
   ownSignIn?: number;
+  ownerGrant?: true;
   permission(request: ProviderPermission, signal?: AbortSignal): Promise<{ allowed: boolean; toolCallId?: string; doneByPerson?: true; reason?: ProviderPermissionRefusal }>;
   observe(step: { tool: string; toolCallId: string; provider: ProviderId }): Promise<void>;
   approve(pending: ApprovalPending, anchorMessageId: string, signal?: AbortSignal): Promise<{
@@ -418,15 +419,15 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
         };
         const skills = input.skills ?? [];
         const skillSnapshot = skillsDigest(skills);
-        const digest = access.ownSignIn === undefined ? skillSnapshot
-          : createHash("sha256").update(JSON.stringify([options.provider, access.ownSignIn, skillSnapshot])).digest("hex");
+        // A resumed provider session can keep its last model when a grant switches to the provider default.
+        const sessionScope = access.ownerGrant ? ["owner_grant", model, skillSnapshot]
+          : access.ownSignIn === undefined ? undefined : [options.provider, access.ownSignIn, skillSnapshot];
+        const digest = sessionScope ? createHash("sha256").update(JSON.stringify(sessionScope)).digest("hex") : skillSnapshot;
         const mode = PROVIDER_SKILLS_MODE[options.provider];
         const latest = [...input.messages].reverse().flatMap((entry) => entry.providerState ?? [])
           .find(({ source }) => source.kind === "cli" && source.provider === options.provider);
-        const skillsKept = access.ownSignIn === undefined
-          ? !latest || canResumeWithSkills(latest.skillsDigest, digest)
-          : latest?.skillsDigest === digest;
-        if (access.ownSignIn !== undefined && !skillsKept) state = null;
+        const skillsKept = sessionScope ? latest?.skillsDigest === digest : !latest || canResumeWithSkills(latest.skillsDigest, digest);
+        if (sessionScope && !skillsKept) state = null;
         const canResume = !input.noTools &&
           !(options.provider === "codex" && access.nativeTools === "ownbot_only");
         let previous = canResume && latest && skillsKept ? latest.value : undefined;

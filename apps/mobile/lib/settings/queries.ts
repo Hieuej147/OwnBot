@@ -8,9 +8,9 @@ import * as api from "./api";
 const root = ["mobile", "settings"] as const;
 
 /** Settings are read again each time their screen opens and are never saved on the phone. */
-function useSetting<Data>(key: QueryKey, read: (request: HostRequest, signal: AbortSignal) => Promise<Data>, poll?: (data: Data | undefined) => number | false) {
+function useSetting<Data>(key: QueryKey, read: (request: HostRequest, signal: AbortSignal) => Promise<Data>, poll?: (data: Data | undefined) => number | false, enabled = true) {
   const { request, foreground } = useSession();
-  return useQuery({ queryKey: [...root, ...key], enabled: !!foreground, refetchOnMount: "always", gcTime: 0, retry: false,
+  return useQuery({ queryKey: [...root, ...key], enabled: enabled && !!foreground, refetchOnMount: "always", gcTime: 0, retry: false,
     queryFn: ({ signal }) => read(request, signal), refetchInterval: poll ? (query) => poll(query.state.data as Data | undefined) : false });
 }
 
@@ -21,10 +21,10 @@ export function useRole(): UserRole | undefined {
 export const useHostManager = () => isHostManager(useRole());
 
 const SIGN_IN_POLL_MS = 2_000;
-export const useWorkspaceProviders = () => {
+export const useWorkspaceProviders = (enabled = true) => {
   const { state } = useAuth();
   const userId = state.status === "signed-in" ? state.me.user.id : undefined;
-  return useSetting(["workspace-providers", userId], api.listWorkspaceProviders);
+  return useSetting(["workspace-providers", userId], api.listWorkspaceProviders, undefined, enabled);
 };
 export const useProviderSettings = () => useSetting(["providers"], api.listProviderSettings, (data) =>
   data?.providers.some(({ status, installTask }) => status === "connecting" || (installTask && !installTask.failed)) ? SIGN_IN_POLL_MS : false);
