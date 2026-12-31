@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import type { Duplex } from "node:stream";
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
-  AGENT_STDIO_PROTOCOL, AgentStdioOutputSchema, authorityPayload, type SandboxAuthority,
+  AGENT_STDIO_PLAN_USAGE_HEADER, AGENT_STDIO_PROTOCOL, AgentStdioOutputSchema, authorityPayload, type SandboxAuthority,
 } from "../../../packages/contracts/src/sandbox.ts";
 import { createAuthorityCheck } from "./authority.ts";
 import { createComputerServer } from "./server.ts";
@@ -20,9 +20,9 @@ const sign = (authority: SandboxAuthority) => createHmac("sha256", token).update
 vi.mock("node:child_process", { spy: true });
 
 function upgrade(port: number, path: string, headers: Record<string, string>) {
-  return new Promise<{ socket: Duplex; head: Buffer }>((resolve, reject) => {
+  return new Promise<{ socket: Duplex; head: Buffer; headers: import("node:http").IncomingHttpHeaders }>((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port, path, headers: { authorization: `Bearer ${token}`, connection: "Upgrade", ...headers } });
-    req.once("upgrade", (_res, socket, head) => resolve({ socket, head }));
+    req.once("upgrade", (res, socket, head) => resolve({ socket, head, headers: res.headers }));
     req.once("response", (res) => { res.resume(); reject(new Error(`Upgrade refused with ${res.statusCode}`)); });
     req.once("error", reject);
     req.end();
@@ -91,7 +91,9 @@ test.each(["exit", "cancel"])("a CLI %s leaves its background server and compute
       userId, botId, generation: 1, fence: 2, runId: crypto.randomUUID(), sessionId: crypto.randomUUID(),
       operationId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 15_000,
     };
-    const { socket } = await upgrade(port, "/agent/stdio", { upgrade: AGENT_STDIO_PROTOCOL });
+    const { socket, headers } = await upgrade(port, "/agent/stdio", { upgrade: AGENT_STDIO_PROTOCOL });
+    // The worker sends plan usage headers only to a computer that says it accepts them.
+    expect(headers[AGENT_STDIO_PLAN_USAGE_HEADER]).toBe("1");
     sockets.add(socket);
     const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
     const output = async () => {

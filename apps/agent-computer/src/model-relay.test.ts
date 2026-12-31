@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { openModelRelay, providerGatewayLaunch } from "./model-relay.ts";
+import { AgentStdioInputSchema } from "../../../packages/contracts/src/sandbox.ts";
 
 function get(url: string, ca: string, servername?: string) {
   return new Promise<number>((resolve, reject) => {
@@ -151,5 +152,31 @@ test.each([
   } finally {
     await launch.cleanup?.();
     await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("the CLI receives the plan usage headers of a model reply so it can report both limit windows", async () => {
+  const quota = {
+    "x-codex-primary-used-percent": "37", "x-codex-primary-window-minutes": "300",
+    "x-codex-secondary-used-percent": "12", "x-codex-secondary-window-minutes": "10080",
+  };
+  const relay = await openModelRelay(async (frame) => {
+    if (frame.type !== "model_request") return;
+    // Frames reach the relay through the stdio input schema, which must accept these headers.
+    for (const reply of [
+      { type: "model_head", id: frame.id, status: 200, headers: { "content-type": "text/event-stream", ...quota } },
+      { type: "model_end", id: frame.id, failed: false },
+    ]) {
+      const parsed = AgentStdioInputSchema.parse(reply);
+      if (parsed.type === "model_head" || parsed.type === "model_end") relay.answer(parsed);
+    }
+  });
+  try {
+    const reply = await fetch(`${relay.url}/backend-api/codex/responses`, { method: "POST", body: "{}" });
+    expect(reply.status).toBe(200);
+    for (const [name, value] of Object.entries(quota)) expect(reply.headers.get(name)).toBe(value);
+    await reply.text();
+  } finally {
+    relay.close();
   }
 });

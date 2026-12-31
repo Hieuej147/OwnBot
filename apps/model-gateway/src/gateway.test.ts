@@ -86,6 +86,49 @@ test("a Codex stream the ChatGPT backend sends without a content-type reaches th
   }
 });
 
+test.each([
+  ["codex", "/inference/backend-api/codex/responses", {
+    "x-codex-primary-used-percent": "37", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-at": "1798761600",
+    "x-codex-secondary-used-percent": "12", "x-codex-secondary-window-minutes": "10080", "x-codex-secondary-reset-at": "1799366400",
+  }],
+  ["claude", "/inference/v1/messages?beta=true", {
+    "anthropic-ratelimit-unified-status": "allowed", "anthropic-ratelimit-unified-5h-utilization": "0.37",
+    "anthropic-ratelimit-unified-5h-reset": "1798761600", "anthropic-ratelimit-unified-7d-utilization": "0.12",
+    "anthropic-ratelimit-unified-7d-reset": "1799366400",
+  }],
+] as const)("a %s subscription reply keeps its plan usage headers so the CLI can report both limit windows", async (provider, path, quota) => {
+  const revision = crypto.randomUUID();
+  const credentials = {
+    discover: async () => ({ mode: "owner_subscription" as const, revision }),
+    access: async () => ({ mode: "owner_subscription" as const, access: "fixture-owner-access", revision }),
+  } as unknown as Parameters<typeof createModelGateway>[0]["credentials"];
+  const server = createModelGateway({
+    key: signingKey, deployment: "local", credentials, authorize: async () => true,
+    fetchUpstream: async () => new Response('data: {"type":"response.completed"}\n\n', { headers: {
+      ...quota, "content-type": "text/event-stream", "set-cookie": "session=fixture", "x-request-id": "fixture-request",
+      "x-codex-turn-state": "fixture-state", "anthropic-organization-id": "fixture-org",
+    } }),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as import("node:net").AddressInfo;
+    const scope = {
+      userId: crypto.randomUUID(), botId: crypto.randomUUID(), threadId: crypto.randomUUID(), runId: crypto.randomUUID(),
+      owner: crypto.randomUUID(), sessionId: crypto.randomUUID(), fence: 1, computerFence: 1, credentialRevision: revision, generation: 1,
+      provider, mode: "owner_subscription", deployment: "local", action: "inference",
+    } as const;
+    const reply = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: "POST", headers: { authorization: `Bearer ${modelCapability(signingKey, scope)}` }, body: "{}",
+    });
+    expect(reply.status).toBe(200);
+    for (const [name, value] of Object.entries(quota)) expect(reply.headers.get(name)).toBe(value);
+    for (const name of ["set-cookie", "x-request-id", "x-codex-turn-state", "anthropic-organization-id"]) expect(reply.headers.get(name)).toBeNull();
+    await reply.text();
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 const signingKey = "model-gateway-fixture-key".repeat(2);
 
 test.each(["owner_api_key", "shared"] as const)("%s Copilot BYOK only reaches OpenAI Responses and the model list", (mode) => {

@@ -18,6 +18,7 @@ import {
   AGENT_STDIO_MAX_CHUNK,
   AGENT_STDIO_PROTOCOL,
   AGENT_STDIO_RENEWAL_HEADER,
+  AGENT_STDIO_PLAN_USAGE_HEADER,
   AGENT_STDIO_OUTPUT_MAX_LINE,
   DESKTOP_BODY_LIMIT, DESKTOP_RESPONSE_LIMIT, DESKTOP_START_TIMEOUT_MS, DESKTOP_TIMEOUT_MS, TAKEOVER_TIMEOUT_MS, DesktopResultSchema, desktopRoute, type DesktopDispatch, type DesktopOperation,
   desktopKey, sealDesktopFill, signDesktopOperation,
@@ -226,7 +227,7 @@ export abstract class ManagedComputerClient {
       for (const window of windows) usage.set(window.kind, window);
       if (Date.now() >= nextReportAt) reportUsage();
     });
-    const { socket, supportsRenewal } = await new Promise<{ socket: Duplex; supportsRenewal: boolean }>((resolve, reject) => {
+    const { socket, supportsRenewal, readsPlanUsage } = await new Promise<{ socket: Duplex; supportsRenewal: boolean; readsPlanUsage: boolean }>((resolve, reject) => {
       const req = httpRequest({
         hostname: endpoint.host, port: endpoint.port, path: "/agent/stdio",
         ...(this.connector ? connectorRequestOptions(this.connector, endpoint.host, endpoint.port, signal) : { agent: false }),
@@ -250,7 +251,10 @@ export abstract class ManagedComputerClient {
           reject(new AgentStdioError("invalid_output"));
           return;
         }
-        resolve({ socket: upgraded, supportsRenewal: response.headers[AGENT_STDIO_RENEWAL_HEADER] === "1" });
+        resolve({
+          socket: upgraded, supportsRenewal: response.headers[AGENT_STDIO_RENEWAL_HEADER] === "1",
+          readsPlanUsage: response.headers[AGENT_STDIO_PLAN_USAGE_HEADER] === "1",
+        });
       });
       req.end();
     });
@@ -326,7 +330,10 @@ export abstract class ManagedComputerClient {
         await send({ type: "stdin", data: Buffer.from(data).toString("base64") });
       },
       answerRelay: (response) => send(response),
-      answerModel: (response) => send(response),
+      // An older computer rejects any model reply header beyond the type and retry delay, which would end the session.
+      answerModel: (response) => send(readsPlanUsage || response.type !== "model_head" ? response : {
+        ...response, headers: Object.fromEntries(Object.entries(response.headers).filter(([name]) => name === "content-type" || name === "retry-after")),
+      }),
       ...(supportsRenewal ? {
         renewAuthority: (authority: SandboxAuthority) => new Promise<boolean>((resolve, reject) => {
           if (renewal || socket.destroyed || socket.writableEnded || signal.aborted) {

@@ -158,6 +158,8 @@ export type SandboxProfile = z.infer<typeof SandboxProfileSchema>;
 
 export const AGENT_STDIO_PROTOCOL = "ownbot-stdio-v1";
 export const AGENT_STDIO_RENEWAL_HEADER = "ownbot-stdio-renewal";
+/** A computer that sends this header accepts the plan usage headers of model replies; older ones accept only the type and retry delay. */
+export const AGENT_STDIO_PLAN_USAGE_HEADER = "ownbot-stdio-plan-usage";
 export const COMPUTER_SESSIONS_HEADER = "ownbot-computer-sessions";
 export const RuntimeActivitySchema = z.object({
   active: z.boolean(),
@@ -188,7 +190,32 @@ export const MODEL_REQUEST_MAX_BYTES = AGENT_RELAY_REQUEST_MAX_BYTES;
 export const MODEL_REQUEST_HEADERS = [
   "accept", "content-type", "user-agent", "anthropic-version", "anthropic-beta", "x-app", "openai-beta", "originator",
 ] as const;
-const ModelResponseHeaders = z.record(z.enum(["content-type", "retry-after"]), z.string().max(1024));
+/**
+ * Plan usage headers a provider CLI reads from its model replies to report its session and weekly limits:
+ * Claude's unified rate limits and Codex's primary, secondary and credit windows. Other headers stay on the host.
+ */
+const MODEL_QUOTA_HEADER = /^(?:anthropic-ratelimit-unified-[a-z0-9-]{1,64}|x-codex-(?:primary|secondary|credits)-[a-z-]{1,32})$/;
+const MODEL_QUOTA_VALUE = /^[\x20-\x7e]{0,256}$/;
+const MODEL_QUOTA_HEADERS_MAX = 48;
+const modelResponseHeader = (name: string, value: string) => (name === "content-type" || name === "retry-after")
+  ? value.length <= 1024 : MODEL_QUOTA_HEADER.test(name) && MODEL_QUOTA_VALUE.test(value);
+
+/** The headers of a model reply that may reach the provider CLI, from any header list with lowercase or mixed names. */
+export function modelResponseHeaders(headers: Iterable<readonly [string, string]>): Record<string, string> {
+  const kept: Record<string, string> = {};
+  let quota = 0;
+  for (const [raw, value] of headers) {
+    const name = raw.toLowerCase();
+    if (!modelResponseHeader(name, value) || Object.hasOwn(kept, name)) continue;
+    if (name !== "content-type" && name !== "retry-after" && ++quota > MODEL_QUOTA_HEADERS_MAX) continue;
+    kept[name] = value;
+  }
+  return kept;
+}
+const ModelResponseHeaders = z.record(z.string(), z.string()).refine((headers) => {
+  const entries = Object.entries(headers);
+  return entries.length <= MODEL_QUOTA_HEADERS_MAX + 2 && entries.every(([name, value]) => modelResponseHeader(name, value));
+});
 export const AgentModelReplySchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("model_head"), id: AgentRelayId, status: z.number().int().min(200).max(599), headers: ModelResponseHeaders }).strict(),
   z.object({ type: z.literal("model_data"), id: AgentRelayId, data: AgentStdioData }).strict(),

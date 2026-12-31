@@ -2,7 +2,7 @@ import { createServer as createTlsServer, type ServerOptions as TlsServerOptions
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { GATEWAY_SIGN_IN_BODY_MAX_BYTES, GatewaySignInCommandSchema, ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, COPILOT_GATEWAY_MODEL, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, PersonalGatewayProviderSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
+import { GATEWAY_SIGN_IN_BODY_MAX_BYTES, GatewaySignInCommandSchema, ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, COPILOT_GATEWAY_MODEL, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, modelResponseHeaders, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, PersonalGatewayProviderSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { verifyModelCapability, verifyModelGatewayServiceToken, verifyPersonalCatalogCapability } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
@@ -147,6 +147,11 @@ export function inferenceHeaders(provider: ModelGatewayProvider, credential: { m
     if (credential.deviceId) headers.set("x-msh-device-id", credential.deviceId);
   }
   return headers;
+}
+
+/** The plan usage headers of an upstream reply, which the CLI reads to report its limit windows. */
+function planUsageHeaders(headers: Headers) {
+  return Object.entries(modelResponseHeaders(headers)).filter(([name]) => name !== "content-type" && name !== "retry-after");
 }
 
 function error(response: ServerResponse, status: number) {
@@ -410,11 +415,13 @@ export function createModelGateway(options: {
         }
         const retry = result.headers.get("retry-after");
         if (retry && /^\d{1,6}$/.test(retry)) response.setHeader("retry-after", retry);
+        // A limit reply carries the windows too, so the CLI can say when the plan resets.
+        for (const [name, value] of planUsageHeaders(result.headers)) response.setHeader(name, value);
         outcome("upstream_error", result.status);
         error(response, rejectedStatus.has(result.status) ? result.status : 502);
         return;
       }
-      response.writeHead(result.status, { "content-type": type, "cache-control": "no-store" });
+      response.writeHead(result.status, { ...Object.fromEntries(planUsageHeaders(result.headers)), "content-type": type, "cache-control": "no-store" });
       const sensitive = [credential.access, credential.refresh, credential.deviceId].filter((value): value is string => Boolean(value));
       try {
         await pipeline(sanitizedBody(result.body, type === "text/event-stream", sensitive, credential.accountId), response, { signal: abort.signal });

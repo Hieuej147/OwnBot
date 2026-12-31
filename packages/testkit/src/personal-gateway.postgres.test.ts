@@ -94,7 +94,9 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each([
           },
         }), { headers: { "content-type": "text/event-stream" } });
       }
-      return new Response(frame("personal reply"), { headers: { "content-type": "text/event-stream" } });
+      return new Response(frame("personal reply"), { headers: {
+        "content-type": "text/event-stream", "anthropic-ratelimit-unified-5h-utilization": "0.37", "x-codex-primary-used-percent": "37",
+      } });
     },
   });
   try {
@@ -234,7 +236,10 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each([
       method: "POST", path, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ message })), signal,
     });
 
-    expect(await (await infer(ownerRun)).text()).toContain("personal reply");
+    const reply = await infer(ownerRun);
+    // The worker keeps the plan usage headers the CLI reads for its limit windows.
+    expect([reply.headers.get("anthropic-ratelimit-unified-5h-utilization"), reply.headers.get("x-codex-primary-used-percent")]).toEqual(["0.37", "37"]);
+    expect(await reply.text()).toContain("personal reply");
     expect(await (await infer(bRun)).text()).toContain("personal reply");
     await expect(open({ ...aRun, userId: b })).rejects.toThrow("Provider access or quota is unavailable");
     await expect(open(aRun, { ...mode, revision: 2 })).rejects.toThrow("Provider access or quota is unavailable");
