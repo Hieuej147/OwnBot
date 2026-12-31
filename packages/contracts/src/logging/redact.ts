@@ -25,6 +25,14 @@ const URL_USERINFO_TEXT = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@"'<>]+@/gi;
 const URL_QUERY_SECRET_TEXT = /([?&](?:token|access_token|key|api_key|apikey)=)[^\s&#"'<>]+/gi;
 const EMAIL_TEXT = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
 const AUTH_SCHEME_TEXT = /\b(Bearer|Basic)\s+[^\s"',;&)]+/gi;
+/** Another authorization scheme (Token, Bot, Digest...): the scheme and its credential, as one value. */
+const AUTHORIZATION_TEXT = new RegExp(
+  `(\\b(?:proxy${"[\\s_-]?"})?authorization["']?\\s*[:=]\\s*["']?)(?!\\[Redacted\\]|(?:Bearer|Basic)\\s)` +
+    `[A-Za-z][\\w.~+/-]*\\s+[^\\s"',;&)}]+`,
+  "gi",
+);
+/** A PEM private key block, or its start when the text was cut before the END line. */
+const PRIVATE_KEY_BLOCK_TEXT = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
 /** A cookie header carries several values: everything after its label, to the end of the line. */
 const COOKIE_TEXT = /\b((?:set[\s_-]?)?cookie["']?\s*[:=]\s*)[^\r\n]+/gi;
 const SEP = "[\\s_-]?";
@@ -33,7 +41,8 @@ const CREDENTIAL_LABEL = [
   `(?:proxy${SEP})?authorization`,
   `(?:client${SEP})?secret`,
   "passw(?:or)?d",
-  `(?:(?:access|refresh)${SEP})?token`,
+  // Not "tokens" or "tokenizer": provider errors report token counts (max_tokens, input_tokens) and tokenizers.
+  `(?:(?:access|refresh)${SEP})?token(?!s|izer)`,
   `private${SEP}key`,
   "session",
 ].join("|");
@@ -49,7 +58,12 @@ const BARE_SECRET_TEXT = new RegExp(
     "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
     "AIza[0-9A-Za-z_-]{30,}",
     "gh[ops]_[A-Za-z0-9]{20,}",
-    "xox[bp]-[A-Za-z0-9-]{10,}",
+    "github_pat_[A-Za-z0-9_]{20,}",
+    "glpat-[A-Za-z0-9_-]{20,}",
+    "ya29\\.[A-Za-z0-9_-]{20,}",
+    "xox[abeoprs]-[A-Za-z0-9-]{10,}",
+    "xapp-[A-Za-z0-9-]{10,}",
+    "hf_[A-Za-z0-9]{30,}",
     "AKIA[0-9A-Z]{16}",
   ]
     .map((format) => `\\b${format}\\b`)
@@ -67,11 +81,13 @@ const KEYED_BLOB_TEXT = /\b(key|token)(\s*[:=]?\s*["']?)(?=[A-Za-z+/_-]*[0-9])[A
  */
 export function redactText(text: string): string {
   return text
+    .replace(PRIVATE_KEY_BLOCK_TEXT, REDACTED)
     .replace(URL_TEXT, REDACTED)
     .replace(URL_USERINFO_TEXT, `$1${REDACTED}@`)
     .replace(URL_QUERY_SECRET_TEXT, `$1${REDACTED}`)
     .replace(EMAIL_TEXT, REDACTED)
     .replace(AUTH_SCHEME_TEXT, `$1 ${REDACTED}`)
+    .replace(AUTHORIZATION_TEXT, `$1${REDACTED}`)
     .replace(COOKIE_TEXT, `$1${REDACTED}`)
     .replace(LABELED_CREDENTIAL_TEXT, `$1${REDACTED}`)
     .replace(BARE_SECRET_TEXT, REDACTED)
