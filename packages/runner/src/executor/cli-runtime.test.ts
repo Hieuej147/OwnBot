@@ -330,12 +330,17 @@ test.each(["claude", "codex", "antigravity", "pi", "muse"] as const)(
   },
 );
 
-test("CLI keeps oversized Unicode tool results as valid, visibly truncated JSON", async () => {
-  const { result, frame } = await cliResult(async () => ({ text: "📝\"".repeat(21_849) }));
+test("CLI hands an oversized tool result to the provider whole and keeps a visible head in chat", async () => {
+  const text = "📝\"".repeat(21_849);
+  const { result, frame } = await cliResult(async () => ({ text }));
+  // The provider's own harness bounds or saves large results; OwnBot must not drop the data.
   expect(result.error).toBe(false);
-  expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(TOOL_RESULT_MAX_BYTES);
-  expect(JSON.parse(result.text)).toMatchObject({ truncated: true });
-  expect(frame).toMatchObject({ content: result.text, metadata: { ownbot: { error: "truncated" } } });
+  expect(JSON.parse(result.text)).toEqual({ text });
+  const content = (frame as unknown as { content: string }).content;
+  expect(Buffer.byteLength(content)).toBeLessThanOrEqual(TOOL_RESULT_MAX_BYTES);
+  expect(content.startsWith('{"text":"📝\\"')).toBe(true);
+  expect(content.endsWith("\n[Output truncated]")).toBe(true);
+  expect(frame).toMatchObject({ metadata: { ownbot: { error: "truncated" } } });
 });
 
 test("native activity closes output, emits redacted bounded results and records one observation per step", async () => {

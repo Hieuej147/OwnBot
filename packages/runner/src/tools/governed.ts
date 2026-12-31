@@ -27,11 +27,13 @@ import {
   TOOL_DESCRIBE,
   type InitiatorKind,
   isConnectorToolName,
+  isSecretKeyName,
   type Policy,
   redactCliOutput,
   type RunLease,
   type ToolPolicyMode,
   TOOL_RESULT_MAX_BYTES,
+  AGENT_RELAY_RESPONSE_MAX_BYTES,
   USER_COMPUTER_TOOLS, USER_COMPUTER_SCREENSHOT_TOOL, isUserComputerScreenAction,
   type ToolCallErrorCode,
   storedCallTarget,
@@ -378,7 +380,7 @@ export function toolFailure(error: unknown): ToolOutcome {
 
 export function safeCliJson(value: unknown): string {
   return JSON.stringify(value, (key, entry: unknown) => {
-    if (/(?:^|[-_])(?:[\w-]*(?:token|password|secret|api[_-]?key|authorization))$/i.test(key)) return "[redacted]";
+    if (isSecretKeyName(key)) return "[redacted]";
     if (typeof entry === "string") return redactCliOutput(entry.replaceAll("\0", ""));
     if (entry && typeof entry === "object" && !Array.isArray(entry)) {
       return Object.fromEntries(Object.entries(entry).map(([name, field]) => [redactCliOutput(name), field]));
@@ -387,11 +389,22 @@ export function safeCliJson(value: unknown): string {
   }) ?? "null";
 }
 
+/** JSON text at most doubles when the provider relay encodes it again as an MCP string. */
+const PROVIDER_TEXT_MAX_BYTES = Math.floor((AGENT_RELAY_RESPONSE_MAX_BYTES - 2048) / 2);
+const TRUNCATED_SUFFIX = "\n[Output truncated]";
+
+function visibleHead(content: string, maxBytes: number): string {
+  return Buffer.byteLength(content) <= maxBytes ? content : truncateUtf8(content, maxBytes - Buffer.byteLength(TRUNCATED_SUFFIX)) + TRUNCATED_SUFFIX;
+}
+
 function cliJsonOutcome(result: unknown, error?: ToolCallErrorCode): ToolOutcome {
   const content = safeCliJson(result);
   if (Buffer.byteLength(content) <= TOOL_RESULT_MAX_BYTES) return { content, ...(error ? { error } : {}) };
+  // Chat and history keep a visible head. The provider gets the whole result: its harness
+  // bounds a large result or saves it to a file the agent can read.
   return {
-    content: JSON.stringify({ truncated: true, ...(error ? { error: "[Output truncated]" } : { message: "[Output truncated]" }) }),
+    content: visibleHead(content, TOOL_RESULT_MAX_BYTES),
+    providerText: visibleHead(content, PROVIDER_TEXT_MAX_BYTES),
     error: error ?? "truncated",
   };
 }

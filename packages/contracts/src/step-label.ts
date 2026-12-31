@@ -11,15 +11,21 @@ export const STEP_LABEL_TOOLS: ReadonlySet<string> = new Set([
   "ui_show", "ui_update", "ui_close", "html_render", "ask_user", "ask_ui", "task_continue",
 ]);
 
-export { holdsCredential } from "./credential-text.ts";
+import { SECRET_KEY_TEXT } from "./credential-text.ts";
 
+export { holdsCredential, isSecretKeyName } from "./credential-text.ts";
+
+const SECRET_KEY_VALUE = new RegExp(
+  `((?:"|')?${SECRET_KEY_TEXT}(?:"|')?\\s*[:=]\\s*)("(?:\\\\.|[^"\\\\])*"|'[^']*'|[^\\s,;}'"&]+)`, "gi");
+
+/** Tool text with known credential shapes and secret-named values hidden; everything else is kept for the agent. */
 export function redactCliOutput(value: string): string {
   return value.replace(/\b(?:sk-(?:ant-|proj-)?|gh[opurs]_|github_pat_|xox[baprs]-|ya29\.|AIza)[A-Za-z0-9_-]{16,}\b/g, "[redacted]")
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[redacted]")
     .replace(/\bBearer\s+[\w.~+/=-]+/gi, "Bearer [redacted]")
     .replace(/(https?:\/\/)[^\s/"'@]+@/gi, "$1[redacted]@")
-    .replace(/((?:"|')?(?:[\w-]*(?:token|password|secret|api[_-]?key|authorization))(?:"|')?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'[^']*'|[^\s,;}'"&]+)/gi,
-      (_match, key: string, value: string) => key + (value.startsWith('"') ? '"[redacted]"' : value.startsWith("'") ? "'[redacted]'" : "[redacted]"));
+    .replace(SECRET_KEY_VALUE, (_match, key: string, _name: string, value: string) =>
+      key + (value.startsWith('"') ? '"[redacted]"' : value.startsWith("'") ? "'[redacted]'" : "[redacted]"));
 }
 
 function field(input: unknown, key: string): unknown {
