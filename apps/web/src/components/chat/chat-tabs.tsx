@@ -1,3 +1,4 @@
+import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { IconChevronDown, IconPlus, IconX } from "@tabler/icons-react";
@@ -22,13 +23,15 @@ const tabClass = (current: boolean) => cn(
  * thread) first and never closed, then the chats opened on this device, then `+` for a new chat and
  * a menu of every chat of the bot. Closing a tab keeps the chat; the menu opens it again.
  */
-export default function ChatTabs({ bot, activeThreadId, activeTitle, now }: {
+export default function ChatTabs({ bot, activeThreadId, activeTitle, now, chatMotion }: {
   bot: Bot;
   /** The open chat; undefined for a new chat that has no thread yet. */
   activeThreadId: string | undefined;
   /** The open chat's title, for a chat the list does not show (a group's execution chat). */
   activeTitle?: string | undefined;
   now: number;
+  /** The motion of one of the bot's chats: its own run, or Idle. */
+  chatMotion: (threadId: string) => AvatarMotionId;
 }) {
   const navigate = useNavigate();
   const main = useDefaultThread(bot);
@@ -104,7 +107,7 @@ export default function ChatTabs({ bot, activeThreadId, activeTitle, now }: {
             : others.length === 0 ? <p className="p-2 text-sm text-muted-foreground">No other chats. Start one with <span aria-hidden="true">+</span>.</p>
             : others.map((thread) => (
               <ChatRow key={thread.id} thread={thread} bot={bot} href={chatPath(thread.id)} active={thread.id === activeThreadId} now={now}
-                motion="idle" wiggle={false} onNavigate={() => setMenuOpen(false)}
+                motion={chatMotion(thread.id)} onNavigate={() => setMenuOpen(false)}
                 onDeleted={(id) => { close(id); if (id === activeThreadId) void navigate(botChatPath(bot.id)); }} />
             ))}
         </PopoverContent>

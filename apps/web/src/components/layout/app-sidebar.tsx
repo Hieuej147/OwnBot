@@ -31,7 +31,6 @@ interface AppSidebarProps {
   groupsHref: string;
   now: number;
   motionOf: (bot: Bot) => AvatarMotionId;
-  wigglingBotIds: ReadonlySet<string>;
   onNewBot: () => void;
   onNewGroup: () => void;
   onOpenSearchResult: (threadId: string, messageId: string) => void;
@@ -53,7 +52,7 @@ const rowClass = (active: boolean) => cn(
  * chat, whose other chats are tabs; `+` at the top makes a bot or a group. Search finds any message.
  */
 export default function AppSidebar(props: AppSidebarProps) {
-  const { bots, activeBotId, activeChannelId, now, motionOf, wigglingBotIds, onNavigate, onClose } = props;
+  const { bots, activeBotId, activeChannelId, now, motionOf, onNavigate, onClose } = props;
   const [searching, setSearching] = useState(false);
   const groups = useChannelList(false, props.canManage);
   const channels = groups.data?.pages.flatMap((page) => page.channels) ?? [];
@@ -94,7 +93,7 @@ export default function AppSidebar(props: AppSidebarProps) {
               const active = bot.id === activeBotId;
               return (
                 <Link key={bot.id} to={props.botHref(bot.id)} onClick={onNavigate} aria-current={active ? "page" : undefined} className={rowClass(active)}>
-                  <Avatar bot={bot} size="sm" className="size-8" motion={motionOf(bot)} wiggle={bot.lastActivityAt !== null && wigglingBotIds.has(bot.id)} />
+                  <Avatar bot={bot} size="sm" className="size-8" motion={motionOf(bot)} />
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="flex items-baseline gap-2">
                       <span className="min-w-0 flex-1 truncate text-sm font-medium">{bot.name}</span>

@@ -1,6 +1,7 @@
 import { type ComponentProps, type ReactNode, useEffect, useState } from "react";
 import { Avatar } from "../components/bots/bot-avatar";
-import { ONE_SHOT_MS, type AvatarMotionId } from "../lib/avatar/avatar-motion";
+import { ONE_SHOT_MS } from "@ownbot/client-core";
+import type { AvatarMotionId } from "../lib/avatar/avatar-motion";
 import { cn } from "../lib/utils";
 
 const brandAvatar = {

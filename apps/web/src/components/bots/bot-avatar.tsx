@@ -38,8 +38,6 @@ interface AvatarProps
    * The bot waits for input. Defaults to true for the Waiting motion.
    */
   waiting?: boolean;
-  /** Wiggles once: a new message arrived for this bot while it is not open. */
-  wiggle?: boolean;
   /** Studio previews: a one-shot motion (Done, Hatch, New message) plays again and again. */
   replay?: boolean;
 }
@@ -57,14 +55,13 @@ const phaseOf = (botId: string) => hash01(Number.parseInt(botId.replaceAll("-", 
  * into the new motion. Under prefers-reduced-motion nothing loops: one still frame of the state is
  * drawn, and drawn again only when the state or the look changes.
  */
-export function Avatar({ bot, size, motion = "idle", waiting = motion === "waiting", wiggle = false, replay = false, still = false, className, ...props }: AvatarProps) {
+export function Avatar({ bot, size, motion = "idle", waiting = motion === "waiting", replay = false, still = false, className, ...props }: AvatarProps) {
   const id = `avatar-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const host = useRef<HTMLSpanElement>(null);
   const view = useRef<AvatarView | null>(null);
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const staticAvatar = reduced || still;
-  const showWiggle = wiggle && motion !== "waiting" && motion !== "hatch" && motion !== "failed" && motion !== "rate-limited";
-  const state: AvatarState = showWiggle ? "new-message" : motion;
+  const state: AvatarState = motion;
   const { shape, face, accessory } = avatarSpec(resolveAvatar(bot));
   const phase = phaseOf(bot.id);
 

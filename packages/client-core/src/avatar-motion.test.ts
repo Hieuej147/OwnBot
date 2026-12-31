@@ -24,6 +24,9 @@ describe("avatarMotion", () => {
     expect(avatarMotion({ waiting: true, failure: "failed", created: true })).toBe("waiting");
     expect(avatarMotion({ failure: "rate-limit", created: true })).toBe("rate-limited");
     expect(avatarMotion({ created: true, run })).toBe("hatch");
+    expect(avatarMotion({ waiting: true, run })).toBe("waiting");
+    expect(avatarMotion({ failure: "failed", asleep: true })).toBe("failed");
+    expect(avatarMotion({ run, asleep: true })).toBe("working");
   });
 
   test("New message plays over a run, a run over Done, and Done over sleep", () => {

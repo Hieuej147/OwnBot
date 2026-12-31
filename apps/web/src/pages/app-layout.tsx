@@ -59,7 +59,6 @@ export default function AppLayout() {
       groupsHref={c.pages.groups}
       now={c.frame.now}
       motionOf={(bot) => c.frame.motionFor(bot, c.frame.now)}
-      wigglingBotIds={c.wigglingBotIds}
       onNewBot={c.frame.openNewBot}
       onNewGroup={() => { c.setDrawerOpen(false); setNewGroupOpen(true); }}
       onOpenSearchResult={c.pages.openChat}

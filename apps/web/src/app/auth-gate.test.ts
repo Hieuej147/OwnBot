@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react
 import { queryKeys } from "@ownbot/client-core";
 import { MOBILE_SIGN_IN_PAGE, MOBILE_SIGN_IN_RETURN } from "@ownbot/contracts";
 import { alerts, button, click, field, mount, settled, submit, type, type Mounted } from "../components/bots/connectors/test-dom";
-import { ONE_SHOT_MS } from "../lib/avatar/avatar-motion";
+import { ONE_SHOT_MS } from "@ownbot/client-core";
 import { getMe } from "../lib/auth/queries";
 import AuthGate from "./auth-gate";
 import { reloadPage, replaceBrowserLocation } from "./routes";

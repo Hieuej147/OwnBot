@@ -7,7 +7,7 @@ import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_QUESTION_TOOL, PROVI
 import { clearProviderRetry, clearRunCompletion, getRunCompletion, noteProviderRetryFrame, noteRunCompletionFrame, releaseRunCompletion, subscribeRunCompletion } from "@ownbot/client-core";
 import ThreadActivity from "./thread-activity";
 import RunErrorNotice from "./run-error-notice";
-import { ONE_SHOT_MS } from "../../lib/avatar/avatar-motion";
+import { ONE_SHOT_MS, runMotion } from "@ownbot/client-core";
 import type { Bot } from "../../lib/bots/types";
 import Message from "./message";
 import { toolRenderers, TranscriptPartsProvider } from "./tool-card";
@@ -47,8 +47,8 @@ globalThis.IntersectionObserver = class {
 const runErrors = createRunErrorStore();
 const completed = () => {};
 function RunActivityProbe({ onAnswered, liveApproval }: { onAnswered: () => void; liveApproval: boolean }) {
-  const activity = useRunActivity(completed, onAnswered, liveApproval);
-  return createElement("output", { "data-phase": activity.phase, "data-awaiting-input": activity.waitingApproval });
+  const activity = useRunActivity(undefined, completed, onAnswered, liveApproval);
+  return createElement("output", { "data-motion": activity.run ? runMotion(activity.run) : "idle", "data-awaiting-input": activity.waitingApproval });
 }
 
 function ActivityLines({ liveApproval, failure }: { liveApproval: boolean; failure?: string | undefined }) {
@@ -95,7 +95,7 @@ function Example({ parts = [], running = true, loading = false, status = "runnin
 }
 const bot: Bot = { id: "00000000-0000-4000-8000-000000000001", name: "My bot", description: "", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "on",
   runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt: null, lastMessagePreview: null,
-  activity: { running: null, lastFailure: null }, unreadChats: 0, pendingApprovals: 0 };
+  activity: { running: null, lastFailure: null, chats: [] }, unreadChats: 0, pendingApprovals: 0 };
 const text = (value: string): ThreadAssistantMessagePart => ({ type: "text", text: value });
 const tool = (extra: Partial<ToolCallMessagePart> = {}): ToolCallMessagePart => ({ type: "tool-call", toolCallId: "tool", toolName: "web_search", args: { query: "private query" }, argsText: '{"query":"private query"}', ...extra });
 const render = async (props: Props) => { mounted = await mount(createElement(Example, props)); return mounted.container; };
@@ -153,7 +153,7 @@ test.each([
   const container = await render(props);
   const waiting = () => container.querySelector("output")?.getAttribute("data-awaiting-input");
 
-  expect(container.querySelector("output")?.getAttribute("data-phase")).toBe("streaming");
+  expect(container.querySelector("output")?.getAttribute("data-motion")).toBe("waiting");
   expect(waiting()).toBe("true");
 
   await mounted!.rerender(createElement(Example, { ...props, earlierParts: [tool({ result: "done" }), { ...question, result: { status } }] }));
