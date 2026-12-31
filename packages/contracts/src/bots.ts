@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BotAccessLevelSchema } from "./auth.ts";
+import { RunActivitySourceSchema } from "./thread-history.ts";
 
 import { AvatarConfigSchema } from "./avatar.ts";
 import { BOT_MEMORY_LIMIT_MAX, BOT_MEMORY_LIMIT_MIN, MemoryReviewIntervalSchema } from "./bot-memories.ts";
@@ -160,11 +161,41 @@ export const BotRecordSchema = z.object({
   memoryReviewInterval: MemoryReviewIntervalSchema,
   archivedAt: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
 });
+/** What a queued or running run of a chat is doing, as the bot list poll sees it. */
+export const ThreadRunStateSchema = z.object({
+  /** Waiting for a worker, with no output yet. */
+  queued: z.boolean(),
+  /** The provider's latest signal is a retry (429). */
+  retry: z.boolean(),
+  /** Text, reasoning, or a tool call has arrived. */
+  hasParts: z.boolean(),
+  /** A tool that passes work on is still open, or a message to a bot is still undelivered. */
+  handoff: z.boolean(),
+  source: RunActivitySourceSchema.optional(),
+});
+
+/** The caller's chat of the bot with active or recent work: its newest relevant run. */
+export const ThreadRunActivitySchema = z.object({
+  threadId: z.string().uuid(),
+  runId: z.string().uuid(),
+  /** Null once the run ended. */
+  run: ThreadRunStateSchema.nullable(),
+  /** An approval or question in this chat waits for the person. */
+  waiting: z.boolean(),
+  /** The run failed in the last minute; a user stop is no failure. */
+  failure: z.enum(["rate-limit", "failed"]).nullable(),
+  /** The run completed in the last minute. */
+  completedAt: z.string().datetime().nullable(),
+});
+export type ThreadRunActivity = z.infer<typeof ThreadRunActivitySchema>;
+
 export const BotRunActivitySchema = z.object({
-  /** Motion for the caller's active run: routine, sending work to another bot, or other work. */
+  /** Kept for older clients: motion for the caller's active run. */
   running: z.enum(["routine", "handoff", "working"]).nullable(),
-  /** The latest run failed in the last minute, with no active run taking precedence. */
+  /** Kept for older clients: the latest run failed in the last minute. */
   lastFailure: z.enum(["rate-limit", "failed"]).nullable(),
+  /** One entry per chat with active or recent work, active first, then newest. */
+  chats: z.array(ThreadRunActivitySchema).default([]),
 });
 export type BotRunActivity = z.infer<typeof BotRunActivitySchema>;
 

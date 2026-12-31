@@ -1,4 +1,4 @@
-import { INTERNAL_RUN_ERROR_MESSAGE, MemoryChangeThreadEventSchema, RoutineThreadEventSchema, ChatQueueResponseSchema, TeachDraftCardSchema, type ThreadHistoryMessage, type ThreadHistoryQuery, type ThreadHistoryResponse, type RunActivitySource, type WireInterrupt, type ThreadRecord, type CreateThreadBody, type ExportFormat, type ThreadListQuery, type ThreadPage } from "@ownbot/contracts";
+import { INTERNAL_RUN_ERROR_MESSAGE, MemoryChangeThreadEventSchema, RoutineThreadEventSchema, ChatQueueResponseSchema, TeachDraftCardSchema, type ThreadHistoryMessage, type ThreadHistoryQuery, type ThreadHistoryResponse, type WireInterrupt, type ThreadRecord, type CreateThreadBody, type ExportFormat, type ThreadListQuery, type ThreadPage } from "@ownbot/contracts";
 import { isSetupMessage, readMessageContent, toAgUiMessage, withoutSetupMessages } from "@ownbot/core";
 import { A2uiSurfaceSchema, ARTIFACT_INLINE_MAX_BYTES, ContextCompactionMarkerSchema, RichUiSurfaceSchema, type A2uiActionRequest, contextCompactionWarning, htmlPageArtifactIds, isInlineArtifactMedia, providerCompaction, readA2uiSurfaceInput, resolveA2uiAction, richUiSurfaceHeader, storedCallTarget } from "@ownbot/contracts";
 import type { ThreadReadStateBody } from "@ownbot/contracts";
@@ -11,7 +11,6 @@ import {
   addReaction,
   archiveThread,
   createThread,
-  currentChannelTask,
   changeChatMessage,
   clearThreadContext,
   enqueueChatMessage,
@@ -22,7 +21,6 @@ import {
   getChatReadPosition,
   getRunForThreadUser,
   getThreadForUser,
-  getThreadTask,
   hasThreadRoutine,
   getThreadSurface,
   insertAuditEvent,
@@ -48,6 +46,7 @@ import {
   updateThreadReadState,
   withIdleChatContext,
 } from "@ownbot/db";
+import { activeRunSource } from "./run-source.ts";
 import { approvalInterrupt } from "@ownbot/runner/agui/interrupts.ts";
 import { toWireEvent } from "@ownbot/runner/agui/event-log.ts";
 import { admitRun, wakeCommittedInteractiveRun } from "@ownbot/runner/executor/admit-run.ts";
@@ -97,14 +96,6 @@ function activityField(content: unknown) {
 function threadHistoryRole(role: string): ThreadHistoryMessage["role"] {
   if (role === "user" || role === "assistant" || role === "system" || role === "tool" || role === "reasoning") return role;
   throw new Error(`Unsupported stored message role: ${role}`);
-}
-
-async function activeRunSource(db: Db, scope: { userId: string; threadId: string; runId: string }): Promise<RunActivitySource | undefined> {
-  const [run, group, task] = await Promise.all([
-    getRunForThreadUser(db, scope), currentChannelTask(db, scope), getThreadTask(db, scope),
-  ]);
-  if (run?.initiator === "routine" || run?.taskId || group?.rootInitiator === "routine" || task?.source === "routine") return "routine";
-  if (group || task?.source === "bot" || run?.botMessage) return "handoff";
 }
 
 type History = Omit<Awaited<ReturnType<RunRequestService["history"]>>, "lastRunFailure" | "reset"> & { reset?: ThreadHistoryResponse["reset"] };

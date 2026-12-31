@@ -4,6 +4,7 @@ import type { BotMailboxEntry, ThreadHistoryResponse } from "@ownbot/contracts";
 import {
   chatBranch, chatBranchHead, chatSiblingVersions, getRunCompletion, contextMarkersByMessage, createRunStatusClock,
   providerRetryLabel, runActivityParts, runStatus, subscribeProviderRetry, subscribeRunCompletion, taskReportsByMessage, type toThreadMessages,
+  type AvatarMotionState,
 } from "@ownbot/client-core";
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type ComponentProps, type ReactNode, type Ref } from "react";
@@ -44,7 +45,7 @@ function lastUserMessage(messages: readonly ThreadMessage[]) {
 }
 
 export const Transcript = memo(function Transcript({ thread, threadId, runId, delivery, loading, history, repository, readHead, readMessageId, readSeq, onVisibleSeq,
-  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, waitingApproval, stopped, taskFailure, bot, ref }: {
+  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, waitingApproval, stopped, stoppedFailure, taskFailure, bot, ref }: {
   thread: ThreadRuntime;
   /** The bot shown beside run status; undefined until the bot list loads. */
   bot?: ComponentProps<typeof BotAvatar>["bot"] | undefined;
@@ -61,6 +62,8 @@ export const Transcript = memo(function Transcript({ thread, threadId, runId, de
   onSelectVersion: (id: string) => void;
   onApproval?: ((id: string) => void) | undefined;
   stopped?: string | undefined;
+  /** What the stop notice's avatar shows: a rate limit or another failure. */
+  stoppedFailure?: AvatarMotionState["failure"];
   taskFailure?: ReactNode;
   waitingApproval?: boolean | undefined;
   ref: Ref<TranscriptHandle>;
@@ -246,7 +249,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, runId, de
             <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
             <Text className="text-foreground">{delivery.text}</Text>
           </View>}
-          {showTaskFailure ? taskFailure : stopped ? <RunErrorNotice bot={bot} message={stopped} reduceMotion={reduceMotion} />
+          {showTaskFailure ? taskFailure : stopped ? <RunErrorNotice bot={bot} message={stopped} failure={stoppedFailure} />
             : visibleStatus && <Thinking key={completed?.runId} bot={bot} status={visibleStatus} startedAt={startedAt} reduceMotion={reduceMotion} />}
         </View> : undefined} />
     </View>

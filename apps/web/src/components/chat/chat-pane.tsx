@@ -60,12 +60,14 @@ interface ChatPaneProps {
   onAccountSettings: (section: AccountSection) => void;
   /** The motion of the bot's avatar (derived from this chat's run and the bot's activity). */
   motion: AvatarMotionId;
+  /** The motion of one of the bot's chats, for the list of its other chats. */
+  chatMotion: (threadId: string) => AvatarMotionId;
   /** What the open chat's run is doing; the avatars show it. */
-  onRunActivity: (botId: string, activity: RunActivity) => void;
+  onRunActivity: (botId: string, activity: RunActivity | null) => void;
   /** The open chat answered the approval it waited for. */
   onApprovalAnswered: (botId: string) => void;
   /** A run of the open chat completed. */
-  onRunCompleted: (botId: string) => void;
+  onRunCompleted: (botId: string, threadId: string | undefined) => void;
   /** A run ended, so the chat list and the bot's latest message may have changed. */
   onRunFinished: () => void;
 }
@@ -82,6 +84,7 @@ export default function ChatPane({
   onAppearanceChange,
   onAccountSettings,
   motion,
+  chatMotion,
   onRunActivity,
   onApprovalAnswered,
   onRunCompleted,
@@ -132,26 +135,27 @@ export default function ChatPane({
   }, [bot.id, panelRequest]);
 
   useOnRunFinished(onRunFinished);
-  const completed = useCallback(() => onRunCompleted(bot.id), [bot.id, onRunCompleted]);
+  const completed = useCallback(() => onRunCompleted(bot.id, threadId), [bot.id, threadId, onRunCompleted]);
   const answered = useCallback(() => onApprovalAnswered(bot.id), [bot.id, onApprovalAnswered]);
   const { data: approvals } = useApprovalInboxQuery();
   const liveApproval = approvals?.some((item) => item.live && item.threadId === threadId) ?? false;
-  const { phase, failure, waitingApproval } = useRunActivity(completed, answered, liveApproval);
+  const { run, failure, waitingApproval } = useRunActivity(threadId, completed, answered, liveApproval);
   useEffect(() => {
-    onRunActivity(bot.id, { phase, failure, waitingApproval });
-    return () => onRunActivity(bot.id, { phase: "idle", failure: null, waitingApproval: false });
-  }, [bot.id, phase, failure, waitingApproval, onRunActivity]);
+    onRunActivity(bot.id, { threadId, run, failure, waitingApproval });
+    return () => onRunActivity(bot.id, null);
+  }, [bot.id, threadId, run, failure, waitingApproval, onRunActivity]);
 
   const empty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
-  const profileMotion = motion === "thinking" || motion === "working" ? "idle" : motion;
   return (
     <DraftGuard blockNavigation={workspaceAccess && panelOpen}>
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <section aria-label="Chat" className="flex min-h-0 min-w-0 flex-1 flex-col">
           <header className="flex h-12 shrink-0 items-center gap-2 px-3 md:px-4">
             {onOpenSidebar && <IconButton label="Open chats" icon={<IconMenu2 />} onClick={onOpenSidebar} />}
-            <Avatar bot={bot} size="sm" className="size-7" motion={profileMotion}
-              still={empty || phase !== "idle" || !!failure || motion === "done"} />
+            {/* One bot, one motion: the header holds a still frame while this chat's status line or
+                error notice plays it. */}
+            <Avatar bot={bot} size="sm" className="size-7" motion={motion}
+              still={empty || !!run || !!failure || motion === "done"} />
             <div className="min-w-0 grow">
               <h1 className="truncate text-sm font-medium">{bot.name}</h1>
               <p className="truncate text-xs text-muted-foreground">{chatTitle ?? "New chat"}</p>
@@ -161,7 +165,7 @@ export default function ChatPane({
             <VoiceCall key={"voice-" + threadKey} bot={bot} enabled={voice.data?.enabled === true} />
             <ExportMenu />
             {threadId && isMainChat && <ClearContextButton
-              key={threadId} threadId={threadId} disabled={!canClearChatContext(isMainChat, phase !== "idle" || waitingApproval)}
+              key={threadId} threadId={threadId} disabled={!canClearChatContext(isMainChat, !!run || waitingApproval)}
             />}
             {threadId && <ChatReadMenu key={`read-${threadId}`} id={threadId} />}
             {(workspaceAccess || hasFileTabs) && (
@@ -183,7 +187,7 @@ export default function ChatPane({
               />
             )}
           </header>
-          <ChatTabs bot={bot} activeThreadId={threadId} activeTitle={group?.channelName ? `# ${group.channelName}` : chatTitle} now={now} />
+          <ChatTabs bot={bot} activeThreadId={threadId} activeTitle={group?.channelName ? `# ${group.channelName}` : chatTitle} now={now} chatMotion={chatMotion} />
           {group ? (
             <div role="note" className="flex items-center gap-2 border-b border-border bg-muted/50 px-4 py-1.5 text-xs">
               <span className="flex-1">This chat is {bot.name}'s work for the group <span className="font-medium">{group.channelName}</span>. Answers are posted there.</span>
@@ -191,7 +195,7 @@ export default function ChatPane({
             </div>
           ) : null}
           <OpenFileTabContext.Provider value={panel.openFile}>
-            <Chat bot={bot} motion={profileMotion} threadId={threadId} waitingApproval={waitingApproval} groupChat={!!group} />
+            <Chat bot={bot} motion={motion} threadId={threadId} waitingApproval={waitingApproval} groupChat={!!group} />
           </OpenFileTabContext.Provider>
         </section>
         <RightPanel

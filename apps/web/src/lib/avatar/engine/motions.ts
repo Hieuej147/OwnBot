@@ -1,6 +1,6 @@
 // Each avatar state has a motion defined by a pure pose(t) function. The engine blends poses
 // between states. All timings and curves are OwnBot's own.
-import { RUN_DONE_MS } from "@ownbot/client-core";
+import { AVATAR_STATES, RUN_DONE_MS, type AvatarState } from "@ownbot/client-core";
 import { EXPRESSIONS, type FaceParams } from "./faces";
 import { TAU, clamp, easeInCubic, easeOutCubic, hash01, hump, loop, osc, plateau, shake, smootherstep, spring } from "./math";
 import { CIRCLE, type Profile } from "./shapes";
@@ -91,21 +91,7 @@ function lidAt(since: number): number {
 /** Height of a jump of `peak` over u ∈ [0, 1] (parabola). */
 const arc = (u: number, peak: number) => (u <= 0 || u >= 1 ? 0 : peak * 4 * u * (1 - u));
 
-export const AVATAR_STATES = [
-  "idle",
-  "thinking",
-  "working",
-  "waiting",
-  "rate-limited",
-  "failed",
-  "done",
-  "hatch",
-  "asleep",
-  "new-message",
-  "routine",
-  "handoff",
-] as const;
-export type AvatarState = (typeof AVATAR_STATES)[number];
+export { AVATAR_STATES, type AvatarState };
 
 export interface Motion {
   /** A one-shot plays for `once` seconds and then holds its last pose; the others loop forever. */

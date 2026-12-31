@@ -62,7 +62,7 @@ const bot: Bot = {
  
   lastActivityAt: null,
   lastMessagePreview: null,
-  activity: { running: null, lastFailure: null },
+  activity: { running: null, lastFailure: null, chats: [] },
   unreadChats: 0, pendingApprovals: 0,
 };
 
@@ -196,7 +196,7 @@ function chatPane(currentBot = bot) {
   const router = createMemoryRouter([{
     path: "*",
     element: createElement(ChatPane, {
-      bot: currentBot, threadId, now: 0, openComputerFromLink: false, motion: "idle",
+      bot: currentBot, threadId, now: 0, openComputerFromLink: false, motion: "idle", chatMotion: () => "idle" as const,
       onSaveBot: async () => {}, onAppearanceChange: async () => {}, onAccountSettings: () => {},
       onRunActivity: () => {}, onApprovalAnswered: () => {}, onRunCompleted: () => {}, onRunFinished: () => {},
     }),
@@ -394,6 +394,7 @@ test("the bot settings route opens the right panel on that section instead of a 
     bots: [bot],
     now: Date.now(),
     motionFor: () => "idle",
+    chatMotionFor: () => "idle",
     onRunActivity: () => {},
     onApprovalAnswered: () => {},
     onRunCompleted: () => {},

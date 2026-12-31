@@ -1,4 +1,4 @@
-import { chatBranch, toThreadMessages } from "@ownbot/client-core";
+import { chatBranch, runFailure, toThreadMessages } from "@ownbot/client-core";
 import { AssistantRuntimeProvider } from "@assistant-ui/react-native";
 import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { Task, ThreadHistoryResponse, ThreadPage, ThreadRecord } from "@ownbot/contracts";
@@ -206,6 +206,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
             waitingApproval={awaitingAnswer}
             taskFailure={taskFailure?.(bot)}
             stopped={chat.error && !chat.showingSaved ? `${chat.error.title}. ${chat.error.hint}` : undefined}
+            stoppedFailure={chat.error && "kind" in chat.error ? runFailure(chat.error.kind) : undefined}
             readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
             readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
         </ToolAppCatalog.Provider>

@@ -1,28 +1,23 @@
 // Thinking adapted from OpenBot chat-transcript.tsx (MIT, Copyright (c) 2026 CopilotKit).
 import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { providerRetryLabel, subscribeProviderRetry, createRunElapsed, createRunStatusClock, runStatus, workerWaitingNotice, type RunCompletion, type RunStatus } from "@ownbot/client-core";
+import { createRunElapsed, createRunStatusClock, runStatus, type RunCompletion, type RunStatus } from "@ownbot/client-core";
 import type { RunActivitySource } from "@ownbot/contracts";
 import { useAuiState } from "@assistant-ui/react";
-import { useQuery } from "@tanstack/react-query";
-import { workerStatus } from "../../api/notifications";
-import { threadActivityParts } from "../../lib/chat/thread-activity";
+import { useLiveRun } from "../../lib/chat/live-run";
+import type { threadActivityParts } from "../../lib/chat/thread-activity";
 import type { Bot } from "../../lib/bots/types";
 import { Avatar } from "../bots/bot-avatar";
 
-export default function ThreadActivity({ bot, waitingApproval, threadId, source, completed, failed, still = false }: {
+export default function ThreadActivity({ bot, waitingApproval = false, threadId, completed, failed, still = false }: {
   bot: Bot;
   threadId?: string | undefined;
   waitingApproval?: boolean | undefined;
-  source?: RunActivitySource | undefined;
   completed?: RunCompletion | undefined;
   failed?: boolean;
   still?: boolean;
 }) {
-  const running = useAuiState((state) => state.thread.isRunning);
   const threadKey = useAuiState((state) => state.threadListItem.id);
-  const messages = useAuiState((state) => state.thread.messages);
-  const retry = useSyncExternalStore(subscribeProviderRetry, () => running ? providerRetryLabel(threadId) : undefined, () => undefined);
-  const activity = useMemo(() => threadActivityParts(messages, running, waitingApproval), [messages, running, waitingApproval]);
+  const { running, activity, retry, source, workerNotice } = useLiveRun(threadId, waitingApproval);
   const [clock] = useState(createRunStatusClock);
   const { startedAt, streaming } = useSyncExternalStore(clock.subscribe, clock.getSnapshot, clock.getSnapshot);
   useLayoutEffect(() => () => clock.reset(), [clock]);
@@ -31,7 +26,7 @@ export default function ThreadActivity({ bot, waitingApproval, threadId, source,
   if (terminal?.motion === "failed") return null;
   if (terminal) return <BotLine key={completed?.runId} bot={bot} status={terminal} />;
   if (completed || !running || startedAt === undefined) return null;
-  return <Thinking bot={bot} startedAt={startedAt} activity={activity} retry={retry} streaming={streaming} source={source} still={still} />;
+  return <Thinking bot={bot} startedAt={startedAt} activity={activity} retry={retry} workerNotice={workerNotice} streaming={streaming} source={source} still={still} />;
 }
 
 /** Watch the visible running label, including a browser group that folded the tool into its summary. */
@@ -88,18 +83,15 @@ function BotLine({ bot, status, startedAt, still = false }: {
   </div>;
 }
 
-function Thinking({ bot, activity, startedAt, retry, streaming, source, still }: {
-  bot: Bot; activity: ReturnType<typeof threadActivityParts>; startedAt: number; retry: string | undefined; streaming: boolean;
+function Thinking({ bot, activity, startedAt, retry, workerNotice, streaming, source, still }: {
+  bot: Bot; activity: ReturnType<typeof threadActivityParts>; startedAt: number; retry: string | undefined;
+  workerNotice: string | undefined; streaming: boolean;
   source: RunActivitySource | undefined;
   still: boolean;
 }) {
-  const worker = useQuery({
-    queryKey: ["worker-status"], queryFn: workerStatus, refetchInterval: 5_000, retry: false,
-    enabled: !activity.hasParts && !activity.waiting && !retry,
-  });
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
   const toolInView = useToolInView(anchor?.parentElement ?? null, activity.active?.toolCallId);
-  const status = activity.status({ streaming, retry, workerNotice: workerWaitingNotice(worker.data), toolInView, source });
+  const status = activity.status({ streaming, retry, workerNotice, toolInView, source });
   return <div ref={setAnchor}>
     <BotLine bot={bot} status={status} startedAt={startedAt} still={still} />
   </div>;

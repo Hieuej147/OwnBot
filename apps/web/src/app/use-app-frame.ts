@@ -24,9 +24,11 @@ export interface AppFrame {
   bots: Bot[] | undefined;
   now: number;
   motionFor: (bot: Pick<Bot, "id" | "lastActivityAt" | "pendingApprovals" | "activity">, now: number) => AvatarMotionId;
-  onRunActivity: (botId: string, activity: RunActivity) => void;
+  /** The motion of one chat of a bot: its own run, or Idle. */
+  chatMotionFor: (bot: Pick<Bot, "id" | "activity">, threadId: string) => AvatarMotionId;
+  onRunActivity: (botId: string, activity: RunActivity | null) => void;
   onApprovalAnswered: (botId: string) => void;
-  onRunCompleted: (botId: string) => void;
+  onRunCompleted: (botId: string, threadId: string | undefined) => void;
   /** Opens the chat list; given on mobile, where the list is a drawer. */
   openSidebar: (() => void) | undefined;
   /** The bot whose chat is open, so its avatar does not wiggle for its own messages. */
@@ -58,7 +60,7 @@ export function useAppFrameController() {
   const { isMobile, drawerOpen, setDrawerOpen } = useSidebarDrawer();
   const { navigate, state: url } = useShellNavigation();
   const [newBotOpen, setNewBotOpen] = useState(false);
-  const { onRunActivity, onApprovalAnswered, onRunCompleted, onBotCreated, wigglingBotIds, wiggle, motionFor } = useBotMotion(bots.data);
+  const { onRunActivity, onApprovalAnswered, onRunCompleted, onBotCreated, wiggle, motionFor, chatMotionFor } = useBotMotion(bots.data);
   const now = useNow();
   const openBotIdRef = useRef<string | null>(null);
   const [openBotId, setOpenBotIdState] = useState<string | null>(null);
@@ -81,7 +83,7 @@ export function useAppFrameController() {
   function openCreatedBot(created: Awaited<ReturnType<typeof createBot>>) {
     queryClient.setQueryData<Bot[]>(queryKeys.bots, (current) => [
       ...(current ?? []),
-      { ...created, lastActivityAt: null, lastMessagePreview: null, pendingApprovals: 0, unreadChats: 0, activity: { running: null, lastFailure: null } },
+      { ...created, lastActivityAt: null, lastMessagePreview: null, pendingApprovals: 0, unreadChats: 0, activity: { running: null, lastFailure: null, chats: [] } },
     ]);
     void queryClient.invalidateQueries({ queryKey: queryKeys.bots });
     onBotCreated(created.id);
@@ -130,7 +132,7 @@ export function useAppFrameController() {
   const go = (to: string) => { setDrawerOpen(false); void navigate(to); };
 
   const frame: AppFrame = {
-    bots: bots.data, now, motionFor, onRunActivity, onApprovalAnswered, onRunCompleted,
+    bots: bots.data, now, motionFor, chatMotionFor, onRunActivity, onApprovalAnswered, onRunCompleted,
     openSidebar: isMobile ? () => setDrawerOpen(true) : undefined,
     setOpenBotId, invalidateChats, saveBot, changeBotAppearance,
     openNewBot: () => { setDrawerOpen(false); setNewBotOpen(true); },
@@ -141,7 +143,7 @@ export function useAppFrameController() {
   return {
     frame, botList: bots, me: me.data, isMobile, drawerOpen, setDrawerOpen, newBotOpen, setNewBotOpen,
     isChat: Boolean(url.chat),
-    wigglingBotIds, activeBotId: url.chat ? openBotId : null, activeChannelId: url.groups?.kind === "group" ? url.groups.channelId : undefined,
+    activeBotId: url.chat ? openBotId : null, activeChannelId: url.groups?.kind === "group" ? url.groups.channelId : undefined,
     pages: {
       home: paths.root,
       bots: paths.bots,

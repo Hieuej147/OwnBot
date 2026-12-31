@@ -1,5 +1,6 @@
 // Stopped notice adapted from OpenBot (MIT, Copyright (c) 2026 CopilotKit).
 import { useAuiState } from "@assistant-ui/react";
+import { avatarMotion, runFailure } from "@ownbot/client-core";
 import { IconX } from "@tabler/icons-react";
 import type { Bot } from "../../lib/bots/types";
 import { Avatar } from "../bots/bot-avatar";
@@ -18,7 +19,7 @@ export default function RunErrorNotice({ bot }: { bot: Bot }) {
   if (!error) return null;
   return (
     <div role="alert" data-testid="transcript-stopped" className="my-3 flex items-start gap-2 text-sm text-destructive">
-      <Avatar bot={bot} size="sm" className="size-6 shrink-0" motion="failed" aria-hidden="true" />
+      <Avatar bot={bot} size="sm" className="size-6 shrink-0" motion={avatarMotion({ failure: runFailure(error.kind) })} aria-hidden="true" />
       <p className="min-w-0">
         <span className="font-semibold">{error.title}.</span> {error.hint}
       </p>

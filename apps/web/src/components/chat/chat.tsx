@@ -21,7 +21,6 @@ import LiveSteered from "./live-steered";
 import { TranscriptPartsProvider } from "./tool-card";
 import WaitingForYou from "../approvals/waiting";
 import { SecretRequestCard } from "../approvals/secret-request-card";
-import { getActiveRun, subscribeActiveRuns } from "../../lib/chat/active-run";
 import { useRunError } from "../../lib/chat/run-errors";
 import { useSecretRequests } from "../../lib/governance/vault-queries";
 import { useApprovalInboxQuery } from "../../lib/governance/queries";
@@ -68,8 +67,6 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
   const threadKey = useAuiState((state) => state.threadListItem.id);
   const error = useRunError(threadKey);
   const completed = useSyncExternalStore(subscribeRunCompletion, () => getRunCompletion(threadId), () => undefined);
-  const activeRun = useSyncExternalStore(subscribeActiveRuns, () => threadId ? getActiveRun(threadId) : undefined, () => undefined);
-  const source = data?.activeRun && activeRun === data.activeRun.runId ? data.activeRun.source : undefined;
   const secretRequests = useSecretRequests();
   const pageReply = useRef<SuggestPageReply | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -96,8 +93,7 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
               <TranscriptPartsProvider waitingApproval={waitingApproval}>
                 <ContextTimeline threadId={threadId} />
                 <LiveSteered />
-                <ThreadActivity bot={bot} threadId={threadId} waitingApproval={waitingApproval}
-                  source={data?.routineThread ? "routine" : source} completed={completed} failed={!!error || showTaskFailure} still={showEmpty} />
+                <ThreadActivity bot={bot} threadId={threadId} waitingApproval={waitingApproval} completed={completed} failed={!!error || showTaskFailure} still={showEmpty} />
               </TranscriptPartsProvider>
               {showTaskFailure ? taskFailure : <RunErrorNotice bot={bot} />}
               {threadId && !taskThread && <ReadMarker key={threadId} id={threadId} history={isFetchedAfterMount && !isError ? data : undefined} />}

@@ -25,7 +25,6 @@ interface ChatRowProps {
   active: boolean;
   now: number;
   motion: AvatarMotionId;
-  wiggle: boolean;
   /** Called after the chat was deleted (the page leaves it when it is open). */
   onDeleted: (threadId: string) => void;
   onNavigate: () => void;
@@ -36,7 +35,7 @@ interface ChatRowProps {
  * MIT, © CopilotKit): the bot's avatar, the chat's title, the bot's name and the last activity. Its
  * menu renames or deletes the chat.
  */
-export default function ChatRow({ thread, bot, href, active, now, motion, wiggle, onDeleted, onNavigate }: ChatRowProps) {
+export default function ChatRow({ thread, bot, href, active, now, motion, onDeleted, onNavigate }: ChatRowProps) {
   const title = thread.title ?? "New chat";
   const [mode, setMode] = useState<"view" | "rename" | "delete">("view");
   const rename = useRenameChat();
@@ -53,7 +52,7 @@ export default function ChatRow({ thread, bot, href, active, now, motion, wiggle
   return (
     <div className={cn("group/row relative flex items-center rounded-lg hover:bg-foreground/5", active && "bg-foreground/5")}>
       <Link to={href} onClick={onNavigate} aria-current={active ? "page" : undefined} className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
-        {bot ? <Avatar bot={bot} size="sm" className="size-8" motion={motion} wiggle={wiggle} /> : <span aria-hidden="true" className="size-8 shrink-0 rounded-full bg-muted" />}
+        {bot ? <Avatar bot={bot} size="sm" className="size-8" motion={motion} /> : <span aria-hidden="true" className="size-8 shrink-0 rounded-full bg-muted" />}
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex items-baseline gap-2">
             {thread.unread && <UnreadDot />}

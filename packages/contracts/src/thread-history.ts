@@ -1,6 +1,7 @@
 import { PendingChatQueueItemSchema } from "./chat-queue.ts";
 import { VoiceTurnSchema } from "./voice.ts";
 import { z } from "zod";
+import { CHANNEL_ASSIGN_TOOL, CHANNEL_REPLY_TOOL, CHANNEL_TRANSFER_TOOL, SEND_TO_CHANNEL_TOOL } from "./channels.ts";
 import { RichUiSurfaceHeaderSchema } from "./a2ui.ts";
 import { AttachmentsSchema } from "./artifacts.ts";
 import { StoredActivitySchema } from "./activity.ts";
@@ -66,6 +67,12 @@ const WireInterruptSchema = z.object({
 /** A running server-side run that the existing events endpoint can replay from its first frame. */
 export const RunActivitySourceSchema = z.enum(["routine", "handoff"]);
 export type RunActivitySource = z.infer<typeof RunActivitySourceSchema>;
+
+/** Tools that pass work to another bot, a task, or a group: while one runs, the bot hands off. */
+export const RUN_HANDOFF_TOOLS: readonly string[] = [
+  "send_message", "task_create", "task_continue", CHANNEL_ASSIGN_TOOL, CHANNEL_REPLY_TOOL,
+  CHANNEL_TRANSFER_TOOL, SEND_TO_CHANNEL_TOOL, "agent", "task", "spawn_agent", "subagent", "run_subagent",
+];
 
 export const ThreadHistoryActiveRunSchema = z.object({
   runId: z.string(),

@@ -4,6 +4,7 @@ import { Pressable, ScrollView, Text, View } from "react-native";
 import { openInbox, type Inbox } from "../../lib/inbox/inbox";
 import { useSession } from "../../lib/session/session";
 import { BotAvatar } from "../shared/bot-avatar";
+import { botRowMotion } from "../../lib/avatar/bot-motion";
 
 /** Pinned bots. A tap opens the bot's main chat. */
 export function PinnedBots({ bots, openChat }: { bots: Inbox["bots"]; openChat: (threadId: string) => void }) {
@@ -33,7 +34,7 @@ export function PinnedBots({ bots, openChat }: { bots: Inbox["bots"]; openChat: 
         accessibilityLabel={`Open ${bot.name}${bot.unreadChats ? `, ${bot.unreadChats} unread ${bot.unreadChats === 1 ? "chat" : "chats"}` : ""}`} testID={`pinned-bot-${bot.id}`}
         disabled={!foreground} onPress={() => { void open(bot.id); }} className="w-20 items-center gap-1 rounded-lg py-2 active:bg-muted">
         <View>
-          <BotAvatar bot={bot} size={56} />
+          <BotAvatar bot={bot} size={56} motion={botRowMotion(bot, Date.now())} />
           {bot.unreadChats > 0 && <Text className="absolute -right-2 -top-1 rounded-full bg-primary px-1.5 text-xs font-bold text-primary-foreground">{bot.unreadChats}</Text>}
         </View>
         <Text numberOfLines={1} className="px-1 text-sm text-foreground">{bot.name}</Text>
