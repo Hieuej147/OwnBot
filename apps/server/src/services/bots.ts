@@ -1,16 +1,17 @@
-import type { BotRecord, CreateBotBody, UpdateBotBody } from "@ownbot/contracts";
+import type { BotRecord, BotRunActivity, CreateBotBody, ThreadRunActivity, UpdateBotBody } from "@ownbot/contracts";
 import {
   type Bot,
   type BotFields,
   type Db,
   type DbTransaction,
+  type ThreadRunActivityRow,
   archiveBot,
   createBot,
   getAccessibleBot,
   getSecretRecord,
   liftBotRestriction,
   listBotActivity,
-  listBotRunActivity,
+  listThreadRunActivity,
   listBots,
   listPendingInterrupts,
   publishBotChanges,
@@ -20,6 +21,7 @@ import {
 } from "@ownbot/db";
 import { checkRemoteAgentEndpoint } from "@ownbot/adapters";
 import { botPreview } from "./bot-preview.ts";
+import { activeRunSource } from "./run-source.ts";
 import { welcomePrompt } from "./bot-welcome.ts";
 import { SkillError } from "./skills.ts";
 import { AuthRequestError } from "../auth/errors.ts";
@@ -110,6 +112,44 @@ function withThinkingLevel(fields: Partial<BotFields>, current: Pick<Bot, "runti
 
 export type BotService = ReturnType<typeof createBotService>;
 
+/**
+ * Each bot's chats with open or recent runs, open first, then newest, and the fields older clients
+ * read: the run that is active, else the newest one.
+ */
+async function botRunActivity(
+  db: Db, userId: string, rows: readonly ThreadRunActivityRow[], waitingThreads: ReadonlySet<string>,
+): Promise<Map<string, BotRunActivity>> {
+  const open = (row: ThreadRunActivityRow) => row.active || row.queued || row.paused;
+  const chats = await Promise.all(rows.map(async (row): Promise<ThreadRunActivity> => {
+    const source = open(row) ? await activeRunSource(db, { userId, threadId: row.threadId, runId: row.runId }) : undefined;
+    return {
+      threadId: row.threadId,
+      runId: row.runId,
+      run: open(row) ? { queued: row.queued, retry: row.retry, hasParts: row.hasParts, handoff: row.handoff, ...(source ? { source } : {}) } : null,
+      waiting: row.paused || waitingThreads.has(row.threadId),
+      failure: row.failure,
+      completedAt: row.completedAt?.toISOString() ?? null,
+    };
+  }));
+  const byBot = new Map<string, BotRunActivity>();
+  const newest = (a: ThreadRunActivityRow, b: ThreadRunActivityRow) => b.createdAt.getTime() - a.createdAt.getTime();
+  const ordered = rows.map((row, index) => ({ row, chat: chats[index]! }))
+    .sort((a, b) => Number(open(b.row)) - Number(open(a.row)) || newest(a.row, b.row));
+  for (const { row, chat } of ordered) {
+    const activity = byBot.get(row.botId) ?? { running: null, lastFailure: null, chats: [] };
+    activity.chats.push(chat);
+    byBot.set(row.botId, activity);
+  }
+  // Older clients read one run per bot: the active one, else the newest.
+  const legacy = [...rows].sort((a, b) => Number(b.active) - Number(a.active) || newest(a, b));
+  for (const row of legacy.reverse()) {
+    const activity = byBot.get(row.botId)!;
+    activity.running = row.legacyRunning;
+    activity.lastFailure = row.failure;
+  }
+  return byBot;
+}
+
 export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins, semanticMemoryEnabled }: { db: Db; remoteAgentPrivateOrigins: ReadonlySet<string>; semanticMemoryEnabled?: boolean }) {
   async function get(userId: string, botId: string, member = false): Promise<BotRecord> {
     const manageable = member ? await getAccessibleBot(db, { botId, userId }, "manage") : undefined;
@@ -131,11 +171,11 @@ export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins
       const [rows, activity, runActivity, pending] = await Promise.all([
         listBots(db, { userId }),
         listBotActivity(db, { userId }),
-        listBotRunActivity(db, { userId }),
+        listThreadRunActivity(db, { userId }),
         listPendingInterrupts(db, { userId }),
       ]);
       const activityByBot = new Map(activity.map((entry) => [entry.botId, entry]));
-      const runActivityByBot = new Map(runActivity.map(({ botId, running, lastFailure }) => [botId, { running, lastFailure }]));
+      const runActivityByBot = await botRunActivity(db, userId, runActivity, new Set(pending.map(({ threadId }) => threadId)));
       // Includes questions and confirmation cards as well as permission approvals.
       const pendingByBot = new Map<string, number>();
       for (const interrupt of pending) pendingByBot.set(interrupt.botId, (pendingByBot.get(interrupt.botId) ?? 0) + 1);
@@ -148,7 +188,7 @@ export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins
             lastMessagePreview: botPreview(latest?.lastMessageText ?? null),
             pendingApprovals: pendingByBot.get(bot.id) ?? 0,
             unreadChats: latest?.unreadChats ?? 0,
-            activity: runActivityByBot.get(bot.id) ?? { running: null, lastFailure: null },
+            activity: runActivityByBot.get(bot.id) ?? { running: null, lastFailure: null, chats: [] },
           };
         }),
       };
