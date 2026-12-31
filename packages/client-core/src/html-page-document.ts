@@ -1,6 +1,6 @@
 import { CUSTOM_VALUE_MAX_BYTES, CustomValueSchema, HTML_PAGE_REPLY_MAX_CHARS } from "@ownbot/contracts";
 
-export const HTML_PAGE_SANDBOX = "allow-scripts";
+export const HTML_PAGE_SANDBOX = "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox";
 export const HTML_PAGE_REPLY_INTERVAL_MS = 1000;
 
 const baseCss = `@layer ownbot-base {
@@ -25,10 +25,11 @@ const baseCss = `@layer ownbot-base {
 
 export function htmlPageCsp(remoteFiles: boolean, scripts = true): string {
   const remote = remoteFiles ? " https:" : "";
+  const network = remoteFiles ? "https:" : "'none'";
   return [
     "default-src 'none'", scripts ? `script-src 'unsafe-inline'${remote}` : "script-src 'none'", `style-src 'unsafe-inline'${remote}`,
     `font-src data: blob:${remote}`, `img-src data: blob:${remote}`, `media-src data: blob:${remote}`,
-    "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-src 'none'", "object-src 'none'", "worker-src 'none'", "webrtc 'block'",
+    `connect-src ${network}`, `form-action ${network}`, "base-uri 'none'", `frame-src ${network}`, "object-src 'none'", "worker-src 'none'", "webrtc 'block'",
   ].join("; ");
 }
 
@@ -143,11 +144,12 @@ function bridgeBootstrap(key: string, withCustom: boolean) {
     parent.postMessage({ type: 'custom-port', key: ${JSON.stringify(key).replace(/</g, "\\u003c")} }, '*', [bridge.port2]);`;
 }
 
-function pageBootstrap(mediaKey: string | undefined, bridgeKey: string | undefined, withCustom: boolean) {
+function pageBootstrap(mediaKey: string | undefined, bridgeKey: string | undefined, withCustom: boolean, openLinksInTab: boolean) {
   return `
   (() => {
     ${mediaKey ? pageMediaBootstrap(mediaKey) : ""}
     ${bridgeKey ? bridgeBootstrap(bridgeKey, withCustom) : ""}
+    const open = window.open.bind(window);
     // The page ends below the body's margin and the root's padding and border, which body sizes leave out.
     const report = () => {
       const body = document.body;
@@ -169,8 +171,12 @@ function pageBootstrap(mediaKey: string | undefined, bridgeKey: string | undefin
       const href = anchor.getAttribute('href') || anchor.getAttribute('xlink:href');
       if (href && href.startsWith('#')) {
         document.getElementById(href.slice(1))?.scrollIntoView();
-      } else if (href && /^https?:[/][/]/i.test(href)) {
-        parent.postMessage({ type: 'link', url: href }, '*');
+      } else if (href && href.length <= 2048 && /^https?:[/][/]/i.test(href) && !/[\\s\\\\\\p{Cc}\\p{Surrogate}]/u.test(href)) {
+        try {
+          const url = new URL(href);
+          if (!url.hostname || url.username || url.password || href.split('/')[2].includes('@')) return;
+          ${openLinksInTab ? "open(url.href, '_blank', 'noopener,noreferrer');" : "parent.postMessage({ type: 'link', url: href }, '*');"}
+        } catch {}
       }
     };
     window.addEventListener('click', follow, true);
@@ -183,8 +189,9 @@ function pageDocument(html: string, remoteFiles: boolean, themeCss: string, boot
   return `${head}<style>${baseCss}</style><style>${themeCss}</style>${bootstrap ? `<script>${bootstrap}</script>` : ""}${html.replace(/^\s*(?:<|&lt;)!doctype\s+html\s*(?:>|&gt;)/i, "")}`;
 }
 
-export function htmlPageDocument(html: string, remoteFiles: boolean, themeCss: string, mediaKey?: string, bridgeKey?: string, withCustom = false): string {
-  return pageDocument(html, remoteFiles, themeCss, pageBootstrap(mediaKey, bridgeKey, withCustom));
+export function htmlPageDocument(html: string, remoteFiles: boolean, themeCss: string, mediaKey?: string, bridgeKey?: string,
+  withCustom = false, openLinksInTab = false): string {
+  return pageDocument(html, remoteFiles, themeCss, pageBootstrap(mediaKey, bridgeKey, withCustom, openLinksInTab));
 }
 
 export function htmlPagePreviewDocument(html: string, remoteFiles: boolean, themeCss: string): string {

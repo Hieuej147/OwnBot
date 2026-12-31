@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
 import {
   A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_PREVIEW_ACTIVITY, A2uiActionRequestSchema, HTML_RENDER_MAX_CHARS, HtmlRenderInputSchema, RichUiPreviewSchema, UiShowCompositionInputSchema,
-  CustomValueSchema, HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, HtmlPageSurfaceSchema, UiShowHelpSchema, UiShowInputSchema, UiShowPreviewInputSchema, UiUpdateInputSchema,
+  CustomValueSchema, HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, HtmlPageSurfaceSchema, UiShowHelpSchema, UiShowInputSchema, UiShowPreviewInputSchema,
+  UiShowTemplateInputSchema, UiUpdateInputSchema,
   applyA2uiDataUpdates, buildA2uiCompositionPreview, canReplaceA2uiSurface, comparisonColumns,
   readA2uiTemplate, readRichUiPreview, resolveA2uiAction, resolveA2uiComposition, safeRichUiArguments,
   type A2uiActionRequest,
@@ -15,6 +16,91 @@ const comparison = {
   data: { title: "Plans", columns: ["Cost"], items: [{ label: "B", values: ["$12"] }] },
 };
 const updateTarget = { surfaceId: crypto.randomUUID(), expectedRevision: 1 };
+
+const theme = { primaryColor: "#186ca4" };
+const themedComposition = (components: Record<string, unknown>[], data = {}) => ({
+  components: [{ id: "root", component: "Column", children: components.map(({ id }) => id) }, ...components],
+  data, summary: "Example visual", theme,
+});
+
+test("validates themed form controls and submits their edited bound values", () => {
+  const input = themedComposition([
+    { id: "toggle", component: "Toggle", value: { path: "/enabled" }, variant: "switch", size: "md", color: "#112233" },
+    { id: "segment", component: "SegmentedControl", value: { path: "/section" }, variant: "boxed",
+      options: [{ label: "Alpha", value: "a" }, { label: "Beta", value: "b", icon: "star" }] },
+    { id: "rating", component: "Rating", value: { path: "/stars" }, shape: "heart", allowHalf: true },
+    { id: "cards", component: "RadioCards", value: { path: "/cards" }, columns: 2, multiSelect: true,
+      options: [{ label: "Plan A", value: "a" }] },
+    { id: "picker", component: "ColorPicker", value: { path: "/color" }, swatches: ["#112233", "#abcdef"] },
+  ], { enabled: false, section: "a", stars: 2, cards: [], color: "#112233" });
+  input.components[0]!.children = [...input.components[0]!.children as string[], "send"];
+  input.components.push({ id: "send", component: "Button", child: "send-label", action: { event: { name: "confirm",
+    context: { enabled: { path: "/enabled" }, section: { path: "/section" }, stars: { path: "/stars" },
+      cards: { path: "/cards" }, color: { path: "/color" } } } } }, { id: "send-label", component: "Text", text: "Confirm" });
+  const parsed = UiShowCompositionInputSchema.parse(input);
+  const preview = buildA2uiCompositionPreview(input.components, input.data, input.summary, undefined, theme);
+  expect(resolveA2uiComposition(UiShowCompositionInputSchema.parse(preview))?.children.map(({ component }) => component.component))
+    .toEqual(["Toggle", "SegmentedControl", "Rating", "RadioCards", "ColorPicker"]);
+  const values = { enabled: true, section: "b", stars: 3.5, cards: ["a"], color: "#abcdef" };
+  expect(resolveA2uiAction(parsed, { componentId: "send", actionId: "confirm", values })).toMatchObject({ context: values });
+  expect(resolveA2uiAction(parsed, { componentId: "send", actionId: "confirm", values: { stars: 3.25 } })).toEqual({ error: "invalid_action_values" });
+  expect(UiShowCompositionInputSchema.safeParse({ ...input, theme: { primaryColor: "#123" } }).success).toBe(false);
+  input.components[1]!.variant = "unknown";
+  expect(UiShowCompositionInputSchema.safeParse(input).success).toBe(false);
+});
+
+test("validates overlay references, layout bounds, and accent colors", () => {
+  const input = { components: [
+    { id: "root", component: "Carousel", children: ["modal", "accordion", "popover", "tooltip"], itemsPerView: 2 },
+    { id: "modal", component: "Modal", trigger: "open", content: "text" },
+    { id: "accordion", component: "Accordion", items: [{ title: "Details", child: "text" }], defaultOpen: [0], color: "#224466" },
+    { id: "popover", component: "Popover", trigger: "open", content: "text" },
+    { id: "tooltip", component: "Tooltip", text: "A hint", child: "open" },
+    { id: "open", component: "Text", text: "Open" },
+    { id: "text", component: "Text", text: "Details" },
+  ], data: {}, summary: "Layouts", theme };
+  expect(resolveA2uiComposition(UiShowCompositionInputSchema.parse(input))?.children).toHaveLength(4);
+  const preview = buildA2uiCompositionPreview(input.components, input.data, input.summary, undefined, theme);
+  expect(UiShowCompositionInputSchema.parse(preview).theme).toEqual(theme);
+  expect(UiShowCompositionInputSchema.safeParse({ ...input, theme: { primaryColor: "#zz0000" } }).success).toBe(false);
+  input.components[1]!.trigger = "root";
+  expect(UiShowCompositionInputSchema.safeParse(input).success).toBe(false);
+});
+
+test("validates themed data displays and image source rules", () => {
+  const avatar = { name: "Ada Lovelace", size: "md", shape: "circle", color: "#4278a9" };
+  const input = themedComposition([
+    { id: "avatar", component: "Avatar", ...avatar },
+    { id: "group", component: "AvatarGroup", items: [avatar], max: 1 },
+    { id: "timeline", component: "Timeline", orientation: "horizontal", items: [{ title: "Created", icon: "check" }] },
+    { id: "ring", component: "ProgressRing", label: "Work", value: { path: "/done" }, size: 96 },
+    { id: "timer", component: "Countdown", target: "2030-01-01T12:00:00Z", format: "compact" },
+    { id: "quote", component: "Quote", text: "A quotation", source: { label: "Source", url: "https://example.test" } },
+    { id: "callout", component: "Callout", title: "Note", text: "Highlights", color: "#abcdef" },
+    { id: "tags", component: "TagGroup", tags: [{ label: "Featured", color: "#403020" }] },
+  ], { done: 75 });
+  expect(UiShowCompositionInputSchema.parse(input).theme).toEqual(theme);
+  expect(UiShowTemplateInputSchema.safeParse({ ...stats, theme }).success).toBe(true);
+  expect(UiShowCompositionInputSchema.safeParse({ ...input, theme: { primaryColor: "#01010100" } }).success).toBe(false);
+  input.components[1]!.shape = "triangle";
+  expect(UiShowCompositionInputSchema.safeParse(input).success).toBe(false);
+});
+
+test("validates navigation actions and page size and resolves the selected event only", () => {
+  const input = { components: [
+    { id: "root", component: "List", pageSize: 2, children: ["crumbs", "menu", "table"] },
+    { id: "crumbs", component: "Breadcrumb", items: [{ label: "Home", url: "https://example.test" }] },
+    { id: "menu", component: "Menu", items: [{ label: "About", action: { event: { name: "about" } } },
+      { label: "Details", action: { event: { name: "details", context: { item: { path: "/item" } } } } }] },
+    { id: "table", component: "Table", data: comparison.data, pageSize: 1 },
+  ], data: { item: "Blue" }, summary: "Navigation", theme };
+  const parsed = UiShowCompositionInputSchema.parse(input);
+  expect(resolveA2uiAction(parsed, { componentId: "menu", actionId: "details", values: {} }))
+    .toEqual({ name: "details", label: "Details", context: { item: "Blue" } });
+  expect(UiShowCompositionInputSchema.safeParse({ ...input, theme: { primaryColor: "navy" } }).success).toBe(false);
+  input.components[0]!.pageSize = 0;
+  expect(UiShowCompositionInputSchema.safeParse(input).success).toBe(false);
+});
 
 test("validates flow direction, unique nodes and edge references in templates and composition", () => {
   const data = { title: "Routing", direction: "left-to-right", nodes: [{ id: "a", label: "Client", group: "Public" },

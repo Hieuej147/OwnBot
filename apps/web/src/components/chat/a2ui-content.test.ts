@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EventType, type ActivitySnapshotEvent } from "@ag-ui/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { foldResumeEvents, queryKeys } from "@ownbot/client-core";
+import { foldResumeEvents, HTML_PAGE_SANDBOX, queryKeys } from "@ownbot/client-core";
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
   A2UI_ACTIVITY, A2UI_CATALOG, A2UI_PART_NAME, A2uiSurfaceSchema, ThreadSurfaceBodySchema, a2uiCompositionCatalog, type A2uiSurface,
@@ -67,17 +67,110 @@ test("the composition catalog and React renderers have the same keys", () => {
   expect(Object.keys(a2uiRenderers).sort()).toEqual(Object.keys(a2uiCompositionCatalog).sort());
 });
 
-function composedSurface(components: unknown[], data: object = {}, surfaceId: string = crypto.randomUUID()): A2uiSurface {
+function composedSurface(components: unknown[], data: object = {}, surfaceId: string = crypto.randomUUID(), theme?: { primaryColor: string }): A2uiSurface {
   return {
     surfaceId, catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1", revision: 1,
     summary: "Example visual", botName: "Scout", anchorMessageId: "display-anchor", toolCallId: "show-call",
     a2ui_operations: [
-      { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_CATALOG } },
+      { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_CATALOG, ...(theme ? { theme } : {}) } },
       { version: "v0.9", updateComponents: { surfaceId, components } },
       { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: data } },
     ],
   };
 }
+
+test("renders themed controls and submits an edited toggle", async () => {
+  const surface = composedSurface([
+    { id: "root", component: "Column", children: ["toggle", "segment", "rating", "cards", "picker", "save"] },
+    { id: "toggle", component: "Toggle", label: "Include extras", value: { path: "/enabled" }, variant: "switch", size: "md", color: "#334455" },
+    { id: "segment", component: "SegmentedControl", value: { path: "/section" }, variant: "underline",
+      options: [{ label: "Small", value: "small" }, { label: "Large", value: "large" }] },
+    { id: "rating", component: "Rating", value: { path: "/rating" }, shape: "star", allowHalf: true },
+    { id: "cards", component: "RadioCards", columns: 1, value: { path: "/plan" }, options: [{ label: "Plan A", value: "a" }] },
+    { id: "picker", component: "ColorPicker", value: { path: "/color" }, swatches: ["#abcdef"], allowCustom: true },
+    { id: "save", component: "Button", child: "label", action: { event: { name: "save", context: { enabled: { path: "/enabled" } } } } },
+    { id: "label", component: "Text", text: "Save choices" },
+  ], { enabled: false, section: "small", rating: 2.5, plan: "a", color: "#abcdef" }, undefined, { primaryColor: "#166494" });
+  const submitAction = vi.fn(async () => {});
+  const view = await mount(createElement(SurfaceContent, { surface, submitAction }));
+  onTestFinished(view.unmount);
+  expect(view.container.querySelector<HTMLElement>("[style*='--a2ui-primary']")?.style.getPropertyValue("--a2ui-primary")).toBe("#166494");
+  expect(view.container.querySelectorAll('input[type="radio"]')).toHaveLength(3);
+  expect(view.container.querySelector('input[type="range"]')?.getAttribute("step")).toBe("0.5");
+  expect(view.container.querySelector('input[type="color"]')).not.toBeNull();
+  const toggle = view.container.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  await act(() => toggle.click());
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  await act(() => button(view.container, "Save choices").click());
+  expect(submitAction).toHaveBeenCalledWith(expect.objectContaining({ values: { enabled: true } }));
+});
+
+test("renders overlay launchers and pages a carousel of accordion and tooltip content", async () => {
+  const surface = composedSurface([
+    { id: "root", component: "Column", children: ["modal", "popover", "carousel"] },
+    { id: "modal", component: "Modal", trigger: "details", content: "note" },
+    { id: "popover", component: "Popover", trigger: "more", content: "note" },
+    { id: "carousel", component: "Carousel", children: ["accordion", "tip"], itemsPerView: 1, showDots: true },
+    { id: "accordion", component: "Accordion", items: [{ title: "First section", child: "note" }], defaultOpen: [0] },
+    { id: "tip", component: "Tooltip", text: "Second slide hint", child: "note" },
+    { id: "details", component: "Text", text: "Open details" },
+    { id: "more", component: "Text", text: "More information" },
+    { id: "note", component: "Text", text: "Notes" },
+  ]);
+  const view = await mount(createElement(SurfaceContent, { surface }));
+  onTestFinished(view.unmount);
+  expect(button(view.container, "Open details")).toBeTruthy();
+  expect(button(view.container, "More information")).toBeTruthy();
+  expect(view.container.querySelector('button[aria-expanded="true"]')?.textContent).toContain("First section");
+  await act(() => button(view.container, "Next").click());
+  expect(view.container.querySelector('[role="tooltip"]')?.textContent).toBe("Second slide hint");
+});
+
+test("renders the data display components with labels, color and progress", () => {
+  const avatar = { name: "Ada Lovelace", size: "sm", shape: "circle", status: "online" };
+  const surface = composedSurface([
+    { id: "root", component: "Column", children: ["avatar", "group", "time", "ring", "counter", "quote", "callout", "tags"] },
+    { id: "avatar", component: "Avatar", ...avatar },
+    { id: "group", component: "AvatarGroup", items: [avatar, { ...avatar, name: "Grace Hopper" }], max: 1 },
+    { id: "time", component: "Timeline", orientation: "vertical", items: [{ title: "Started" }] },
+    { id: "ring", component: "ProgressRing", label: "Delivery", value: 64, size: "md", color: "#2468ac" },
+    { id: "counter", component: "Countdown", target: "2000-01-01T12:00:00Z", format: "dhms", finishedText: "Complete" },
+    { id: "quote", component: "Quote", text: "An example.", author: "Ada" },
+    { id: "callout", component: "Callout", text: "Headline", color: "#abcdef" },
+    { id: "tags", component: "TagGroup", tags: [{ label: "Featured" }] },
+  ]);
+  const dom = JSDOM.fragment(renderToStaticMarkup(createElement(SurfaceContent, { surface })));
+  expect(dom.querySelector('[role="img"][aria-label="Ada Lovelace, online"]')?.textContent).toBe("AL");
+  expect(dom.querySelector('[aria-label="1 more people"]')).not.toBeNull();
+  expect(dom.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("64");
+  expect(dom.querySelector("circle[stroke='#2468ac']")).not.toBeNull();
+  expect(dom.querySelector('[role="timer"]')?.textContent).toBe("Complete");
+  expect(dom.querySelector("blockquote")?.textContent).toBe("An example.");
+  expect(dom.querySelector("aside")?.textContent).toBe("Headline");
+  expect(dom.querySelector('[aria-label="Tags"]')?.textContent).toBe("Featured");
+  expect(dom.textContent).toContain("Started");
+});
+
+test("renders navigation links and events with client-side page controls", async () => {
+  const surface = composedSurface([
+    { id: "root", component: "List", pageSize: 2, children: ["crumbs", "menu", "table"] },
+    { id: "crumbs", component: "Breadcrumb", items: [{ label: "Home", url: "https://example.test" }, { label: "Account" }] },
+    { id: "menu", component: "Menu", items: [{ label: "Show detail", action: { event: { name: "details" } } }] },
+    { id: "table", component: "Table", pageSize: 1, data: { title: "Plans", columns: ["Cost"],
+      items: [{ label: "Plan A", values: ["1"] }, { label: "Plan B", values: ["2"] }] } },
+  ]);
+  const submitAction = vi.fn(async () => {});
+  const view = await mount(createElement(SurfaceContent, { surface, submitAction }));
+  onTestFinished(view.unmount);
+  expect(view.container.querySelector('[aria-label="Breadcrumb"] a')?.getAttribute("rel")).toBe("noopener noreferrer");
+  await act(() => button(view.container, "Show detail").click());
+  expect(submitAction).toHaveBeenCalledWith(expect.objectContaining({ componentId: "menu", actionId: "details" }));
+  await act(() => button(view.container, "Next").click());
+  expect(view.container.textContent).toContain("Plan A");
+  const next = [...view.container.querySelectorAll("button")].find((item) => item.textContent === "Next" && !item.disabled)!;
+  await act(() => next.click());
+  expect(view.container.textContent).toContain("Plan B");
+});
 
 test("renders a directed flow and a readable text version", () => {
   const surface = composedSurface([{ id: "root", component: "Flow", data: {
@@ -238,7 +331,7 @@ test("keeps Custom inside the viewer and delivers bound data updates without rel
     await settled(() => setNear(true));
     const frame = view.container.querySelector("iframe")!;
     expect(frame.getAttribute("src")).toBe("/html-page-viewer.html#light");
-    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("sandbox")).toBe(HTML_PAGE_SANDBOX);
     expect(frame.getAttribute("srcdoc")).toBeNull();
     const post = vi.spyOn(frame.contentWindow!, "postMessage");
     await settled(() => frame.dispatchEvent(new window.Event("load")));

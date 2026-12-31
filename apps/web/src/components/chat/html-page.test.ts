@@ -1,7 +1,7 @@
 import { Fragment, createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, test, vi } from "vitest";
-import { queryKeys } from "@ownbot/client-core";
+import { HTML_PAGE_SANDBOX, queryKeys } from "@ownbot/client-core";
 import { configureApiClient } from "../../api/client";
 import { ChatBotProvider } from "../../lib/chat/chat-bot";
 import { clearActiveRun, setActiveRun } from "../../lib/chat/active-run";
@@ -115,27 +115,24 @@ test("shows a transparent inline page and opens its controls with the keyboard",
   client.clear();
 });
 
-test("brings the link a page asks to open into view, since it shows above a page that may be scrolled past", async () => {
+test("the frame host ignores link messages because clicks open inside the sandbox", async () => {
   const threadId = crypto.randomUUID();
   const surface = { surfaceId: crypto.randomUUID(), anchorMessageId: "answer", toolCallId: "page",
     botName: "Atlas", summary: "The page summary.", revision: 1, htmlPage: { title: "Sample page" } };
   const client = new QueryClient();
   client.setQueryData(queryKeys.threadSurface(threadId, surface.surfaceId), { ...surface, html: "<p>Page</p>" });
   vi.stubGlobal("getComputedStyle", window.getComputedStyle.bind(window));
-  const scrolled: Element[] = [];
-  const scrollIntoView = window.Element.prototype.scrollIntoView;
-  window.Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+  const open = vi.spyOn(window, "open").mockImplementation(() => null);
   try {
     mounted = await mount(createElement(QueryClientProvider, { client }, createElement(ChatBotProvider, { botId: crypto.randomUUID(), children: createElement(HtmlPage, { surface, threadId }) })));
     const frame = mounted.container.querySelector("iframe")!;
     await settled(() => window.dispatchEvent(new window.MessageEvent("message", {
       source: frame.contentWindow!, origin: "null", data: { type: "link", url: "https://example.com/docs" },
     })));
-    const open = [...mounted.container.querySelectorAll("a")].find((anchor) => anchor.textContent === "Open example.com");
-    expect(open?.getAttribute("href")).toBe("https://example.com/docs");
-    expect(scrolled).toContain(open?.parentElement);
+    expect(open).not.toHaveBeenCalled();
+    expect(mounted.container.querySelector('a[href="https://example.com/docs"]')).toBeNull();
   } finally {
-    window.Element.prototype.scrollIntoView = scrollIntoView;
+    open.mockRestore();
     client.clear();
   }
 });
@@ -202,7 +199,7 @@ test("fetches a nearby page, responds only to its frame, and keeps the last thre
   expect(fetch).toHaveBeenCalledWith(`/api/artifacts/${artifactId}/content`, expect.objectContaining({ signal: expect.any(AbortSignal) }));
   expect(fetch).toHaveBeenCalledTimes(2);
   const frame = mounted.container.querySelector("iframe")!;
-  expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(frame.getAttribute("sandbox")).toBe(HTML_PAGE_SANDBOX);
   expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
   expect(frame.getAttribute("src")).toBe("/html-page-viewer.html#light");
   expect(frame.hasAttribute("srcdoc")).toBe(false);

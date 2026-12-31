@@ -79,10 +79,6 @@ export function HtmlFrame({ title, initialHeight, previewHeight, html, revision,
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number>();
   const [scheme] = useState(appScheme);
-  const [link, setLink] = useState<string>();
-  // The bar shows above the page, which a tall page may have scrolled out of view.
-  const linkBar = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (link) linkBar.current?.scrollIntoView({ block: "nearest" }); }, [link]);
   const [channel, setChannel] = useState<{ key: string; port: MessagePort }>();
   const media = usePageMedia(mediaIds, visible);
   const pageReply = useContext(PageReplyContext);
@@ -92,13 +88,12 @@ export function HtmlFrame({ title, initialHeight, previewHeight, html, revision,
     const key = media && frameKey();
     const bridgeKey = frameKey();
     return {
-      html: htmlPageDocument(html, remoteFiles, themeCss(inline), key, bridgeKey, withCustom),
+      html: htmlPageDocument(html, remoteFiles, themeCss(inline), key, bridgeKey, withCustom, true),
       ...(key && media ? { media: { key, files: media } } : {}),
       bridgeKey,
     };
   }, [html, revision, remoteFiles, visible, mediaIds, media, withCustom, inline]);
 
-  useEffect(() => setLink(undefined), [page]);
   // An unloaded page keeps its measured height, so the chat around it does not move.
   useEffect(() => setHeight(undefined), [revision]);
 
@@ -114,7 +109,6 @@ export function HtmlFrame({ title, initialHeight, previewHeight, html, revision,
       if (!source || event.source !== source || event.origin !== "null") return;
       const message = readHtmlPageMessage(event, source);
       if (message?.type === "height") setHeight(message.height);
-      if (message?.type === "link") setLink(message.url);
       if (event.data?.type === "ready") ready();
       if (!connected && event.data?.type === "custom-port" && event.data.key === bridgeKey &&
         Object.keys(event.data).length === 2 && event.ports.length === 1) {
@@ -178,11 +172,6 @@ export function HtmlFrame({ title, initialHeight, previewHeight, html, revision,
   useEffect(showPage, [showPage]);
 
   return <>
-    {link && <div ref={linkBar} className="flex flex-wrap items-center gap-3 py-2 pr-10 text-sm">
-      <a href={link} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="break-all underline"
-        onClick={() => setLink(undefined)}>Open {new URL(link).hostname}</a>
-      <button type="button" className="underline" onClick={() => setLink(undefined)}>Dismiss link</button>
-    </div>}
     <div className={large ? "min-h-0 w-full flex-1" : "w-full"}
       style={large || unavailable ? undefined : { height: height ?? previewHeight ?? initialHeight ?? DEFAULT_PAGE_HEIGHT }}>
       {page ? <iframe ref={frame} title={title} aria-describedby={describedBy} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}

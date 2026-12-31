@@ -12,13 +12,14 @@ test("page text cannot end the shell's script or read its message token", () => 
   expect(tellPage("</script>")).not.toContain("</script>");
 });
 
-test("the frame is sandboxed and neither document can connect, navigate or embed", () => {
+test("the frame has a null origin and HTTPS network features follow the bot setting", () => {
   const shell = build("<p>Hello</p>");
-  expect(shell).toContain('frame.setAttribute("sandbox", "allow-scripts")');
+  expect(shell).toContain('frame.setAttribute("sandbox", "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox")');
   const policy = /Content-Security-Policy" content="([^"]+)"/.exec(shell)![1]!;
   for (const rule of ["default-src 'none'", "connect-src 'none'", "frame-src 'none'", "form-action 'none'"]) expect(policy).toContain(rule);
   expect(policy).not.toContain("https:");
-  expect(/Content-Security-Policy" content="([^"]+)"/.exec(build("", true))![1]).toContain("img-src data: blob: https:");
+  const remote = /Content-Security-Policy" content="([^"]+)"/.exec(build("", true))![1]!;
+  for (const rule of ["img-src data: blob: https:", "connect-src https:", "frame-src https:", "form-action https:"]) expect(remote).toContain(rule);
 });
 
 test("accepts only messages that carry the shell's token", () => {

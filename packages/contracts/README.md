@@ -138,6 +138,23 @@ The bot calls `secret_request` by reference name with an HTTPS URL at the saved 
 
 The [A2UI contracts](src/a2ui.ts) validate stored surfaces, previews, and Button actions. Use `ui_show` with `{"help":true}` for catalog fields and examples. The optional `width` is `normal`, `wide` for the chat column, or `full` for the available chat pane.
 
+Set `theme: {"primaryColor":"#336699"}` on a template or composition. Native surfaces put the same object on `createSurface.theme`. Colors use six-digit hex. Text, Icon, Badge, Button, Link, Progress, and new components with accents accept `color`. Card accepts `background`.
+
+| Components | Fields and behavior |
+| --- | --- |
+| Toggle | Bind a boolean `value`. Choose `switch`, `pill`, `square`, `button`, or `checkbox` and size `sm`, `md`, or `lg`. Add an optional label and on/off icons. |
+| SegmentedControl | Bind a string `value` to one of 2–6 options with a label and optional icon. Variants are `pill`, `underline`, and `boxed`. |
+| Rating | Choose `star`, `heart`, `circle`, or `thumb`. Bind a numeric `value` from zero to `max` (1–10, default 5). Use `allowHalf` for half steps or `readOnly` for display ratings that can also use a literal number. |
+| RadioCards | Choose 1–4 columns for 1–12 options. Options have a value and label, with optional description, icon, and `imageUrl` or `artifactId`. Bind a string or a string array when `multiSelect` is true. |
+| ColorPicker | Bind a hex `value`, supply up to 16 hex `swatches`, and set `allowCustom` to enable custom colors. |
+| Modal and Popover | Reference `trigger` and `content` component IDs. A Text or Icon trigger supplies the launcher label or icon. |
+| Accordion, Carousel, Tooltip | Accordion takes 1–20 `{title, child}` items and optional `allowMultiple` and zero-based `defaultOpen` indices. Carousel pages through `children` with 1–4 `itemsPerView` and optional dots. Tooltip adds short text to a child. |
+| Avatar and AvatarGroup | Avatar takes a name, size `sm`, `md`, or `lg`, and shape `circle`, `rounded`, or `square`. It can show an image URL or artifact and an optional online, away, busy, or offline status. AvatarGroup shows up to `max` of its 20 avatar items. |
+| Timeline, ProgressRing, Countdown | Timeline lays out up to 50 titled items with optional times, text, icons and colors. ProgressRing accepts a bound or literal 0–100 value, a label, size preset or 32–320, and optional thickness (1–16). Countdown uses a timezone-qualified ISO datetime and format `dhms`, `hms`, or `compact`, with optional label and finished text. |
+| Quote, Callout, TagGroup | Quote can add an author and source link to text. Callout adds an optional title and icon. TagGroup wraps up to 30 labeled tags with optional per-tag colors. |
+| Breadcrumb and Menu | Breadcrumb shows up to 8 items. Menu shows up to 20 items and accepts descriptions and icons. Each item has a label and can open a URL or send a Button-shaped `action.event`. Action names must be distinct within the component. |
+| Table and List | Set `pageSize` (1–1000) for client-side page controls. |
+
 The `flow` template and the composed `Flow` block take a title, unique node IDs, and directed edges between existing nodes. Use `top-down` (the default) or `left-to-right` for the layout. Steps items can include a display-ready `time` alongside their status. The composed `ImageGallery` block takes a title and up to ten items with an authorized image `artifactId` or an HTTPS `url`, alt text, and a caption. Each may have a `source` link, which is a citation the viewer can open. File URLs in the A2UI catalog are resolved by the bot’s computer. For bound and repeated components, the committed surface carries a host-generated `resolvedMedia` list of `{kind, url, artifactId}` entries alongside the model. Render the authorized artifact after resolving the media binding and keep the declared URL as an openable source link. See the [download limits](../../docs/computers.md#linked-media-in-chat).
 
 ### Device-local interactivity

@@ -92,7 +92,11 @@ Use `ui_show` with `{"help":true}` for catalog recipes. Flow arranges labeled no
 
 When a bot shows an HTTPS file in Image, Video, AudioPlayer, a gallery, or another catalog image field, OwnBot asks the bot’s computer to fetch it through the audited `fetch_url` policy. The viewer loads the resulting thread artifact from OwnBot. The original URL remains an openable source link. Media still being prepared appears as a skeleton. If access is refused, the computer is unavailable, or the download fails, the visual retains its labels and shows **Could not load this media** with the source link. [Computer network policy and download limits](computers.md#linked-media-in-chat)
 
-Supported YouTube and Vimeo links still use the Video embed player. The viewer’s device connects to the embed provider when displaying the player. With **Remote files in pages** enabled, `html_render` pages keep their existing subresource behavior and can still load permitted remote media from the viewer’s device.
+Supported YouTube and Vimeo links use the Video embed player, which connects to the embed provider from the viewer’s device.
+
+With **Remote files in pages** enabled, `html_render` pages can load HTTPS media and CDN libraries, fetch HTTPS endpoints that permit the page through CORS, embed HTTPS iframes, and submit forms to HTTPS destinations. For example, load three.js to draw a WebGL scene or Leaflet to display a map. The viewer's device makes these requests. The page runs in a null-origin sandbox and inherits the chat theme. Keep credentials out of page source and forms.
+
+Clicking an HTTP(S) link opens a new tab on web or the system browser on mobile. When the setting is off, inline styles and scripts can still render the page and use its authorized artifact media.
 
 On web and mobile, a marker places its visual at the first matching line. Without a marker the visual stays at its tool. Normal visuals fit the reading column, wide visuals can expand within the chat pane, and full visuals can use the available pane. Tables and Flow scroll inside their own regions. Charts offer the original values under **Data**, Flow offers a text version, and failed visuals retain their title and summary when available.
 

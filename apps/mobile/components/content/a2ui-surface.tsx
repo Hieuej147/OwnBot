@@ -108,12 +108,12 @@ export function SurfaceSlot({ data, threadId, near, form }: {
   } else if (input && "components" in input && root) {
     body = <SurfaceComposition key={id} input={input} root={root} revision={committed?.revision ?? 1} preview={!committed}
       editable={editable} form={form} submit={submit} storageScope={JSON.stringify([origin, userId, threadId, id])}>
-      {(rendered) => <VisualScope value={{ near, botId, revision: committed?.revision ?? 1 }}>
+      {(rendered) => <VisualScope value={{ near, botId, revision: committed?.revision ?? 1, primary: input.theme?.primaryColor }}>
         <A2uiNode key={rendered.component.id} node={rendered} webUrl={webUrl} />
       </VisualScope>}
     </SurfaceComposition>;
   } else if (input && "template" in input) {
-    body = <CatalogBlock block={input} />;
+    body = <CatalogBlock block={input} primary={input.theme?.primaryColor} />;
   } else if (preview?.status === "failed" || committed || query.isError || drawing) {
     body = fallback;
   } else if (summary) {

@@ -12,10 +12,10 @@ export function openHttp(url: string) {
   if (RichUiLinkUrlSchema.safeParse(url).success) void Linking.openURL(url).catch(() => undefined);
 }
 
-export function WebLink({ label, url }: { label: string; url: string }) {
+export function WebLink({ label, url, color }: { label: string; url: string; color?: string | undefined }) {
   return <Pressable accessibilityRole="link" onPress={() => openHttp(url)} className="min-h-12 flex-row items-center gap-2 active:opacity-70">
     <Icon name="link" size={18} className="text-muted-foreground" />
-    <Text className="shrink text-foreground underline">{label}</Text>
+    <Text className="shrink text-foreground underline" style={{ color }}>{label}</Text>
   </Pressable>;
 }
 

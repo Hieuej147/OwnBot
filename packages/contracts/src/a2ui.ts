@@ -51,6 +51,10 @@ const detail = text(1000);
 const summary = text(1000);
 const uuid = z.string().uuid();
 const width = z.enum(["normal", "wide", "full"]).optional();
+const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+export const A2uiThemeSchema = z.object({ primaryColor: hexColor }).strict();
+const theme = A2uiThemeSchema.optional();
+const accent = { color: hexColor.optional() };
 const htmlPageFields = { ...pageFields, width };
 const tableCell = z.string().refine((value) => value.trim().length <= 1000 && !invalidText.test(value),
   "Use at most 1,000 characters of valid Unicode text without null characters.");
@@ -207,7 +211,7 @@ export const a2uiCatalog = {
 } as const;
 
 function template<T extends keyof typeof a2uiCatalog, D extends z.ZodTypeAny>(name: T, data: D) {
-  return z.object({ template: z.literal(name), data, summary, width }).strict();
+  return z.object({ template: z.literal(name), data, summary, width, theme }).strict();
 }
 
 const uiShowInput = z.discriminatedUnion("template", [
@@ -369,35 +373,55 @@ function declareComponent<Name extends string, Props extends z.ZodRawShape, Wire
 
 const mediaSource = { url: RichUiLinkUrlSchema.optional(), artifactId: uuid.optional() };
 const mediaSourceBindings = { url: dynamic(RichUiLinkUrlSchema).optional(), artifactId: dynamic(uuid).optional() };
+const iconName = z.enum([
+  "info", "star", "calendar", "chart", "map", "clock", "check", "warning", "error", "user", "users", "mail", "phone", "home",
+  "search", "settings", "money", "cart", "package", "truck", "file", "folder", "link", "lock", "bell", "heart",
+]);
+const smallSize = z.enum(["sm", "md", "lg"]);
+const avatarFields = {
+  name: title, size: smallSize, shape: z.enum(["circle", "rounded", "square"]),
+  status: z.enum(["online", "away", "busy", "offline"]).optional(), ...accent,
+};
+const avatar = z.object({ ...avatarFields, ...mediaSource }).strict().refine(({ url, artifactId }) => !(url && artifactId),
+  "Provide at most one image source.");
+const option = z.object({ value: title, label: title, icon: iconName.optional() }).strict();
+const cardOption = option.extend({
+  description: detail.optional(), imageUrl: RichUiLinkUrlSchema.optional(), artifactId: uuid.optional(),
+}).refine(({ imageUrl, artifactId }) => !(imageUrl && artifactId), "Provide at most one image source.");
+const overlay = { trigger: componentId, content: componentId };
+const navItem = { label: title, url: RichUiLinkUrlSchema.optional(), ...accent };
+function navigationItems<Props extends z.ZodRawShape, Action extends z.ZodTypeAny>(props: Props, action: Action, max: number) {
+  return z.array(z.object({ ...props, url: navItem.url, action: action.optional() }).strict()
+    .refine((item) => !(item.url && item.action), "Provide at most one URL or action.")).min(1).max(max);
+}
+const menuItem = { ...navItem, icon: iconName.optional(), description: detail.optional() };
+const pageSize = z.number().int().min(1).max(MAX_ROWS).optional();
 
 export const a2uiCompositionCatalog = {
   Column: declareComponent("Column", { children: childList, padding: spacing.optional(), ...layout }, {}),
   Row: declareComponent("Row", { children: childList, ...layout }, {}),
-  Card: declareComponent("Card", { child: componentId, padding: spacing.optional() }, {}),
+  Card: declareComponent("Card", { child: componentId, padding: spacing.optional(), background: hexColor.optional() }, {}),
   Grid: declareComponent("Grid", {
     columns: z.union([gridSpan, z.literal("auto")]), minItemWidth: z.enum(["small", "medium", "large"]).optional(),
     columnsNarrow: z.union([z.literal(1), z.literal(2)]).optional(), gap: spacing.optional(), children: gridChildren,
   }, {}),
-  List: declareComponent("List", { children: childList, direction: z.enum(["vertical", "horizontal"]).optional() }, {}),
-  Text: declareComponent("Text", { text: nodeText.or(blankDisplay), variant: z.enum(["h1", "h2", "h3", "h4", "h5", "body", "caption"]).optional() },
+  List: declareComponent("List", { children: childList, direction: z.enum(["vertical", "horizontal"]).optional(), pageSize }, {}),
+  Text: declareComponent("Text", { text: nodeText.or(blankDisplay), variant: z.enum(["h1", "h2", "h3", "h4", "h5", "body", "caption"]).optional(), ...accent },
     { text: computed(nodeText) }),
   Divider: declareComponent("Divider", { axis: z.enum(["horizontal", "vertical"]).optional() }, {}),
   Image: declareComponent("Image", { alt: title.or(blankDisplay), ...mediaSource }, { alt: computed(title), ...mediaSourceBindings }),
   Video: declareComponent("Video", mediaSource, mediaSourceBindings),
   AudioPlayer: declareComponent("AudioPlayer", { ...mediaSource, description: detail.optional() },
     { ...mediaSourceBindings, description: computed(detail).optional() }),
-  Icon: declareComponent("Icon", { name: z.enum([
-    "info", "star", "calendar", "chart", "map", "clock", "check", "warning", "error", "user", "users", "mail", "phone", "home",
-    "search", "settings", "money", "cart", "package", "truck", "file", "folder", "link", "lock", "bell", "heart",
-  ]) }, {}),
+  Icon: declareComponent("Icon", { name: iconName, ...accent }, {}),
   Tabs: declareComponent("Tabs", { tabs }, { tabs: tabs.element.extend({ title: dynamic(title) }).array().min(1).max(MAX_COMPONENTS) }),
-  Link: declareComponent("Link", { ...link.shape, label: title.or(blankDisplay) }, { label: computed(title), url: dynamic(RichUiLinkUrlSchema) }),
-  Table: declareComponent("Table", { data: tableData }, { data: dynamic(tableData) }),
+  Link: declareComponent("Link", { ...link.shape, label: title.or(blankDisplay), ...accent }, { label: computed(title), url: dynamic(RichUiLinkUrlSchema) }),
+  Table: declareComponent("Table", { data: tableData, pageSize }, { data: dynamic(tableData) }),
   Chart: declareComponent("Chart", { data: chartData }, { data: dynamic(chartData) }),
   Stats: declareComponent("Stats", { data: stats }, { data: dynamic(stats) }),
-  Progress: declareComponent("Progress", { label: title.or(blankDisplay), value: progressValue },
+  Progress: declareComponent("Progress", { label: title.or(blankDisplay), value: progressValue, ...accent },
     { label: computed(title), value: computed(progressValue) }),
-  Badge: declareComponent("Badge", { label: title.or(blankDisplay) }, { label: computed(title) }),
+  Badge: declareComponent("Badge", { label: title.or(blankDisplay), ...accent }, { label: computed(title) }),
   Itinerary: declareComponent("Itinerary", { data: itinerary }, { data: dynamic(itinerary) }),
   Flow: declareComponent("Flow", { data: flowData }, { data: dynamic(flowData) }),
   ImageGallery: declareComponent("ImageGallery", { data: imageGallery }, { data: dynamic(imageGallery) }),
@@ -428,8 +452,57 @@ export const a2uiCompositionCatalog = {
     items: z.array(z.object({ label: title, reply: text(HTML_PAGE_REPLY_MAX_CHARS) }).strict()).min(1).max(3),
   }, {}),
   Button: declareComponent("Button", {
-    child: componentId, variant: z.enum(["primary", "default", "borderless"]).optional(), action: resolvedAction,
+    child: componentId, variant: z.enum(["primary", "default", "borderless"]).optional(), action: resolvedAction, ...accent,
   }, { action: buttonAction }),
+  Toggle: declareComponent("Toggle", {
+    ...optionalFormLabel, value: z.boolean(), variant: z.enum(["switch", "pill", "square", "button", "checkbox"]),
+    size: smallSize, onIcon: iconName.optional(), offIcon: iconName.optional(), ...accent,
+  }, boundOptionalForm),
+  SegmentedControl: declareComponent("SegmentedControl", {
+    options: z.array(option).min(2).max(6), value: title, variant: z.enum(["pill", "underline", "boxed"]), ...accent,
+  }, { value: formBinding }),
+  Rating: declareComponent("Rating", {
+    value: number.min(0).max(10), max: z.number().int().min(1).max(10).optional(),
+    shape: z.enum(["star", "heart", "circle", "thumb"]), allowHalf: z.boolean().optional(), readOnly: z.boolean().optional(), ...accent,
+  }, { value: dynamic(number.min(0).max(10)) }),
+  RadioCards: declareComponent("RadioCards", {
+    options: z.array(cardOption).min(1).max(12), value: z.union([title.or(blankDisplay), z.array(title).max(12)]),
+    columns: z.number().int().min(1).max(4), multiSelect: z.boolean().optional(), ...accent,
+  }, { value: formBinding }),
+  ColorPicker: declareComponent("ColorPicker", {
+    value: hexColor, swatches: z.array(hexColor).max(16).optional(), allowCustom: z.boolean().optional(),
+  }, { value: formBinding }),
+  Modal: declareComponent("Modal", overlay, {}),
+  Accordion: declareComponent("Accordion", {
+    items: z.array(tab).min(1).max(20), allowMultiple: z.boolean().optional(),
+    defaultOpen: z.array(z.number().int().min(0).max(19)).max(20).optional(), ...accent,
+  }, {}),
+  Carousel: declareComponent("Carousel", {
+    children: childList, itemsPerView: z.number().int().min(1).max(4), showDots: z.boolean().optional(), ...accent,
+  }, {}),
+  Tooltip: declareComponent("Tooltip", { child: componentId, text: detail, ...accent }, {}),
+  Popover: declareComponent("Popover", overlay, {}),
+  Avatar: declareComponent("Avatar", { ...avatarFields, ...mediaSource }, mediaSourceBindings),
+  AvatarGroup: declareComponent("AvatarGroup", { items: z.array(avatar).min(1).max(20), max: z.number().int().min(1).max(20), ...accent }, {}),
+  Timeline: declareComponent("Timeline", {
+    items: z.array(z.object({ title, time: title.optional(), text: detail.optional(), icon: iconName.optional(), ...accent }).strict()).min(1).max(50),
+    orientation: z.enum(["vertical", "horizontal"]), ...accent,
+  }, {}),
+  ProgressRing: declareComponent("ProgressRing", {
+    label: title.or(blankDisplay), value: progressValue, size: z.union([smallSize, z.number().int().min(32).max(320)]),
+    thickness: z.number().min(1).max(16).optional(), ...accent,
+  }, { label: computed(title), value: computed(progressValue) }),
+  Countdown: declareComponent("Countdown", {
+    target: z.string().max(48).datetime({ offset: true }), label: title.optional(), format: z.enum(["dhms", "hms", "compact"]),
+    finishedText: detail.optional(), ...accent,
+  }, {}),
+  Quote: declareComponent("Quote", { text: nodeText, author: title.optional(), source: link.optional(), ...accent }, {}),
+  Callout: declareComponent("Callout", { title: title.optional(), text: nodeText, icon: iconName.optional(), ...accent }, {}),
+  TagGroup: declareComponent("TagGroup", { tags: z.array(z.object({ label: title, ...accent }).strict()).min(1).max(30), ...accent }, {}),
+  Breadcrumb: declareComponent("Breadcrumb", { items: navigationItems(navItem, resolvedEvent, 8), ...accent },
+    { items: navigationItems(navItem, eventAction, 8) }),
+  Menu: declareComponent("Menu", { items: navigationItems(menuItem, resolvedEvent, 20), ...accent },
+    { items: navigationItems(menuItem, eventAction, 20) }),
 } as const;
 
 const [firstComponent, ...otherComponents] = Object.values(a2uiCompositionCatalog).map(({ wire }) => wire);
@@ -437,12 +510,20 @@ const componentSchema = z.discriminatedUnion("component", [firstComponent!, ...o
 type WireComponent = z.infer<typeof componentSchema>;
 export type A2uiRenderComponent = z.infer<(typeof a2uiCompositionCatalog)[keyof typeof a2uiCompositionCatalog]["resolved"]>;
 export type A2uiRenderNode = { component: A2uiRenderComponent; children: A2uiRenderNode[]; valuePath?: string; placement?: z.infer<typeof gridPlacement> };
-type FormInput = Extract<A2uiRenderComponent, { component: "TextField" | "ChoicePicker" | "CheckBox" | "Slider" | "DateTimeInput" | "Custom" }>;
+const previewFormComponents = ["Toggle", "SegmentedControl", "Rating", "RadioCards", "ColorPicker"] as const;
+const formComponents = ["TextField", "ChoicePicker", "CheckBox", "Slider", "DateTimeInput", "Custom", ...previewFormComponents] as const;
+type FormInput = Extract<A2uiRenderComponent, { component: typeof formComponents[number] }>;
 export type A2uiActionValue = z.infer<typeof actionValue>;
 
 function isFormInput<Component extends A2uiRenderComponent | WireComponent>(component: Component): component is Extract<Component, { component: FormInput["component"] }> {
-  return component.component === "TextField" || component.component === "ChoicePicker" || component.component === "CheckBox" ||
-    component.component === "Slider" || component.component === "DateTimeInput" || (component.component === "Custom" && component.value !== undefined);
+  return (formComponents as readonly string[]).includes(component.component) &&
+    (component.component !== "Custom" || component.value !== undefined);
+}
+
+function isPreviewForm<Component extends A2uiRenderComponent | WireComponent>(
+  component: Component,
+): component is Extract<Component, { component: typeof previewFormComponents[number] }> {
+  return (previewFormComponents as readonly string[]).includes(component.component);
 }
 
 const sensitivePurpose = (value: string) => /\b(?:passwords?|passcodes?|passphrases?|credentials?|secrets?|(?:access|auth|refresh|bearer|session|security|enter) token|api key|private key|(?:credit |debit |payment )?card number|credit card|debit card|cvv|cvc|otp|one time (?:code|password)|(?:sign|log) ?in)\b/i
@@ -479,11 +560,33 @@ function validFormValue(component: FormInput, value: unknown): value is A2uiActi
       return Array.isArray(value) && allowed.size === component.options.length && new Set(value).size === value.length &&
         (component.variant === "multipleSelection" || value.length <= 1) && value.every((entry: unknown) => typeof entry === "string" && allowed.has(entry));
     }
-    case "CheckBox": return typeof value === "boolean";
+    case "CheckBox": case "Toggle": return typeof value === "boolean";
+    case "SegmentedControl":
+      return component.options.some((option) => option.value === value) && new Set(component.options.map((option) => option.value)).size === component.options.length;
+    case "Rating":
+      return typeof value === "number" && value >= 0 && value <= (component.max ?? 5) && Number.isInteger(value * (component.allowHalf ? 2 : 1));
+    case "RadioCards": {
+      const allowed = new Set(component.options.map((option) => option.value));
+      if (allowed.size !== component.options.length) return false;
+      return component.multiSelect
+        ? Array.isArray(value) && new Set(value).size === value.length && value.every((entry) => typeof entry === "string" && allowed.has(entry))
+        : typeof value === "string" && (value === "" || allowed.has(value));
+    }
+    case "ColorPicker":
+      return typeof value === "string" && hexColor.safeParse(value).success;
     case "Slider": return typeof value === "number" && Number.isFinite(value) && value >= (component.min ?? 0) && value <= component.max;
     case "DateTimeInput": return typeof value === "string" && validDateInput(component, value);
     case "Custom": return CustomValueSchema.safeParse(value).success;
   }
+}
+
+function editableFormValue(component: FormInput, value: unknown): value is A2uiActionValue {
+  if (!validFormValue(component, value)) return false;
+  if (component.component === "Rating") return !component.readOnly;
+  if (component.component === "ColorPicker" && !component.allowCustom) {
+    return component.swatches?.some((color) => color.toLowerCase() === String(value).toLowerCase()) ?? false;
+  }
+  return true;
 }
 
 function hasSensitiveJson(value: JsonValue): boolean {
@@ -495,12 +598,14 @@ function hasSensitiveJson(value: JsonValue): boolean {
 
 const dataModel = z.record(z.string().refine((key) => !unsafeKey(key) && !invalidText.test(key)), z.unknown())
   .refine(safeModelValue, "Use JSON data with safe keys and at most 12 nested containers.");
-const composition = z.object({ components: z.array(componentSchema).min(1).max(MAX_COMPONENTS), data: dataModel, summary, width }).strict();
+const composition = z.object({ components: z.array(componentSchema).min(1).max(MAX_COMPONENTS), data: dataModel, summary, width, theme }).strict();
 export type A2uiComposition = z.infer<typeof composition>;
 
 function childIds(component: WireComponent | A2uiRenderComponent) {
   if ("child" in component) return [component.child];
   if ("tabs" in component) return component.tabs.map(({ child }) => child);
+  if (component.component === "Accordion") return component.items.map(({ child }) => child);
+  if ("trigger" in component) return [component.trigger, component.content];
   if ("children" in component) return Array.isArray(component.children)
     ? component.children.map((child) => typeof child === "string" ? child : child.componentId)
     : [component.children.componentId];
@@ -508,6 +613,8 @@ function childIds(component: WireComponent | A2uiRenderComponent) {
 }
 
 function mediaSourceIssue(component: WireComponent | A2uiRenderComponent) {
+  if (component.component === "Avatar") return component.url !== undefined && component.artifactId !== undefined
+    ? "Provide at most one avatar image source." : undefined;
   if (component.component !== "Image" && component.component !== "Video" && component.component !== "AudioPlayer") return;
   if ((component.url === undefined) === (component.artifactId === undefined)) {
     return `Provide exactly one ${component.component === "Image" ? "image" : "media"} source, url or artifactId.`;
@@ -525,6 +632,9 @@ function checkGraph(components: WireComponent[], context: z.RefinementCtx) {
     if (ids.has(component.id)) fail([index, "id"], "Use a unique component ID.");
     const issue = mediaSourceIssue(component);
     if (issue) fail([index], issue);
+    if (component.component === "Accordion" && component.defaultOpen?.some((item) => item >= component.items.length)) {
+      fail([index, "defaultOpen"], "Use indices of existing accordion items.");
+    }
     if (component.component === "Grid" && component.columns !== "auto") {
       const columns = component.columns;
       if (component.minItemWidth !== undefined) fail([index, "minItemWidth"], "Use minItemWidth with automatic columns.");
@@ -567,10 +677,12 @@ function checkGraph(components: WireComponent[], context: z.RefinementCtx) {
 const displayProps: Partial<Record<WireComponent["component"], Record<string, z.ZodTypeAny>>> = {
   Text: { text: nodeText }, Image: { alt: title }, AudioPlayer: { description: detail.optional() },
   Link: { label: title }, Progress: { label: title, value: progressValue }, Badge: { label: title },
+  ProgressRing: { label: title, value: progressValue },
   Alert: { text: nodeText, title: title.optional() }, Collapsible: { title },
   Code: { text: codeText, language: title.optional() },
 };
-const collectionEffects = new Set(["Image", "Video", "AudioPlayer", "Link", "Table", "Chart", "Stats", "Itinerary", "ImageGallery", "FollowUpChips", "Custom"]);
+const collectionEffects = new Set(["Image", "Video", "AudioPlayer", "Link", "Table", "Chart", "Stats", "Itinerary", "ImageGallery", "FollowUpChips", "Custom",
+  "Avatar", "AvatarGroup", "RadioCards", "Quote", "Breadcrumb", "Menu"]);
 
 type LocalView = { data: A2uiComposition["data"]; locale: string | undefined };
 
@@ -602,8 +714,9 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
       context?.addIssue({ code: "custom", path, message: "Use at most eight Custom block instances per surface." });
       return null;
     }
-    const interactive = isFormInput(component) || component.component === "Button";
-    if (interactive && (partial || nested)) {
+    const interactive = (isFormInput(component) && !(component.component === "Rating" && typeof component.value === "number" && component.readOnly)) ||
+      component.component === "Button";
+    if (interactive && ((partial && !isPreviewForm(component)) || nested)) {
       if (nested) context?.addIssue({ code: "custom", path, message: "Place form controls outside repeated collections." });
       return null;
     }
@@ -657,14 +770,15 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
     if (component.component === "ChoicePicker") values.options = component.options.map((option, optionIndex) => ({
       ...option, label: resolve(option.label, ["options", optionIndex, "label"]),
     }));
-    if (component.component === "Button" && "event" in component.action) {
-      const { name, context: eventContext = {} } = component.action.event;
-      if (Object.values(eventContext).some((value) => {
+    const resolveEvent = (action: z.infer<typeof eventAction>, label?: string) => {
+      const { name, context: eventContext = {} } = action.event;
+      if (component.id.length > 160 || sensitivePurpose(name) || Object.keys(eventContext).some(sensitivePurpose) ||
+        (label && (sensitivePurpose(label) || redactCliOutput(label) !== label)) || Object.values(eventContext).some((value) => {
         const bound = binding.safeParse(value);
         return bound.success && pointerSegments(bound.data.path).some(sensitivePurpose);
       })) {
         context?.addIssue({ code: "custom", path, message: "Use non-sensitive action bindings." });
-        return null;
+        return undefined;
       }
       const resolvedContext = Object.fromEntries(Object.entries(eventContext).map(([key, value]) => {
         const field = ["action", "event", "context", key];
@@ -674,7 +788,27 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
         if (!schema.safeParse(resolvedValue).success) context?.addIssue({ code: "custom", path: [...path, ...field], message: "Use a valid action value." });
         return [key, resolvedValue];
       }));
-      values.action = { event: { name, context: resolvedContext } };
+      if (a2uiBytes(resolvedContext) > A2UI_ACTION_MAX_BYTES) {
+        context?.addIssue({ code: "custom", path, message: "Use a bounded action context." });
+        return undefined;
+      }
+      return { event: { name, context: resolvedContext } };
+    };
+    if (component.component === "Button" && "event" in component.action) {
+      values.action = resolveEvent(component.action);
+    }
+    if (component.component === "Breadcrumb" || component.component === "Menu") {
+      const names = new Set<string>();
+      values.items = component.items.map(({ action, ...item }) => {
+        if (!action || partial) return item;
+        const name = action.event.name;
+        if (nested || names.has(name)) {
+          context?.addIssue({ code: "custom", path, message: "Use distinct action names and keep navigation actions outside repeated collections." });
+          return item;
+        }
+        names.add(name);
+        return { ...item, action: resolveEvent(action, item.label) };
+      });
     }
     if (partial && component.component === "Flow") values.data = partialA2uiFlow(values.data);
     if (partial && component.component === "ImageGallery") values.data = partialGallery(values.data);
@@ -685,12 +819,18 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
     }
     const resolved = parsed.data;
     let valuePath: string | undefined;
-    if (isFormInput(component) && isFormInput(resolved) && component.value !== undefined) {
-      const fieldPath = component.value.path;
+    if (isFormInput(resolved) && (!validFormValue(resolved, resolved.value) ||
+      (component.component === "Rating" && typeof component.value === "number" && !component.readOnly))) {
+      context?.addIssue({ code: "custom", path, message: "Use a valid initial value and bounds." });
+      return null;
+    }
+    const boundValue = isFormInput(component) ? formBinding.safeParse(component.value).data : undefined;
+    if (boundValue && isFormInput(resolved)) {
+      const fieldPath = boundValue.path;
       const overlaps = [...formPaths].some(([other, id]) => id !== component.id &&
         (other === fieldPath || other.startsWith(`${fieldPath}/`) || fieldPath.startsWith(`${other}/`)));
-      const label = resolved.component === "Custom" ? resolved.title : resolved.label;
-      if (overlaps || sensitivePurpose(label ?? "") || pointerSegments(fieldPath).some(sensitivePurpose) || !validFormValue(resolved, resolved.value)) {
+      const label = resolved.component === "Custom" ? resolved.title : "label" in resolved ? resolved.label : undefined;
+      if (overlaps || sensitivePurpose(label ?? "") || pointerSegments(fieldPath).some(sensitivePurpose)) {
         context?.addIssue({ code: "custom", path, message: "Use a distinct, non-sensitive field with a valid initial value and bounds." });
         return null;
       }
@@ -701,20 +841,21 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
         if (validFormValue(resolved, value)) Object.assign(resolved, { value });
       }
     }
-    if (resolved.component === "Button" && "event" in resolved.action) {
-      const { name, context: eventContext = {} } = resolved.action.event;
-      if (resolved.id.length > 160 || sensitivePurpose(name) || Object.keys(eventContext).some(sensitivePurpose) ||
-        a2uiBytes(eventContext) > A2UI_ACTION_MAX_BYTES) {
-        context?.addIssue({ code: "custom", path, message: "Use a non-sensitive action with a bounded context." });
-        return null;
-      }
-    }
     const issue = mediaSourceIssue(resolved);
     if (issue) {
       context?.addIssue({ code: "custom", path, message: issue });
       return null;
     }
-    if (partial && "artifactId" in resolved && resolved.artifactId) return null;
+    if (partial && "artifactId" in resolved && resolved.artifactId) {
+      if (resolved.component === "Avatar") delete resolved.artifactId;
+      else return null;
+    }
+    if (partial && resolved.component === "AvatarGroup") {
+      resolved.items = resolved.items.map(({ artifactId: _artifact, ...avatar }) => avatar);
+    }
+    if (partial && resolved.component === "RadioCards") {
+      resolved.options = resolved.options.map(({ artifactId: _artifact, ...option }) => option);
+    }
     if (partial && resolved.component === "ImageGallery") {
       const { id, weight, data } = resolved;
       const remoteItems = data.items.filter((item) => "url" in item);
@@ -760,6 +901,8 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
         if (child) children.push(child);
       }
       if ((resolved.component === "Card" || resolved.component === "Collapsible") && !children.length) return null;
+      if ((resolved.component === "Tooltip" || resolved.component === "Accordion" || "trigger" in resolved) &&
+        children.length !== childIds(resolved).length) return null;
     }
     if (resolved.component === "Button") {
       const label = children[0]?.component;
@@ -857,7 +1000,9 @@ function formFields(root: A2uiRenderNode) {
   const nodes = [root];
   for (const node of nodes) {
     nodes.push(...node.children);
-    if (node.valuePath && isFormInput(node.component)) fields.set(node.valuePath, node.component);
+    if (node.valuePath && isFormInput(node.component) && !(node.component.component === "Rating" && node.component.readOnly)) {
+      fields.set(node.valuePath, node.component);
+    }
   }
   return fields;
 }
@@ -890,7 +1035,7 @@ export function retainA2uiFormEdits(previous: A2uiRenderNode, next: A2uiRenderNo
   return new Map([...edits].filter(([path, value]) => {
     const oldField = before.get(path);
     const newField = after.get(path);
-    return oldField && newField && oldField.id === newField.id && oldField.component === newField.component && validFormValue(newField, value);
+    return oldField && newField && oldField.id === newField.id && oldField.component === newField.component && editableFormValue(newField, value);
   }));
 }
 
@@ -922,9 +1067,15 @@ export function retainA2uiLocalEdits(input: A2uiComposition, edits: A2uiLocalEdi
   }));
 }
 
+function wireEvents(component: WireComponent) {
+  if (component.component === "Button" && "event" in component.action) return [component.action.event];
+  if (component.component === "Menu" || component.component === "Breadcrumb") return component.items.flatMap(({ action }) => action ? [action.event] : []);
+  return [];
+}
+
 export function isLocalA2uiField(input: A2uiComposition, path: string) {
-  return !input.components.some((component) => component.component === "Button" && "event" in component.action &&
-    Object.values(component.action.event.context ?? {}).some((value) => value && typeof value === "object" && "path" in value && value.path === path));
+  return !input.components.some((component) => wireEvents(component).some((event) =>
+    Object.values(event.context ?? {}).some((value) => value && typeof value === "object" && "path" in value && value.path === path)));
 }
 
 export function readA2uiChecklist(input: A2uiComposition, root: A2uiRenderNode, read: (id: string, path: string) => boolean | undefined) {
@@ -937,10 +1088,10 @@ export function readA2uiChecklist(input: A2uiComposition, root: A2uiRenderNode, 
   return checks;
 }
 
-export function a2uiActionBindings(input: A2uiComposition, componentId: string) {
+export function a2uiActionBindings(input: A2uiComposition, componentId: string, actionId?: string) {
   const component = input.components.find((entry) => entry.id === componentId);
-  if (component?.component !== "Button" || !("event" in component.action)) return [];
-  return Object.entries(component.action.event.context ?? {}).flatMap(([key, value]) =>
+  const event = component && wireEvents(component).find(({ name }) => actionId === undefined || name === actionId);
+  return Object.entries(event?.context ?? {}).flatMap(([key, value]) =>
     value && typeof value === "object" && "path" in value ? [{ key, path: value.path }] : []);
 }
 
@@ -949,23 +1100,33 @@ export function resolveA2uiAction(input: A2uiComposition, request: Pick<A2uiActi
   const root = resolveA2uiComposition(input);
   const nodes = root ? [root] : [];
   const fields = new Map<string, FormInput>();
-  let button: A2uiRenderNode | undefined;
+  let source: A2uiRenderNode | undefined;
   for (const node of nodes) {
     nodes.push(...node.children);
     if (node.valuePath && isFormInput(node.component)) fields.set(node.valuePath, node.component);
-    if (node.component.id === request.componentId) button = node;
+    if (node.component.id === request.componentId) source = node;
   }
-  const label = button?.children[0]?.component;
-  if (button?.component.component !== "Button" || !("event" in button.component.action) || button.component.action.event.name !== request.actionId || label?.component !== "Text") {
-    return { error: "unknown_action" } as const;
+  let action: z.infer<typeof resolvedEvent> | undefined;
+  let label: string | undefined;
+  if (source?.component.component === "Button" && "event" in source.component.action) {
+    const text = source.children[0]?.component;
+    if (text?.component === "Text") {
+      action = source.component.action;
+      label = text.text;
+    }
+  } else if (source?.component.component === "Menu" || source?.component.component === "Breadcrumb") {
+    const item = source.component.items.find(({ action }) => action?.event.name === request.actionId);
+    action = item?.action;
+    label = item?.label;
   }
-  const { name, context: defaults } = button.component.action.event;
+  if (!action || action.event.name !== request.actionId || !label) return { error: "unknown_action" } as const;
+  const { name, context: defaults } = action.event;
   const context = { ...defaults };
-  const editable = new Map(a2uiActionBindings(input, request.componentId).map(({ key, path }) => [key, fields.get(path)]));
+  const editable = new Map(a2uiActionBindings(input, request.componentId, request.actionId).map(({ key, path }) => [key, fields.get(path)]));
   const byPath = new Map<FormInput, A2uiActionValue>();
   for (const [key, value] of Object.entries(request.values)) {
     const field = editable.get(key);
-    if (!field || !validFormValue(field, value)) return { error: "invalid_action_values" } as const;
+    if (!field || !editableFormValue(field, value)) return { error: "invalid_action_values" } as const;
     const previous = byPath.get(field);
     if (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(value)) return { error: "invalid_action_values" } as const;
     byPath.set(field, value);
@@ -977,17 +1138,18 @@ export function resolveA2uiAction(input: A2uiComposition, request: Pick<A2uiActi
   if (a2uiBytes(context) > A2UI_ACTION_MAX_BYTES || redactCliOutput(json) !== json || Object.values(context).flat().some(
     (value) => typeof value === "string" && redactCliOutput(value) !== value,
   )) return { error: "invalid_action_values" } as const;
-  return { name, label: label.text, context };
+  return { name, label, context };
 }
 
 export function buildA2uiCompositionPreview(
-  rawComponents: unknown[], rawData: unknown, rawSummary: unknown, rawWidth?: unknown,
+  rawComponents: unknown[], rawData: unknown, rawSummary: unknown, rawWidth?: unknown, rawTheme?: unknown,
 ): A2uiComposition | null {
   if (rawComponents.length > MAX_COMPONENTS) return null;
   const data = dataModel.safeParse(rawData ?? {});
   const description = summary.safeParse(rawSummary ?? "Building visual");
   const surfaceWidth = width.safeParse(rawWidth);
-  if (!data.success || !description.success || !surfaceWidth.success) return null;
+  const surfaceTheme = theme.safeParse(rawTheme);
+  if (!data.success || !description.success || !surfaceWidth.success || !surfaceTheme.success) return null;
   const components = rawComponents.flatMap((node) => {
     if (node && typeof node === "object" && "component" in node && node.component === "Custom" && "id" in node) {
       const label = "title" in node ? title.safeParse(node.title) : undefined;
@@ -1015,10 +1177,27 @@ export function buildA2uiCompositionPreview(
   // Close the preview over the parts we can render. Raw model values and unavailable
   // artifact references stay on the tool side until final validation and authorization.
   const flattened: WireComponent[] = [];
+  const previewData: A2uiComposition["data"] = {};
   const emitted = new Set<string>(["root"]);
   function emit(node: A2uiRenderNode, id: string) {
-    if (isFormInput(node.component) || node.component.component === "Button") return;
     const component = { ...node.component, id };
+    if (component.component === "Button") return;
+    if (isPreviewForm(component)) {
+      const key = `field${flattened.length}`;
+      const parsed = componentSchema.safeParse({ ...component, value: { path: `/${key}` } });
+      if (parsed.success) {
+        previewData[key] = component.value;
+        flattened.push(parsed.data);
+      }
+      return;
+    }
+    if (isFormInput(component)) return;
+    if (component.component === "Breadcrumb" || component.component === "Menu") {
+      const items = component.items.map(({ action: _action, ...item }) => item);
+      if (component.component === "Breadcrumb") flattened.push({ ...component, items });
+      else flattened.push({ ...component, items });
+      return;
+    }
     flattened.push(component);
     const children = node.children.map((child) => {
       const original = child.component.id;
@@ -1036,8 +1215,10 @@ export function buildA2uiCompositionPreview(
     if (component.component === "Grid") component.children = node.children.map((child, index) =>
       child.placement ? { ...child.placement, componentId: children[index]! } : children[index]!);
     else if ("children" in component) component.children = children;
-    if (component.component === "Card" || component.component === "Collapsible") component.child = children[0]!;
+    if ("child" in component) component.child = children[0]!;
     if (component.component === "Tabs") component.tabs = component.tabs.map((tab, index) => ({ ...tab, child: children[index]! }));
+    if (component.component === "Accordion") component.items = component.items.map((item, index) => ({ ...item, child: children[index]! }));
+    if ("trigger" in component) [component.trigger, component.content] = [children[0]!, children[1]!];
     if (component.component === "Stats" && component.data.image && "artifactId" in component.data.image) delete component.data.image;
     if (component.component === "Table" || component.component === "Itinerary") {
       const items = component.component === "Table" ? component.data.items : component.data.stops;
@@ -1045,7 +1226,8 @@ export function buildA2uiCompositionPreview(
     }
   }
   emit(tree, "root");
-  return { components: flattened, data: {}, summary: description.data, ...(surfaceWidth.data ? { width: surfaceWidth.data } : {}) };
+  return { components: flattened, data: previewData, summary: description.data, ...(surfaceWidth.data ? { width: surfaceWidth.data } : {}),
+    ...(surfaceTheme.data ? { theme: surfaceTheme.data } : {}) };
 }
 export const UiShowHelpSchema = z.object({ help: z.literal(true) }).strict();
 const surfaceTarget = { surfaceId: uuid, expectedRevision: z.number().int().positive().safe() };
@@ -1224,7 +1406,9 @@ export type A2uiPreviewSurface = z.infer<typeof previewSurface>;
 const previewHeader = z.object({ surfaceId: uuid, runId: uuid });
 const previewPresentation = z.object({
   title: title.optional(), summary: summary.optional(), width,
-  template: z.enum(["comparison", "chart", "stats", "itinerary", "flow", "ImageGallery"]).optional(),
+  template: z.enum(["comparison", "chart", "stats", "itinerary", "flow", "ImageGallery",
+    "Toggle", "SegmentedControl", "Rating", "RadioCards", "ColorPicker", "Modal", "Accordion", "Carousel", "Tooltip", "Popover",
+    "Avatar", "AvatarGroup", "Timeline", "ProgressRing", "Countdown", "Quote", "Callout", "TagGroup", "Breadcrumb", "Table", "List", "Menu"]).optional(),
 });
 const previewTool = z.enum([UI_SHOW_TOOL, HTML_RENDER_TOOL]);
 export const HtmlPagePreviewSchema = z.object({ title: title.optional(), width, summary: summary.optional(), html: pageSource }).strict();
@@ -1282,7 +1466,7 @@ export function richUiSurfaceHeader(surface: RichUiSurface): z.infer<typeof Rich
 
 const wireVersion = z.enum(["v0.9", "v0.9.1"]);
 const rootBinding = z.object({ path: z.literal("/data") }).strict();
-const wireCreate = z.object({ version: wireVersion, createSurface: z.object({ surfaceId: uuid, catalogId: z.literal(A2UI_CATALOG) }).strict() }).strict();
+const wireCreate = z.object({ version: wireVersion, createSurface: z.object({ surfaceId: uuid, catalogId: z.literal(A2UI_CATALOG), theme }).strict() }).strict();
 const wireDataUpdate = z.object({ version: wireVersion, updateDataModel: dataUpdate.extend({ surfaceId: uuid }) }).strict();
 const wireDelete = z.tuple([z.object({ version: z.literal("v0.9"), deleteSurface: z.object({ surfaceId: uuid }).strict() }).strict()]);
 const wireOperations = z.tuple([
@@ -1338,6 +1522,7 @@ function readTemplate(surface: A2uiPreviewSurface, schema: typeof UiShowTemplate
   const component = components.updateComponents.components[0].component;
   const name = Object.entries(a2uiCatalog).find(([, entry]) => entry.component === component)?.[0];
   const parsed = schema.safeParse({ template: name, summary: surface.summary, data: data?.data,
+    ...(create.createSurface.theme ? { theme: create.createSurface.theme } : {}),
     ...(surface.width ? { width: surface.width } : {}) });
   return parsed.success ? parsed.data : null;
 }
@@ -1352,6 +1537,7 @@ function readComposition(surface: A2uiPreviewSurface): A2uiComposition | null {
   const data = updates.length ? applyA2uiDataUpdates(updateDataModel.value, updates.map((op) => op.updateDataModel)) : updateDataModel.value;
   const parsed = UiShowCompositionInputSchema.safeParse({
     components: updateComponents.components, data, summary: surface.summary,
+    ...(createSurface.theme ? { theme: createSurface.theme } : {}),
     ...(surface.width ? { width: surface.width } : {}),
   });
   return parsed.success ? parsed.data : null;

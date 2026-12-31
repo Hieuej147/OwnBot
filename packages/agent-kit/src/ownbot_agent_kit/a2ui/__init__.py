@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 import json
+import re
 from typing import Any, Literal
 
 from ag_ui.core.events import ActivitySnapshotEvent
@@ -23,8 +24,23 @@ _REQUIRED_PROPS = {
     "TextField": ("label", "value"), "ChoicePicker": ("value", "options"),
     "CheckBox": ("label", "value"), "Slider": ("value", "max"), "DateTimeInput": ("value",),
     "Button": ("child", "action"),
+    "Flow": ("data",), "ImageGallery": ("data",), "FollowUpChips": ("items",),
+    "Toggle": ("value", "variant", "size"), "SegmentedControl": ("options", "value", "variant"),
+    "Rating": ("value", "shape"), "RadioCards": ("options", "value", "columns"), "ColorPicker": ("value",),
+    "Modal": ("trigger", "content"), "Accordion": ("items",), "Carousel": ("children", "itemsPerView"),
+    "Tooltip": ("child", "text"), "Popover": ("trigger", "content"),
+    "Avatar": ("name", "size", "shape"), "AvatarGroup": ("items", "max"), "Timeline": ("items", "orientation"),
+    "ProgressRing": ("label", "value", "size"), "Countdown": ("target", "format"), "Quote": ("text",),
+    "Callout": ("text",), "TagGroup": ("tags",), "Breadcrumb": ("items",), "Menu": ("items",),
 }
 _CATALOG = {"components": {name: {"required": props} for name, props in _REQUIRED_PROPS.items()}}
+_COMPONENT_REF = {"format": "componentRef"}
+for name, prop in (("Tabs", "tabs"), ("Accordion", "items")):
+    _CATALOG["components"][name]["properties"] = {
+        prop: {"type": "array", "items": {"properties": {"child": _COMPONENT_REF}}}
+    }
+for name in ("Modal", "Popover"):
+    _CATALOG["components"][name]["properties"] = {"trigger": _COMPONENT_REF, "content": _COMPONENT_REF}
 
 
 class A2uiValidationError(ValueError):
@@ -48,6 +64,7 @@ class A2uiSurface:
     summary: str
     data: dict[str, Any] = field(default_factory=dict)
     width: Literal["normal", "wide", "full"] | None = None
+    theme: dict[str, str] | None = None
 
     def as_tool_arguments(self) -> dict[str, Any]:
         arguments = {"components": self.components, "data": self.data, "summary": self.summary}
@@ -55,6 +72,12 @@ class A2uiSurface:
             if self.width not in ("normal", "wide", "full"):
                 raise A2uiValidationError(("invalid_width",))
             arguments["width"] = self.width
+        if self.theme is not None:
+            if (not isinstance(self.theme, dict) or self.theme.keys() != {"primaryColor"}
+                    or not isinstance(self.theme["primaryColor"], str)
+                    or not re.fullmatch(r"#[0-9a-fA-F]{6}", self.theme["primaryColor"])):
+                raise A2uiValidationError(("invalid_theme",))
+            arguments["theme"] = self.theme
         _check_size(arguments)
         if not isinstance(self.data, dict) or not isinstance(self.summary, str):
             raise A2uiValidationError(("invalid_shape",))
@@ -71,9 +94,12 @@ class A2uiSurface:
         if not IDENTIFIER.fullmatch(surface_id):
             raise A2uiValidationError(("invalid_surface_id",))
         arguments = self.as_tool_arguments()
+        create = create_surface(surface_id, CATALOG_ID)
+        if "theme" in arguments:
+            create["createSurface"]["theme"] = arguments["theme"]
         envelope = {
             "a2ui_operations": [
-                create_surface(surface_id, CATALOG_ID),
+                create,
                 update_components(surface_id, arguments["components"]),
                 update_data_model(surface_id, arguments["data"]),
             ],

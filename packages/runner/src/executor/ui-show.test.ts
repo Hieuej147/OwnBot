@@ -293,6 +293,25 @@ test("stages a composed surface with independent v0.9 component and model operat
   }
 });
 
+test("stages a themed composition with overlay and accordion references", async () => {
+  const ui = run();
+  const toolCallId = crypto.randomUUID();
+  const surfaceId = crypto.randomUUID();
+  const theme = { primaryColor: "#336699" };
+  const input = { data: {}, summary: "Details", theme, components: [
+    { id: "root", component: "Modal", trigger: "trigger", content: "body" },
+    { id: "trigger", component: "Text", text: "Open" },
+    { id: "body", component: "Accordion", items: [{ title: "More", child: "note" }], defaultOpen: [0] },
+    { id: "note", component: "Text", text: "Release notes", color: "#225588" },
+  ] };
+  const args = JSON.stringify(input);
+  ui.begin(toolCallId, args, UI_SHOW_ARGUMENT_MAX_BYTES, surfaceId);
+  expect(await ui.show(toolCallId, crypto.randomUUID(), input)).toMatchObject({ surfaceId, status: "shown" });
+  const committed = ui.take(toolCallId, true)!.frame.content as A2uiSurface;
+  expect(committed.a2ui_operations[0]).toMatchObject({ createSurface: { theme } });
+  expect(readA2uiSurfaceInput(committed)).toEqual(input);
+});
+
 test("documented pattern examples use valid compositions and draft-only follow-ups", () => {
   for (const example of uiShowHelp.patterns.examples) {
     expect(resolveA2uiComposition(UiShowCompositionInputSchema.parse(example))).not.toBeNull();

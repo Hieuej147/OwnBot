@@ -1,10 +1,10 @@
 import { ARTIFACT_INLINE_MAX_BYTES, a2uiMediaSource, comparisonColumns, isArtifactImage, type A2uiFlow, type A2uiImage,
   type A2uiImageGallery, type a2uiCatalog } from "@ownbot/contracts";
-import { layoutFlow } from "@ownbot/client-core";
+import { avatarInitials, avatarSizes, countdownText, layoutFlow, ringSizes, textOnHex, visualPage, watchCountdown } from "@ownbot/client-core";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { Image, ScrollView, Text, View } from "react-native";
-import Svg, { Path } from "react-native-svg";
+import { useEffect, useState, type ReactNode } from "react";
+import { Image, Pressable, ScrollView, Text, View, type ImageStyle } from "react-native";
+import Svg, { Circle, Path } from "react-native-svg";
 import { foregroundRequest } from "../../lib/api/host";
 import { useTheme } from "../../lib/appearance/theme";
 import { base64 } from "../../lib/content/base64";
@@ -13,14 +13,22 @@ import { Icon } from "../shared/icon";
 import { Button } from "../shared/button";
 import { ChartView, Trend } from "./a2ui-chart";
 import { DataTable } from "./data-table";
-import { useVisualMedia } from "./visual-scope";
+import { useVisualMedia, useVisualScope } from "./visual-scope";
 import { Disclosure, WebLink } from "./primitives";
+import type { A2uiRenderComponent } from "@ownbot/contracts";
 
-export function Title({ title }: { title: string }) {
-  return <Text accessibilityRole="header" className="text-lg font-semibold text-foreground">{title}</Text>;
+type Component<Name extends A2uiRenderComponent["component"]> = Extract<A2uiRenderComponent, { component: Name }>;
+
+export function useVisualPages(length: number, pageSize?: number) {
+  const [selected, select] = useState(0);
+  return { ...visualPage(length, selected, pageSize), select };
 }
 
-export function ArtifactImage({ id, alt }: { id: string; alt: string }) {
+export function Title({ title, color }: { title: string; color?: string | undefined }) {
+  return <Text accessibilityRole="header" className="text-lg font-semibold text-foreground" style={{ color }}>{title}</Text>;
+}
+
+export function ArtifactImage({ id, alt, style, fallback }: { id: string; alt: string; style?: ImageStyle; fallback?: ReactNode }) {
   const { foreground, request } = useSession();
   const image = useQuery({
     queryKey: ["surface-image", id], enabled: !!foreground && !foreground.aborted,
@@ -39,8 +47,9 @@ export function ArtifactImage({ id, alt }: { id: string; alt: string }) {
     },
   });
   return image.data
-    ? <Image accessible accessibilityLabel={alt} source={{ uri: image.data }} resizeMode="contain" className="h-40 w-full" />
-    : <MediaPlaceholder alt={alt} loading={!image.isError} />;
+    ? <Image accessible={!!alt} accessibilityLabel={alt} source={{ uri: image.data }} resizeMode={style ? "cover" : "contain"}
+      className={style ? undefined : "h-40 w-full"} style={style} />
+    : fallback === undefined ? <MediaPlaceholder alt={alt} loading={!image.isError} /> : fallback;
 }
 
 export function MediaPlaceholder({ title, alt, loading }: { title?: string | undefined; alt?: string | undefined; loading?: boolean }) {
@@ -131,11 +140,11 @@ type Block = Blocks[keyof Blocks];
 const trendArrows = { up: "arrowUp", down: "arrowDown", flat: "arrowRight" } as const;
 const trendLabels = { up: "Increase", down: "Decrease", flat: "No change" };
 
-export function CatalogBlock({ block }: { block: Block }) {
+export function CatalogBlock({ block, primary, pageSize }: { block: Block; primary?: string | undefined; pageSize?: number | undefined }) {
   const { template, data } = block;
   return <View className="gap-2">
-    <Title title={data.title} />
-    {template === "comparison" ? <DataTable title={data.title} columns={comparisonColumns(data)} rows={data.items}
+    <Title title={data.title} color={primary} />
+    {template === "comparison" ? <DataTable title={data.title} columns={comparisonColumns(data)} rows={data.items} pageSize={pageSize}
       renderDetail={(index) => <Media {...data.items[index]!} />} />
       : template === "chart" ? <ChartView chart={data} />
       : template === "flow" ? <FlowView data={data} />
@@ -163,4 +172,72 @@ export function CatalogBlock({ block }: { block: Block }) {
         </View>)}
       </View>}
   </View>;
+}
+
+export function PageControls({ pages, dots, color }: { pages: ReturnType<typeof useVisualPages>; dots?: boolean | undefined; color?: string | undefined }) {
+  const { page, total, select } = pages;
+  const theme = useTheme();
+  const { primary } = useVisualScope();
+  if (total < 2) return null;
+  return <View className="flex-row flex-wrap items-center gap-2">
+    <Button label="Previous" secondary disabled={page === 0} onPress={() => select(page - 1)} />
+    <Text accessibilityLiveRegion="polite" className="text-foreground">{page + 1} / {total}</Text>
+    <Button label="Next" secondary disabled={page === total - 1} onPress={() => select(page + 1)} />
+    {dots && Array.from({ length: total }, (_, index) => <Pressable key={index}
+      accessibilityRole="button" accessibilityLabel={`Go to page ${index + 1}`} accessibilityState={{ selected: index === page }}
+      className="min-h-8 min-w-8 items-center justify-center" onPress={() => select(index)}>
+      <View className="size-2 rounded-full" style={{ backgroundColor: index === page ? color ?? primary ?? theme.primary : theme.secondary }} />
+    </Pressable>)}
+  </View>;
+}
+
+const statusColors = { online: "#16a34a", away: "#d97706", busy: "#dc2626", offline: "#6b7280" };
+
+export function AvatarView({ avatar, groupColor }: { avatar: Omit<Component<"Avatar">, "id" | "component">; groupColor?: string | undefined }) {
+  const { resolutions } = useVisualMedia();
+  const { artifactId } = a2uiMediaSource(resolutions, "image", avatar);
+  const size = avatarSizes[avatar.size];
+  const radius = { circle: size / 2, rounded: 9, square: 0 }[avatar.shape];
+  const color = avatar.color ?? groupColor;
+  const initials = <Text className="font-medium text-foreground" style={{ color: color ? textOnHex(color) : undefined }}>{avatarInitials(avatar.name)}</Text>;
+  return <View accessible accessibilityRole="image" accessibilityLabel={avatar.status ? `${avatar.name}, ${avatar.status}` : avatar.name}
+    style={{ width: size, height: size }}>
+    <View className="items-center justify-center overflow-hidden bg-muted" style={{ width: size, height: size, borderRadius: radius, backgroundColor: color }}>
+      {artifactId ? <ArtifactImage id={artifactId} alt="" style={{ width: size, height: size }} fallback={initials} /> : initials}
+    </View>
+    {avatar.status && <View className="absolute right-0 bottom-0 size-3 rounded-full border-2 border-background"
+      style={{ backgroundColor: statusColors[avatar.status] }} />}
+  </View>;
+}
+
+export function ProgressRingView({ component }: { component: Component<"ProgressRing"> }) {
+  const theme = useTheme();
+  const { primary } = useVisualScope();
+  const size = typeof component.size === "number" ? component.size : ringSizes[component.size];
+  const width = component.thickness ?? 6;
+  const radius = (size - width) / 2;
+  const length = 2 * Math.PI * radius;
+  return <View accessible accessibilityRole="progressbar" accessibilityLabel={component.label}
+    accessibilityValue={{ min: 0, max: 100, now: component.value }} className="self-start items-center gap-1">
+    <View className="items-center justify-center" style={{ width: size, height: size }}>
+      <Svg width={size} height={size} style={{ position: "absolute" }}>
+        <Circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke={theme.muted} strokeWidth={width} />
+        <Circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke={component.color ?? primary ?? theme.primary}
+          strokeWidth={width} strokeDasharray={[length, length]} strokeDashoffset={length * (1 - component.value / 100)}
+          rotation={-90} originX={size / 2} originY={size / 2} />
+      </Svg>
+      <Text className="text-xs text-foreground">{component.value}%</Text>
+    </View>
+    <Text className="text-foreground">{component.label}</Text>
+  </View>;
+}
+
+export function CountdownView({ component }: { component: Component<"Countdown"> }) {
+  const end = Date.parse(component.target);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => watchCountdown(end, setNow), [end]);
+  const text = countdownText(end - now, component.format, component.finishedText);
+  return <Text accessibilityRole="timer" className="text-foreground" style={{ color: component.color }}>
+    {component.label ? `${component.label} ` : ""}<Text className="font-semibold">{text}</Text>
+  </Text>;
 }

@@ -5,6 +5,7 @@ import {
   type A2uiActionRequest, type A2uiActionValue, type A2uiComposition, type A2uiLocalAction, type A2uiLocalEdits, type A2uiRenderComponent, type A2uiRenderNode,
 } from "@ownbot/contracts";
 import { ApiError } from "../../lib/chat/surface-actions";
+import { textOnHex } from "@ownbot/client-core";
 
 type Props<Name extends A2uiRenderComponent["component"]> = Omit<A2uiRenderNode, "component"> & {
   component: Extract<A2uiRenderComponent, { component: Name }>;
@@ -21,13 +22,20 @@ const SurfaceFormContext = createContext({
 const fieldClass = "block min-w-0 space-y-1 text-sm wrap-anywhere";
 const inputClass = "block w-full min-w-0 rounded-md border border-border bg-background px-2 py-1.5 text-sm";
 
-function useFormField<Value extends string | string[] | number | boolean>(path: string | undefined, initialValue: Value) {
+export const a2uiAccent = "var(--a2ui-primary, var(--primary))";
+
+export function useFormField<Value extends string | string[] | number | boolean>(path: string | undefined, initialValue: Value) {
   const form = useContext(SurfaceFormContext);
   return {
     value: (path === undefined ? initialValue : form.values.get(path) ?? initialValue) as Value,
     disabled: form.disabled || path === undefined,
     update: (value: Value) => { if (path !== undefined) form.update(path, value); },
   };
+}
+
+export function useA2uiEvent(componentId: string) {
+  const { eventDisabled, dispatch } = useContext(SurfaceFormContext);
+  return { disabled: eventDisabled, send: (name: string) => dispatch(componentId, name) };
 }
 
 export function useA2uiBoundText(path: string | undefined, text: string) {
@@ -111,7 +119,12 @@ export const a2uiFormRenderers = {
     if (label?.component !== "Text") return null;
     const appearance = component.variant === "primary" ? "bg-primary text-primary-foreground"
       : component.variant === "borderless" ? "hover:bg-muted" : "border border-border hover:bg-muted";
+    const fill = component.variant === "primary";
+    const color = component.color ?? label.color;
     return <button type="button" disabled={disabled} className={`rounded-md px-3 py-1.5 text-sm wrap-anywhere disabled:opacity-50 ${appearance}`}
+      style={fill ? { backgroundColor: component.color ?? a2uiAccent,
+        color: label.color ?? (component.color ? textOnHex(component.color) : "var(--a2ui-on-primary, var(--primary-foreground))") }
+        : { color: color ?? "var(--a2ui-primary, currentColor)", borderColor: component.color }}
       onClick={(event) => {
         if ("functionCall" in action) invoke(component.id, action.functionCall);
         else if (event.detail <= 1) dispatch(component.id, action.event.name);
@@ -168,7 +181,7 @@ export function SurfaceComposition({ input, root, children, revision, preview, s
 
   async function dispatch(componentId: string, actionId: string) {
     if (!submitAction || inFlight.current) return;
-    const sent = a2uiActionBindings(input, componentId).filter(({ path }) => values.has(path));
+    const sent = a2uiActionBindings(input, componentId, actionId).filter(({ path }) => values.has(path));
     const fields = sent.map(({ key, path }) => [key, values.get(path)]);
     const action = { componentId, actionId, revision, values: Object.fromEntries(fields) };
     const payload = JSON.stringify(action);

@@ -1,9 +1,9 @@
 import { HTML_PAGE_REPLY_INTERVAL_MS, readCustomPageValue, htmlVisualHeight } from "@ownbot/client-core";
-import type { A2uiActionValue, HtmlPagePreview } from "@ownbot/contracts";
+import { RichUiLinkUrlSchema, type A2uiActionValue, type HtmlPagePreview } from "@ownbot/contracts";
 import { useAui } from "@assistant-ui/react-native";
 import { uuid } from "expo";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Text, useColorScheme, View } from "react-native";
+import { Platform, Text, useColorScheme, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { usePageTheme } from "../../lib/appearance/theme";
 import { useBotRecords } from "../../lib/bots/queries";
@@ -97,11 +97,16 @@ export function HtmlView({ title, html, revision, height: initialHeight, visible
     <View className={large ? "flex-1" : "overflow-hidden"} style={large || unavailable ? undefined : { height: height ?? initialHeight ?? htmlVisualHeight }}>
       {page ? <WebView<object> ref={view} key={page.token} source={page.source} accessibilityLabel={title} testID="html-page"
         accessibilityHint={inline ? fallback : undefined}
-        onMessage={receive} onLoadEnd={sendState} onError={() => setFailedToken(page.token)} originWhitelist={["*"]} onShouldStartLoadWithRequest={onlyTheShell}
-        // The page may use scripts inside its frame. Everything that reaches the phone or another site stays off.
+        onMessage={receive} onLoadEnd={sendState} onError={() => setFailedToken(page.token)} originWhitelist={["*"]}
+        // Android's WebView bridge reports subframe requests as top-frame requests. The iframe sandbox keeps the shell separate.
+        onShouldStartLoadWithRequest={(request) => onlyTheShell(request) ||
+          (remoteFiles && request.url.startsWith("https://") && (Platform.OS === "android" || !request.isTopFrame))}
+        onOpenWindow={({ nativeEvent }) => {
+          if (RichUiLinkUrlSchema.safeParse(nativeEvent.targetUrl).success) askToOpenPageLink(nativeEvent.targetUrl);
+        }}
         javaScriptEnabled domStorageEnabled={false} cacheEnabled={false} incognito thirdPartyCookiesEnabled={false} sharedCookiesEnabled={false}
         allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false} geolocationEnabled={false}
-        setSupportMultipleWindows={false} javaScriptCanOpenWindowsAutomatically={false} mixedContentMode="never" webviewDebuggingEnabled={false}
+        setSupportMultipleWindows javaScriptCanOpenWindowsAutomatically={false} mixedContentMode="never" webviewDebuggingEnabled={false}
         allowsLinkPreview={false} nestedScrollEnabled overScrollMode="never" style={{ backgroundColor: "transparent" }} />
         : <Text className="text-muted-foreground">{fallback}</Text>}
     </View>

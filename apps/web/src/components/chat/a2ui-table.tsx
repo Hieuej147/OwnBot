@@ -3,6 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { IconArrowDown, IconArrowUp, IconArrowsSort, IconDownload } from "@tabler/icons-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { PageControls, useVisualPages } from "./a2ui-extras";
 
 const rowEstimate = 44;
 const overscan = 280;
@@ -30,14 +31,16 @@ function downloadCsv(title: string, csv: string) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export default function DataTable({ title, columns, rows, renderRow }: {
-  title: string; columns: string[]; rows: TableRow[]; renderRow: (index: number, position: number) => ReactNode;
+export default function DataTable({ title, columns, rows, renderRow, pageSize }: {
+  title: string; columns: string[]; rows: TableRow[]; renderRow: (index: number, position: number) => ReactNode; pageSize?: number | undefined;
 }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<TableSort>();
   const filterable = rows.length > filterThreshold;
   const order = useMemo(() => tableRowOrder(rows, filterable ? query : "", sort), [rows, filterable, query, sort]);
-  const count = order.length;
+  const pages = useVisualPages(order.length, pageSize);
+  const visible = order.slice(pages.start, pages.end);
+  const count = visible.length;
   const scroller = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLTableSectionElement>(null);
   const measured = useRef(new Map<number, number>());
@@ -45,7 +48,7 @@ export default function DataTable({ title, columns, rows, renderRow }: {
   const [top, setTop] = useState(0);
   const [height, setHeight] = useState(360);
   const offset = [0];
-  for (const index of order) offset.push(offset.at(-1)! + (measured.current.get(index) ?? rowEstimate));
+  for (const index of visible) offset.push(offset.at(-1)! + (measured.current.get(index) ?? rowEstimate));
   const total = offset[count]!;
   const start = Math.max(0, offset.findIndex((y) => y >= Math.min(top, total) - overscan) - 1);
   const end = offset.findIndex((y) => y >= top + height + overscan);
@@ -58,6 +61,7 @@ export default function DataTable({ title, columns, rows, renderRow }: {
 
   function sortBy(column: number) {
     resetScroll();
+    pages.select(0);
     setSort(sort?.column !== column ? { column, direction: "ascending" }
       : sort.direction === "ascending" ? { column, direction: "descending" } : undefined);
   }
@@ -86,7 +90,7 @@ export default function DataTable({ title, columns, rows, renderRow }: {
     });
     for (const row of body.current.querySelectorAll("tr[data-row]")) observer.observe(row);
     return () => observer.disconnect();
-  }, [start, last, renderRow]);
+  }, [start, last, pages.page, renderRow]);
 
   function spacer(size: number) {
     return size > 0 && <tr aria-hidden="true"><td colSpan={columns.length} style={{ height: size }} /></tr>;
@@ -96,13 +100,13 @@ export default function DataTable({ title, columns, rows, renderRow }: {
     <div className="flex flex-wrap items-center gap-2">
       {filterable && <Input type="search" aria-label={`Filter ${title}`} placeholder="Filter rows" value={query}
         className="flex-[1_1_9rem]"
-        onChange={(event) => { resetScroll(); setQuery(event.target.value); }} />}
+        onChange={(event) => { resetScroll(); pages.select(0); setQuery(event.target.value); }} />}
       <Button size="sm" variant="outline" className="h-auto min-h-7 max-w-full whitespace-normal"
         onClick={() => downloadCsv(title, tableCsv(columns, rows, order))}>
         <IconDownload aria-hidden="true" /> Download CSV
       </Button>
     </div>
-    {filterable && query.trim() && <p role="status" className="text-xs text-muted-foreground">{count} matching rows</p>}
+    {filterable && query.trim() && <p role="status" className="text-xs text-muted-foreground">{order.length} matching rows</p>}
     <div ref={scroller} onScroll={(event) => setTop(event.currentTarget.scrollTop)} role="region" aria-label={title} tabIndex={0}
       className="max-h-96 overflow-auto rounded-md border border-border focus-visible:outline-2 focus-visible:outline-ring">
       <table aria-rowcount={count + 1} className="w-full table-fixed border-separate border-spacing-0 text-left text-sm"
@@ -122,10 +126,11 @@ export default function DataTable({ title, columns, rows, renderRow }: {
         </thead>
         <tbody ref={body}>
           {spacer(offset[start]!)}
-          {order.slice(start, last).map((index, position) => renderRow(index, start + position))}
+          {visible.slice(start, last).map((index, position) => renderRow(index, start + position))}
           {spacer(total - offset[last]!)}
         </tbody>
       </table>
     </div>
+    <PageControls pages={{ ...pages, select: (page) => { resetScroll(); pages.select(page); } }} />
   </div>;
 }
