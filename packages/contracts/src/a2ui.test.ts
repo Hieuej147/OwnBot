@@ -553,3 +553,14 @@ test("a comparison names its row-label column or leaves that header blank", () =
   expect(comparisonColumns(data)).toEqual(["Laptop", "Price"]);
   expect(comparisonColumns({ columns: ["Price"] })).toEqual(["", "Price"]);
 });
+
+test("validates a 3D model source, color and height", () => {
+  const model = (fields: Record<string, unknown>) => themedComposition([{ id: "model", component: "Model3D", alt: "Sample chair", ...fields }]);
+  const parsed = UiShowCompositionInputSchema.parse(model({ url: "https://example.com/chair.glb", autoRotate: true, background: "#102030", height: "large" }));
+  expect(resolveA2uiComposition(parsed)?.children[0]?.component).toMatchObject({ component: "Model3D", autoRotate: true, height: "large" });
+  expect(UiShowCompositionInputSchema.safeParse(model({ artifactId: "0f8fad5b-d9cb-469f-a165-70867728950e" })).success).toBe(true);
+  for (const invalid of [{}, { url: "javascript:alert(1)" }, { url: "https://example.com/chair.glb", artifactId: "0f8fad5b-d9cb-469f-a165-70867728950e" },
+    { url: "https://example.com/chair.glb", background: "blue" }, { url: "https://example.com/chair.glb", height: "huge" }]) {
+    expect(UiShowCompositionInputSchema.safeParse(model(invalid)).success).toBe(false);
+  }
+});

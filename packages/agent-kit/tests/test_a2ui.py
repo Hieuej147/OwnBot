@@ -40,7 +40,7 @@ def test_new_catalog_components_and_theme_are_available_in_both_encodings():
     components = [
         {"id": "root", "component": "Column", "children": [
             "toggle", "segmented", "rating", "radio", "picker", "modal", "popover", "accordion",
-            "carousel", "tooltip", "avatar", "group", "timeline", "ring", "timer", "quote", "callout", "tags", "trail", "menu",
+            "carousel", "tooltip", "avatar", "group", "timeline", "ring", "timer", "quote", "callout", "tags", "trail", "menu", "model",
         ]},
         {"id": "toggle", "component": "Toggle", "value": {"path": "/enabled"}, "variant": "switch", "size": "md"},
         {"id": "segmented", "component": "SegmentedControl", "value": {"path": "/section"}, "variant": "boxed",
@@ -66,6 +66,7 @@ def test_new_catalog_components_and_theme_are_available_in_both_encodings():
         {"id": "tags", "component": "TagGroup", "tags": [{"label": "Featured"}]},
         {"id": "trail", "component": "Breadcrumb", "items": [{"label": "Home"}]},
         {"id": "menu", "component": "Menu", "items": [{"label": "More"}]},
+        {"id": "model", "component": "Model3D", "alt": "Sample chair", "url": "https://example.com/chair.glb", "autoRotate": True},
     ]
     theme = {"primaryColor": "#336699"}
     surface = A2uiSurface(components, "Catalog preview", {"enabled": False, "section": "a", "card": "a", "color": "#112233"}, theme=theme)

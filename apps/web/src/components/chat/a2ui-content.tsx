@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useContext, useId, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import {
   IconAlertTriangle, IconArrowDown, IconArrowRight, IconArrowUp, IconBell, IconCalendar, IconChartBar,
@@ -12,7 +12,7 @@ import {
   type A2uiMediaResolution, type A2uiFlow, type A2uiImage, type A2uiImageGallery, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
 } from "@ownbot/contracts";
 import { layoutFlow, textOnHex, videoEmbedUrl } from "@ownbot/client-core";
-import { artifactContentUrl } from "../../lib/chat/artifacts";
+import { artifactContentUrl, loadModelArtifact } from "../../lib/chat/artifacts";
 import { a2uiAccent, a2uiFormRenderers, SurfaceComposition, useA2uiBoundText, useA2uiCustomValue, type SubmitSurfaceAction } from "./a2ui-form";
 import { Accordion, Avatar, ColorPicker, Countdown, Navigation, Overlay, PageControls, ProgressRing, RadioCards, Rating, Segmented, Toggle, Tooltip, useVisualPages } from "./a2ui-extras";
 import { useNearViewport } from "../../lib/chat/use-near-viewport";
@@ -407,6 +407,7 @@ export const a2uiRenderers: CatalogRenderers = {
   Image: ({ component: { alt, artifactId, url } }) => artifactId
     ? <Media image={{ alt, artifactId }} fill /> : url ? <Media image={{ alt, url }} fill /> : null,
   Video: ({ component }) => <PlaybackMedia kind="video" media={component} />,
+  Model3D: ({ component }) => <Model3DBlock component={component} />,
   AudioPlayer: ({ component }) => <PlaybackMedia kind="audio" media={component} description={component.description} />,
   Icon: ({ component }) => {
     const Icon = icons[component.name];
@@ -565,6 +566,39 @@ function ArtifactPlayback({ kind, id, title, description }: {
     <Tag src={artifactContentUrl(id, true)} controls preload="none" crossOrigin="anonymous" onError={() => setBroken(true)}
       aria-label={description ?? title} className={kind === "video" ? "aspect-video max-h-80 w-full rounded-md object-contain" : "w-full max-w-full"} />
   </>;
+}
+
+const Model3DViewer = lazy(() => import("./model3d-viewer"));
+const modelHeights = { small: 192, medium: 288, large: 416 } as const;
+
+function Model3DBlock({ component }: { component: Extract<A2uiRenderComponent, { component: "Model3D" }> }) {
+  const { resolutions } = useContext(MediaContext);
+  const { artifactId, source } = a2uiMediaSource(resolutions, "model", component);
+  const [state, setState] = useState<{ id: string; data?: ArrayBuffer; failed?: true }>();
+  useEffect(() => {
+    if (!artifactId) return;
+    const controller = new AbortController();
+    setState({ id: artifactId });
+    loadModelArtifact(artifactId, controller.signal).then(
+      (data) => setState(data ? { id: artifactId, data } : { id: artifactId, failed: true }),
+      () => { if (!controller.signal.aborted) setState({ id: artifactId, failed: true }); },
+    );
+    return () => controller.abort();
+  }, [artifactId]);
+  const alt = component.alt || "3D model";
+  const current = state?.id === artifactId ? state : undefined;
+  const height = modelHeights[component.height ?? "medium"];
+  return <div className="min-w-0 space-y-1">
+    {current?.data && !current.failed
+      ? <Suspense fallback={<div role="status" aria-label="Loading 3D model" className="w-full animate-pulse rounded-md bg-muted" style={{ height }} />}>
+        <Model3DViewer data={current.data} alt={alt} autoRotate={component.autoRotate ?? false} cameraControls={component.cameraControls ?? true}
+          background={component.background} height={height} onError={() => setState({ id: current.id, failed: true })} />
+      </Suspense>
+      : artifactId && !current?.failed
+        ? <div role="status" aria-label="Loading 3D model" className="w-full animate-pulse rounded-md bg-muted" style={{ height }} />
+        : <MediaPlaceholder title="3D model" alt={alt} />}
+    {source && <SurfaceLink {...source} className="block text-sm underline" />}
+  </div>;
 }
 
 function A2uiNodeView(node: A2uiRenderNode) {

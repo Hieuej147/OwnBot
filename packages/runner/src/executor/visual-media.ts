@@ -11,6 +11,7 @@ const formats = {
   image: [["image/png", "png"], ["image/jpeg", "jpg"], ["image/gif", "gif"], ["image/webp", "webp"], ["image/avif", "avif"]],
   video: [["video/mp4", "mp4"], ["video/webm", "webm"]],
   audio: [["audio/aac", "aac"], ["audio/mpeg", "mp3"], ["audio/ogg", "ogg"], ["audio/wav", "wav"], ["audio/webm", "weba"], ["audio/mp4", "m4a"]],
+  model: [["model/gltf-binary", "glb"]],
 } as const satisfies Record<VisualMediaKind, readonly (readonly [Attachment["mediaType"], string])[]>;
 
 function hasMp4Brand(head: Uint8Array) {

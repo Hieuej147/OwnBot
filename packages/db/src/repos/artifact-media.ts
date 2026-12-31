@@ -72,6 +72,8 @@ export function matchesArtifactSignature(mediaType: MediaType, head: Uint8Array)
     case "video/webm": return hasWebmHeader(bytes);
     case "audio/mp4":
     case "video/mp4": return at("ftyp", 4) && bytes.length >= 12 && bytes.readUInt32BE(0) >= 16 && sniffArtifactImage(bytes) !== "image/avif";
+    // Binary glTF 2.0: the "glTF" magic, then a little-endian version 2.
+    case "model/gltf-binary": return at("glTF") && bytes.length >= 8 && bytes.readUInt32LE(4) === 2;
     case "application/octet-stream": return true;
     case "application/pdf": return at("%PDF-");
     case "application/vnd.ms-excel": return at("d0cf11e0a1b11ae1", 0, "hex");

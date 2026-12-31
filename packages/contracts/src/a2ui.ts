@@ -411,6 +411,10 @@ export const a2uiCompositionCatalog = {
   Divider: declareComponent("Divider", { axis: z.enum(["horizontal", "vertical"]).optional() }, {}),
   Image: declareComponent("Image", { alt: title.or(blankDisplay), ...mediaSource }, { alt: computed(title), ...mediaSourceBindings }),
   Video: declareComponent("Video", mediaSource, mediaSourceBindings),
+  Model3D: declareComponent("Model3D", {
+    ...mediaSource, alt: title.or(blankDisplay), autoRotate: z.boolean().optional(), cameraControls: z.boolean().optional(),
+    background: hexColor.optional(), height: z.enum(["small", "medium", "large"]).optional(),
+  }, { ...mediaSourceBindings, alt: computed(title) }),
   AudioPlayer: declareComponent("AudioPlayer", { ...mediaSource, description: detail.optional() },
     { ...mediaSourceBindings, description: computed(detail).optional() }),
   Icon: declareComponent("Icon", { name: iconName, ...accent }, {}),
@@ -615,7 +619,7 @@ function childIds(component: WireComponent | A2uiRenderComponent) {
 function mediaSourceIssue(component: WireComponent | A2uiRenderComponent) {
   if (component.component === "Avatar") return component.url !== undefined && component.artifactId !== undefined
     ? "Provide at most one avatar image source." : undefined;
-  if (component.component !== "Image" && component.component !== "Video" && component.component !== "AudioPlayer") return;
+  if (component.component !== "Image" && component.component !== "Video" && component.component !== "AudioPlayer" && component.component !== "Model3D") return;
   if ((component.url === undefined) === (component.artifactId === undefined)) {
     return `Provide exactly one ${component.component === "Image" ? "image" : "media"} source, url or artifactId.`;
   }
@@ -681,7 +685,7 @@ const displayProps: Partial<Record<WireComponent["component"], Record<string, z.
   Alert: { text: nodeText, title: title.optional() }, Collapsible: { title },
   Code: { text: codeText, language: title.optional() },
 };
-const collectionEffects = new Set(["Image", "Video", "AudioPlayer", "Link", "Table", "Chart", "Stats", "Itinerary", "ImageGallery", "FollowUpChips", "Custom",
+const collectionEffects = new Set(["Image", "Video", "AudioPlayer", "Model3D", "Link", "Table", "Chart", "Stats", "Itinerary", "ImageGallery", "FollowUpChips", "Custom",
   "Avatar", "AvatarGroup", "RadioCards", "Quote", "Breadcrumb", "Menu"]);
 
 type LocalView = { data: A2uiComposition["data"]; locale: string | undefined };

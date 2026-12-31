@@ -124,6 +124,7 @@ export const uiShowHelp = {
       Divider: "optional axis (horizontal or vertical)",
       Image: "alt and either an HTTPS file url or an authorized artifactId",
       Video: "An HTTPS video file url, a supported YouTube or Vimeo embed link, or an authorized video artifactId from this thread",
+      Model3D: "A 3D model viewer: an HTTPS .glb (binary glTF 2.0) url or an authorized .glb artifactId from this thread, alt text, optional autoRotate, cameraControls (default true), background #RRGGBB and height small|medium|large. Draco or other compressed meshes are not supported; for custom scenes use html_render with three.js",
       AudioPlayer: "Either an HTTPS file url or an authorized audio artifactId from this thread, with optional description",
       Icon: "name (info, star, calendar, chart, map, clock, check, warning, error, user, users, mail, phone, home, search, settings, money, cart, package, truck, file, folder, link, lock, bell, heart)",
       Tabs: "tabs array of {title, child}",

@@ -1576,6 +1576,13 @@
       "when": 1798533810569,
       "tag": "0224_track_run_startup_memory",
       "breakpoints": true
+    },
+    {
+      "idx": 225,
+      "version": "7",
+      "when": 1798713156423,
+      "tag": "0225_artifact_glb_media_type",
+      "breakpoints": true
     }
   ]
 }

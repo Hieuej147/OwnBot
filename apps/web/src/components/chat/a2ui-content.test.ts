@@ -15,6 +15,13 @@ import { PageReplyContext } from "./page-reply";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import DataTable, { tableCsv, tableRowOrder } from "./a2ui-table";
 
+const modelBytes = vi.hoisted(() => ({ load: vi.fn<(id: string, signal: AbortSignal) => Promise<ArrayBuffer | undefined>>() }));
+vi.mock("../../lib/chat/artifacts", async (original) => ({ ...await original<object>(), loadModelArtifact: modelBytes.load }));
+vi.mock("./model3d-viewer", () => ({
+  default: ({ data, alt, autoRotate, height }: { data: ArrayBuffer; alt: string; autoRotate: boolean; height: number }) =>
+    createElement("div", { role: "img", "aria-label": alt, "data-bytes": data.byteLength, "data-rotate": String(autoRotate), "data-height": height }),
+}));
+
 test("sorts formatted numbers stably with blanks last in both directions", () => {
   const rows = ["$1,200", "12%", "-3.5", " ", "$12", "2", ""].map((value, index) => ({ label: String(index), values: [value] }));
   expect(tableRowOrder(rows, "", { column: 1, direction: "ascending" })).toEqual([2, 5, 1, 4, 0, 3, 6]);
@@ -808,4 +815,22 @@ test("restores local checklist checks in the same thread and scopes them to the 
     reopened.unmount();
     vi.unstubAllGlobals();
   }
+});
+
+test("loads a 3D model artifact into the lazy viewer and falls back when it is not a model", async () => {
+  const artifactId = crypto.randomUUID();
+  const model = { id: "root", component: "Model3D", alt: "Sample chair", artifactId, autoRotate: true, height: "small" };
+  modelBytes.load.mockResolvedValueOnce(new ArrayBuffer(12));
+  const view = await mount(createElement(SurfaceContent, { surface: composedSurface([model]) }));
+  onTestFinished(view.unmount);
+  await vi.waitFor(() => expect(view.container.querySelector('[role="img"][aria-label="Sample chair"]')).not.toBeNull());
+  const viewer = view.container.querySelector('[role="img"]')!;
+  expect([viewer.getAttribute("data-bytes"), viewer.getAttribute("data-rotate"), viewer.getAttribute("data-height")]).toEqual(["12", "true", "192"]);
+  expect(modelBytes.load).toHaveBeenCalledWith(artifactId, expect.any(AbortSignal));
+
+  modelBytes.load.mockResolvedValueOnce(undefined);
+  const missing = await mount(createElement(SurfaceContent, { surface: composedSurface([{ ...model, artifactId: crypto.randomUUID() }]) }));
+  onTestFinished(missing.unmount);
+  await vi.waitFor(() => expect(missing.container.textContent).toContain("Could not load this media"));
+  expect(missing.container.textContent).toContain("Sample chair");
 });

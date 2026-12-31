@@ -25,6 +25,14 @@ export async function loadPageMedia(ids: readonly string[], signal: AbortSignal)
   return Object.fromEntries(entries.flat());
 }
 
+/** Bytes of a binary glTF artifact for the 3D viewer, or undefined when it is missing or not a model. */
+export async function loadModelArtifact(id: string, signal: AbortSignal): Promise<ArrayBuffer | undefined> {
+  const response = await apiFetch(contentPath(id), { signal, redirect: "error" });
+  if (response.ok && isInlineArtifactMedia(response.headers.get("content-type") ?? "", "model")) return response.arrayBuffer();
+  await response.body?.cancel();
+  return undefined;
+}
+
 /** One page of the file library, newest first. */
 export async function listLibraryFiles(input: { cursor?: string; botId?: string; madeByBots: boolean }) {
   const query = new URLSearchParams({ madeByBots: String(input.madeByBots) });

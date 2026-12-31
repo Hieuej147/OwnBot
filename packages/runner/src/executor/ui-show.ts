@@ -58,6 +58,7 @@ function mediaFields(input: UiShowInput): MediaField[] {
         break;
       case "Video": add(component, "video", path); break;
       case "AudioPlayer": add(component, "audio", path); break;
+      case "Model3D": add(component, "model", path); break;
       case "Table":
         component.data.items.forEach(({ image }, index) => addImage(image, [...path, "data", "items", index, "image"]));
         break;

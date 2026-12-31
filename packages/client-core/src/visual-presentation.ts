@@ -5,7 +5,7 @@ export const htmlVisualHeight = 320;
 
 const templateHeights: Record<string, number> = {
   comparison: 176, chart: 300, stats: 144, itinerary: 192, flow: 220, ImageGallery: 240,
-  RadioCards: 220, Accordion: 186, Carousel: 220, Timeline: 192, ProgressRing: 160, Table: 176,
+  RadioCards: 220, Accordion: 186, Carousel: 220, Timeline: 192, ProgressRing: 160, Table: 176, Model3D: 288,
 };
 
 export function visualPlaceholderHeight(template?: string, html = false) {

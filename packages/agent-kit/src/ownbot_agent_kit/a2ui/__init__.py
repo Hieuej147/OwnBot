@@ -32,6 +32,7 @@ _REQUIRED_PROPS = {
     "Avatar": ("name", "size", "shape"), "AvatarGroup": ("items", "max"), "Timeline": ("items", "orientation"),
     "ProgressRing": ("label", "value", "size"), "Countdown": ("target", "format"), "Quote": ("text",),
     "Callout": ("text",), "TagGroup": ("tags",), "Breadcrumb": ("items",), "Menu": ("items",),
+    "Model3D": ("alt",),
 }
 _CATALOG = {"components": {name: {"required": props} for name, props in _REQUIRED_PROPS.items()}}
 _COMPONENT_REF = {"format": "componentRef"}

@@ -121,6 +121,20 @@ function PlaybackMedia({ component }: { component: Extract<A2uiRenderNode["compo
   </View>;
 }
 
+/** The app has no WebGL view yet, so a 3D model shows its description and source; the web client renders it. */
+function Model3DCard({ component }: { component: Extract<A2uiRenderNode["component"], { component: "Model3D" }> }) {
+  const { resolutions } = useVisualMedia();
+  const { source } = a2uiMediaSource(resolutions, "model", component);
+  return <View className="gap-1 rounded-md border border-border p-3">
+    <View className="flex-row items-center gap-2">
+      <Icon name="package" size={18} className="text-muted-foreground" />
+      <Text className="font-semibold text-foreground">{component.alt || "3D model"}</Text>
+    </View>
+    <Text className="text-muted-foreground">Open this chat on the web to view and rotate the 3D model.</Text>
+    {source && <WebLink label="Open model" url={source.url} />}
+  </View>;
+}
+
 type Props = { node: A2uiRenderNode; webUrl: string };
 
 function PagedNodes({ node, webUrl }: Props) {
@@ -276,6 +290,8 @@ export function A2uiNode({ node, webUrl }: Props) {
     case "Video":
     case "AudioPlayer":
       return <PlaybackMedia component={component} />;
+    case "Model3D":
+      return <Model3DCard component={component} />;
     case "Icon":
       return <CatalogIcon name={component.name} color={component.color} size={20} />;
     case "Tabs":
