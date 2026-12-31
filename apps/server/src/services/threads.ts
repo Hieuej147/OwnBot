@@ -46,7 +46,7 @@ import {
   updateThreadReadState,
   withIdleChatContext,
 } from "@ownbot/db";
-import { activeRunSource } from "./run-source.ts";
+import { activeRunDetails } from "./run-source.ts";
 import { approvalInterrupt } from "@ownbot/runner/agui/interrupts.ts";
 import { toWireEvent } from "@ownbot/runner/agui/event-log.ts";
 import { admitRun, wakeCommittedInteractiveRun } from "@ownbot/runner/executor/admit-run.ts";
@@ -414,8 +414,8 @@ export function createThreadService({ db, runRequests, artifacts }: {
       let activeRun: NonNullable<ThreadHistoryResponse["activeRun"]> | null = null;
       if (query.scope === "current" && history.runId) {
         const scope = { threadId, userId, runId: history.runId };
-        const [startSeq, source] = await Promise.all([runStartSeq(db, scope), activeRunSource(db, scope)]);
-        activeRun = { runId: scope.runId, startSeq, ...(source && { source }) };
+        const [startSeq, { source, startedAt }] = await Promise.all([runStartSeq(db, scope), activeRunDetails(db, scope)]);
+        activeRun = { runId: scope.runId, startSeq, ...(source && { source }), ...(startedAt && { startedAt: startedAt.toISOString() }) };
       }
       const assembled = assembleThreadHistory(history, counts, open, expired, activeRun, query);
       let readTarget = readState?.readTarget;

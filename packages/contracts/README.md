@@ -59,7 +59,7 @@ Run streams may include a `CUSTOM` event named `ownbot.provider_retry` with a va
 text, reasoning, tool, or terminal frames clear the status for that run.
 
 Current thread history can include `routineThread: true` for a chat used by a routine.
-An active run can include `activeRun.source` of `routine` or `handoff` for its chat status.
+An active run can include `activeRun.source` of `routine` or `handoff` for its chat status, and `activeRun.startedAt`, the ISO time the host created the run, so a status timer keeps its count when the chat is shown again.
 
 | Method and path | Contract |
 | --- | --- |

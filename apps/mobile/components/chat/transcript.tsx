@@ -2,7 +2,7 @@ import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { ThreadMessage, ThreadRuntime } from "@assistant-ui/react-native";
 import type { BotMailboxEntry, ThreadHistoryResponse } from "@ownbot/contracts";
 import {
-  chatBranch, chatBranchHead, chatSiblingVersions, getRunCompletion, contextMarkersByMessage, createRunStatusClock,
+  chatBranch, chatBranchHead, chatSiblingVersions, getRunCompletion, activeRunStartedAt, contextMarkersByMessage, createRunStatusClock,
   providerRetryLabel, runActivityParts, runStatus, subscribeProviderRetry, subscribeRunCompletion, taskReportsByMessage, type toThreadMessages,
   type AvatarMotionState,
 } from "@ownbot/client-core";
@@ -84,7 +84,8 @@ export const Transcript = memo(function Transcript({ thread, threadId, runId, de
   const [clock] = useState(createRunStatusClock);
   const { startedAt, streaming } = useSyncExternalStore(clock.subscribe, clock.getSnapshot);
   useLayoutEffect(() => () => clock.reset(), [clock]);
-  useLayoutEffect(() => clock.update(running, threadId, activity.text), [activity.text, clock, running, threadId]);
+  const hostStartedAt = running ? activeRunStartedAt(history?.activeRun, runId) : undefined;
+  useLayoutEffect(() => clock.update(running, threadId, activity.text, hostStartedAt), [activity.text, clock, hostStartedAt, running, threadId]);
   const { container, measure, register, toolInView } = useToolVisibility(activity.active?.toolCallId);
   const toolViewport = useMemo(() => ({ register, measure }), [register, measure]);
   const completed = useSyncExternalStore(subscribeRunCompletion, () => getRunCompletion(threadId));

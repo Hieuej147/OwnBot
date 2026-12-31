@@ -17,11 +17,11 @@ export default function ThreadActivity({ bot, waitingApproval = false, threadId,
   still?: boolean;
 }) {
   const threadKey = useAuiState((state) => state.threadListItem.id);
-  const { running, activity, retry, source, workerNotice } = useLiveRun(threadId, waitingApproval);
+  const { running, activity, retry, source, startedAt: hostStartedAt, workerNotice } = useLiveRun(threadId, waitingApproval);
   const [clock] = useState(createRunStatusClock);
   const { startedAt, streaming } = useSyncExternalStore(clock.subscribe, clock.getSnapshot, clock.getSnapshot);
   useLayoutEffect(() => () => clock.reset(), [clock]);
-  useLayoutEffect(() => clock.update(running, threadKey, activity.text), [activity.text, clock, running, threadKey]);
+  useLayoutEffect(() => clock.update(running, threadKey, activity.text, hostStartedAt), [activity.text, clock, hostStartedAt, running, threadKey]);
   const terminal = completed?.playing || failed ? runStatus(activity, { outcome: failed ? "failed" : "completed" }) : undefined;
   if (terminal?.motion === "failed") return null;
   if (terminal) return <BotLine key={completed?.runId} bot={bot} status={terminal} />;

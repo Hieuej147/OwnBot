@@ -78,6 +78,8 @@ export const ThreadHistoryActiveRunSchema = z.object({
   runId: z.string(),
   startSeq: z.number(),
   source: RunActivitySourceSchema.optional(),
+  /** When the host created the run, so a status timer keeps its count when the chat is shown again. */
+  startedAt: z.string().datetime().optional(),
 });
 
 /** One persisted message row returned by GET /api/threads/:id/messages. */

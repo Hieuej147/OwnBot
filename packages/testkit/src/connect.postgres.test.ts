@@ -1,7 +1,7 @@
 import { type ScriptedTurns, type ScriptedStep, scriptTurns } from "../fixtures/scripted-turns.ts";
 import type { BaseEvent } from "@ag-ui/core";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
-import { deleteUsersByIds, loadThreadEvents, maxThreadSeq } from "@ownbot/db";
+import { deleteUsersByIds, getRunForThreadUser, loadThreadEvents, maxThreadSeq } from "@ownbot/db";
 import { framesOf as framedRuntime } from "@ownbot/runner/executor/internal-runtime.ts";
 import {
   type AgentHarness,
@@ -186,9 +186,11 @@ describe.skipIf(!enabled)("connect to a thread (Postgres)", () => {
     const listed = (await (await getMessages(harness.app, { userId, threadId })).json()) as {
       messages: Array<{ id: string; role: string; content: string }>;
       headId: string;
-      activeRun: { runId: string; startSeq: number } | null;
+      activeRun: { runId: string; startSeq: number; startedAt?: string } | null;
     };
-    expect(listed.activeRun).toEqual({ runId, startSeq: before + 1 });
+    // The run's creation time lets a status timer keep its count when the chat is shown again.
+    const run = await getRunForThreadUser(harness.db, { userId, threadId, runId });
+    expect(listed.activeRun).toEqual({ runId, startSeq: before + 1, startedAt: run!.createdAt.toISOString() });
     expect(listed.messages.map((m) => [m.role, m.content])).toEqual([
       ["user", "câu 1"],
       ["assistant", "một"],

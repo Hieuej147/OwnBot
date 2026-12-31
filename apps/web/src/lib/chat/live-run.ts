@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import { useQuery } from "@tanstack/react-query";
-import { providerRetryLabel, subscribeProviderRetry, workerWaitingNotice } from "@ownbot/client-core";
+import { activeRunStartedAt, providerRetryLabel, subscribeProviderRetry, workerWaitingNotice } from "@ownbot/client-core";
 import type { RunActivitySource } from "@ownbot/contracts";
 import { workerStatus } from "../../api/notifications";
 import { useChatHistory } from "../threads/queries";
@@ -10,7 +10,8 @@ import { threadActivityParts } from "./thread-activity";
 
 /**
  * What the open chat's run is doing: its parts, a provider retry, a wait for a worker, and where it
- * comes from. The status line and the bot's avatars read the same inputs, so they show one motion.
+ * comes from, and when the host started it. The status line and the bot's avatars read the same
+ * inputs, so they show one motion.
  */
 export function useLiveRun(threadId: string | undefined, liveApproval: boolean) {
   const running = useAuiState((state) => state.thread.isRunning);
@@ -25,5 +26,6 @@ export function useLiveRun(threadId: string | undefined, liveApproval: boolean) 
     queryKey: ["worker-status"], queryFn: workerStatus, refetchInterval: 5_000, retry: false,
     enabled: running && !activity.hasParts && !activity.waiting && !retry,
   });
-  return { running, activity, retry, source, workerNotice: running ? workerWaitingNotice(worker.data) : undefined };
+  const startedAt = running ? activeRunStartedAt(data?.activeRun, activeRun) : undefined;
+  return { running, activity, retry, source, startedAt, workerNotice: running ? workerWaitingNotice(worker.data) : undefined };
 }
