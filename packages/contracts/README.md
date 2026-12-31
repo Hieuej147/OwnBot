@@ -71,7 +71,7 @@ An active run can include `activeRun.source` of `routine` or `handoff` for its c
 | `GET /api/desktop-session/expired` | Plain-text sign-in expiry page (410). |
 | `GET /api/bots`, `GET /api/bots/:id` | `BotsResponseSchema`, `BotResponseSchema`. `workspaceOwned` identifies bots owned by the signed-in person. The overview includes their `unreadChats` count for each bot. |
 | `GET /api/connections/catalog?botId=<bot-id>` | `BotConnectionCatalogSchema` lists catalog logos for the actor's active connections granted to that bot. |
-| `POST /api/remote-agents/test` | Send `RemoteAgentTestBodySchema` and parse `RemoteAgentTestResultSchema`. A successful response includes observed event types and may include sanitized display metadata in `identity`. |
+| `POST /api/remote-agents/test` | Send `RemoteAgentTestBodySchema` and parse `RemoteAgentTestResultSchema`. A successful response includes observed event types and may include the agent's `identity`: a plain-text `name` (at most 100 characters) and `description` (at most 1,000), with no control or bidirectional characters. To create an external agent bot, send that name and description in `POST /api/bots`, or use `remoteAgentProfile` from `@ownbot/client-core` for the `Agent at <host>` name when none is reported. |
 | `GET /api/bots/:botId/threads`, `POST /api/bots/:botId/threads` | `ThreadsResponseSchema`, or `CreateThreadBodySchema` and `ThreadResponseSchema`. |
 | `GET /api/threads`, `GET /api/threads/:id`, `GET /api/threads/:id/messages` | `ThreadPageSchema`, `ThreadResponseSchema`, and the history contracts in [thread-history.ts](src/thread-history.ts). |
 | `POST /api/threads/:id/read-state` | Send `ThreadReadStateBodySchema` and parse `ThreadReadPositionSchema`. |
