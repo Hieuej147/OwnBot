@@ -82,7 +82,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("governed file attachments 
   function assertDelivered(attachment: Attachment, botId: string, prompt: string) {
     const path = `attachments/${attachment.artifactId.slice(0, 8)}/${name}`;
     expect(Buffer.from(provider.binaryFiles(botId).get(path)!)).toEqual(bytes);
-    expect(prompt).toContain(`${name}" (text/markdown, ${bytes.length} bytes), copied to "${path}"`);
+    // The artifact ID lets the bot show the file in a visual (Image, Video, Model3D) without guessing.
+    expect(prompt).toContain(`${name}" (text/markdown, ${bytes.length} bytes, artifactId ${attachment.artifactId}), copied to "${path}"`);
   }
 
   // Under "rules" only the default rules allow the copy into the recipient's computer.

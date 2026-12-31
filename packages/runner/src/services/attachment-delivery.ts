@@ -107,8 +107,9 @@ export async function describeIncomingAttachments(
   deps: { db: Db; storage?: AttachmentStorage; gateway: ActionGateway; scope: ActionScope & { threadId: string; runId: string }; signal: AbortSignal; computer?: AttachmentComputer }
     | { shareFiles: boolean; sentParts: ReadonlySet<string> },
 ): Promise<string> {
-  const describe = ({ name, mediaType, sizeBytes }: Attachment, status: string) =>
-    `- ${JSON.stringify(name)} (${mediaType}, ${sizeBytes} bytes), ${status}`;
+  // The artifact ID lets the bot show the file in a visual (Image, Video, Model3D); ui_show checks the person owns it.
+  const describe = ({ artifactId, name, mediaType, sizeBytes }: Attachment, status: string) =>
+    `- ${JSON.stringify(name)} (${mediaType}, ${sizeBytes} bytes, artifactId ${artifactId}), ${status}`;
   if ("shareFiles" in deps) {
     const unavailable = deps.shareFiles
       ? "could not be delivered: the file is unavailable or exceeds the agent’s transfer limit"
