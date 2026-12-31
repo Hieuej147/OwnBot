@@ -94,7 +94,7 @@ When a bot shows an HTTPS file in Image, Video, AudioPlayer, a gallery, or anoth
 
 Supported YouTube and Vimeo links use the Video embed player, which connects to the embed provider from the viewer’s device.
 
-With **Remote files in pages** enabled, `html_render` pages can load HTTPS media and CDN libraries, fetch HTTPS endpoints that permit the page through CORS, embed HTTPS iframes, and submit forms to HTTPS destinations. For example, load three.js to draw a WebGL scene or Leaflet to display a map. The viewer's device makes these requests. The page runs in a null-origin sandbox and inherits the chat theme. Keep credentials out of page source and forms.
+With **Remote files in pages** enabled, `html_render` pages can load HTTPS media and CDN libraries, fetch HTTPS endpoints that permit the page through CORS, embed HTTPS iframes, and submit forms to HTTPS destinations. For example, load three.js to draw a WebGL scene or Leaflet to display a map. The viewer's device makes these requests. The page runs in a null-origin sandbox and inherits the chat theme. Embedded iframes inherit that sandbox, so YouTube and Vimeo players stay blank; show them with a `ui_show` Video block instead. Keep credentials out of page source and forms.
 
 Clicking an HTTP(S) link opens a new tab on web or the system browser on mobile. When the setting is off, inline styles and scripts can still render the page and use its authorized artifact media.
 

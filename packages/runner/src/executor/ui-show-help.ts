@@ -255,7 +255,7 @@ export const uiShowHelp = {
     ] satisfies A2uiComposition[],
   },
   htmlRender: {
-    guidance: "HTML pages and Custom blocks inherit the live chat theme. Your CSS takes precedence. With Remote files in pages enabled, use HTTPS fetch with CORS, HTTPS iframes and form actions, and CDN libraries such as three.js for WebGL scenes or Leaflet for maps. Use HTTP(S) anchors for external links. Keep credentials out of the HTML. In a click handler, ownbot.suggestReply(text) can fill and focus an empty composer (1–2000 characters, once per second). The person sends the draft. To replace a page in this thread, add replace: {surfaceId, expectedRevision} to html_render using its latest receipt.",
+    guidance: "HTML pages and Custom blocks inherit the live chat theme. Your CSS takes precedence. With Remote files in pages enabled, use HTTPS fetch with CORS, HTTPS iframes and form actions, and CDN libraries such as three.js for WebGL scenes or Leaflet for maps. YouTube and Vimeo players do not play inside html_render pages; show them with a ui_show Video block. Use HTTP(S) anchors for external links. Keep credentials out of the HTML. In a click handler, ownbot.suggestReply(text) can fill and focus an empty composer (1–2000 characters, once per second). The person sends the draft. To replace a page in this thread, add replace: {surfaceId, expectedRevision} to html_render using its latest receipt.",
     example: { title: "Next step", summary: "You can ask for a breakdown.",
       html: `<button type="button" onclick="ownbot.suggestReply('Show the breakdown.')">Ask for a breakdown</button>` },
   },

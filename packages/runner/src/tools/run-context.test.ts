@@ -7,6 +7,7 @@ import { decideAction } from "@ownbot/core";
 import { defineTool } from "./define-tool.ts";
 import { createToolRegistry, runTools } from "./governed.ts";
 import { cliToolInstructions } from "./cli-instructions.ts";
+import { uiShowHelp } from "../executor/ui-show-help.ts";
 import type { ToolRegistry } from "./types.ts";
 
 test("built-in parameter guidance appears in provider JSON Schema with its existing requirements", () => {
@@ -265,6 +266,13 @@ test.each(ProviderIdSchema.options)("%s chooses visuals based on usefulness and 
   expect(instructions).toContain("Use text for short facts");
   expect(instructions).toContain("Default to one main visual");
   expect(instructions).not.toContain("three or more");
+});
+
+test.each(ProviderIdSchema.options)("%s shows YouTube and Vimeo with a Video block, not inside a page", (provider) => {
+  // A page runs in an opaque-origin sandbox: a nested YouTube player inherits it, sends no Referer and stays black.
+  const advice = "YouTube and Vimeo players do not play inside html_render pages; show them with a ui_show Video block.";
+  expect(cliToolInstructions(provider, [{ name: HTML_RENDER_TOOL }])).toContain(advice);
+  expect(uiShowHelp.htmlRender.guidance).toContain(advice);
 });
 
 test.each(ProviderIdSchema.options)("%s prefers the catalog and gets a Markdown fallback without visual tools", (provider) => {
