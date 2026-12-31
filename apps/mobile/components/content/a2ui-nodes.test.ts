@@ -8,12 +8,15 @@ import { WebLink } from "./primitives";
 import { VideoPlayer } from "./video-player";
 
 const media = vi.hoisted(() => ({ resolutions: [] as A2uiMediaResolution[], preview: false }));
-vi.mock("./visual-scope", () => ({ useVisualMedia: () => media }));
+vi.mock("./visual-scope", () => ({ useVisualMedia: () => media, useVisualScope: () => ({}) }));
 vi.mock("./artifact-player", () => ({ ArtifactPlayer: () => null }));
-vi.mock("react-native", () => ({ Image: "Image", Pressable: "Pressable", ScrollView: "ScrollView", Text: "Text", View: "View" }));
+vi.mock("react-native", () => ({ Image: "Image", Pressable: "Pressable", ScrollView: "ScrollView", Text: "Text", View: "View", Modal: "Modal", useWindowDimensions: () => ({ width: 400, height: 800 }) }));
 vi.mock("../shared/icon", () => ({ Icon: () => null }));
 vi.mock("./a2ui-blocks", () => ({ Media: () => null, MediaPlaceholder: () => null, CatalogBlock: () => null }));
 vi.mock("./a2ui-form", () => ({}));
+vi.mock("./a2ui-controls", () => ({}));
+vi.mock("../../lib/appearance/theme", () => ({ useTheme: () => ({ colors: {} }) }));
+vi.mock("../shared/button", () => ({ Button: () => null }));
 const drafts = vi.hoisted(() => vi.fn());
 vi.mock("./html-view", () => ({ useDraftReply: () => drafts }));
 vi.mock("./primitives", () => ({ WebLink: () => null }));

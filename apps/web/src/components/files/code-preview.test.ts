@@ -1,4 +1,5 @@
 import { createElement } from "react";
+import { HTML_PAGE_SANDBOX } from "@ownbot/client-core";
 import { afterEach, expect, test, vi } from "vitest";
 import { fileCodeLanguage, prettyJson } from "../../lib/files/code-preview";
 import { loadHighlighter } from "../../lib/highlighter";
@@ -63,7 +64,7 @@ test("shows HTML as source and passes preview to the existing inert sandbox", as
   await click(button(container, "Preview"));
   const frame = container.querySelector("iframe")!;
   expect(frame.getAttribute("src")).toMatch(/^\/html-page-viewer\.html#/);
-  expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(frame.getAttribute("sandbox")).toBe(HTML_PAGE_SANDBOX);
   expect(frame.hasAttribute("inert")).toBe(true);
   const post = vi.spyOn(frame.contentWindow!, "postMessage");
   await settled(() => frame.dispatchEvent(new window.Event("load")));
