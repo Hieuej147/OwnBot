@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { HTML_PAGE_SANDBOX } from "@ownbot/client-core";
 import { A2uiActionRequestSchema } from "@ownbot/contracts";
 import { RELEASE_CHAT_QUEUE_TURN, RICH_UI_PROMPT, RICH_UI_TEXT, STREAM_RICH_UI_PROMPT } from "./environment.ts";
 import { chat, expectReady, openSeededBot, sendMessage, updateShownVisual } from "./helpers.ts";
@@ -157,7 +158,7 @@ test("streams a sandboxed page across reconnect and hands it over to the final p
   await composer.press("Enter");
   const final = conversation.getByRole("region", { name: `Page made by ${bot.name}`, exact: true });
   const viewer = final.frameLocator("iframe");
-  await expect(viewer.locator("iframe")).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(viewer.locator("iframe")).toHaveAttribute("sandbox", HTML_PAGE_SANDBOX);
   await expect(viewer.frameLocator("iframe").getByRole("heading", { name: "Second section" })).toBeVisible();
   await expect(viewer.frameLocator("iframe").locator("#bridge")).toHaveText("function");
   await expect(conversation.getByText(HTML_PAGE_REPLY, { exact: true })).toBeVisible();
