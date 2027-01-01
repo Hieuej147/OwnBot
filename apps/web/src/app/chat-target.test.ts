@@ -44,4 +44,9 @@ describe("chatTarget", () => {
     expect(stored).toMatchObject({ status: "ready", bot: { id: "other" }, threadId: "t9" });
     expect(stored.status === "ready" && fresh.status === "ready" && stored.session === fresh.session).toBe(true);
   });
+
+  test("a stored chat with an adopted session still shows the missing view after removal", () => {
+    expect(chatTarget({ ...base, chat: { kind: "thread", threadId: "t9" },
+      adopted: { botId: "other", session: "new:k1" }, lookup: "missing" })).toEqual({ status: "missing" });
+  });
 });

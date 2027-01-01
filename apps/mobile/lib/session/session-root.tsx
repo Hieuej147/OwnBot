@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useMemo, useState, useSyncExterna
 import { createChangeFeed, type ChangeFeed } from "../api/changes";
 import { startChatCatchup } from "../inbox/chat-catchup";
 import { useForeground } from "../api/use-foreground";
-import { changeInvalidations } from "./change-invalidations";
+import { changeInvalidations, subscribeToBotApprovalExpiry } from "./change-invalidations";
 import { applyReadChange } from "./read-changes";
 import { clearSavedChats, savedChatsFor } from "../saved/files";
 import type { SavedChats } from "../saved/saved-chats";
@@ -91,6 +91,7 @@ export function SessionRoot({ children }: { children: ReactNode }) {
     const closing = new AbortController();
     const signal = AbortSignal.any([active, services.lifetime, closing.signal]);
     startChatCatchup(client, services.saved, services.changes, request, signal);
+    subscribeToBotApprovalExpiry(client, signal);
     services.changes.start(request, signal);
     return () => closing.abort();
   }, [active, client, request, services]);

@@ -9,7 +9,10 @@ import { hostEmpty, hostJson, jsonInit } from "../api/json";
 export const mobileBotsKey = ["mobile", "bots"] as const;
 export const mobileChatsKey = ["mobile", "chats"] as const;
 
-const inboxBotSchema = BotOverviewSchema.pick({ id: true, name: true, avatar: true, color: true, activity: true, archivedAt: true, pinned: true, unreadChats: true })
+const inboxBotSchema = BotOverviewSchema.pick({
+  id: true, name: true, avatar: true, color: true, activity: true, archivedAt: true, pinned: true, unreadChats: true,
+  pendingApprovalsExpireAt: true,
+})
   .extend({
     id: BotIdSchema,
     // Older saved inboxes omit these fields. Retain only the runtime kind in inbox data.

@@ -59,21 +59,25 @@ export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus,
   const { saved, lifetime, changes } = useSessionServices();
   // The saved copy draws on the first frame; the queued read below replaces it with the checked copy.
   const [cached, setCached] = useState<Awaited<ReturnType<SavedChats["readChat"]>>>(() => saved.peekChat(id));
-  const chat = useQuery({ queryKey: ["mobile", "chat", id], enabled: focused && !!foreground,
+  const chat = useQuery<ThreadRecord | null>({ queryKey: ["mobile", "chat", id], enabled: focused && !!foreground,
     queryFn: ({ signal }) => {
       if (!foreground) throw new DOMException("The app is in the background.", "AbortError");
       return getChat(foregroundRequest(request, foreground), id, signal);
     }, staleTime: Infinity });
   const { refetch } = chat;
-  const denied = chat.error instanceof HostResponseError && (chat.error.status === 404 || chat.error.status === 403);
+  const denied = chat.data === null || (chat.error instanceof HostResponseError && (chat.error.status === 404 || chat.error.status === 403));
 
   useEffect(() => {
+    if (denied) return;
     let mounted = true;
     void saved.readChat(id).then((value) => { if (mounted && !lifetime.aborted) setCached(value); });
     return () => { mounted = false; };
-  }, [id, lifetime, saved]);
+  }, [denied, id, lifetime, saved]);
   useEffect(() => {
-    if (denied) void saved.removeChat(id);
+    if (denied) {
+      setCached(undefined);
+      void saved.removeChat(id);
+    }
   }, [denied, id, saved]);
   useEffect(() => {
     if (!focused || !foreground) return;
@@ -101,7 +105,7 @@ export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus,
         taskWaitingStatus={taskWaitingStatus} taskFailure={taskFailure} beforeComposer={beforeComposer} targetMessage={targetMessage} /> : <>
         <ScreenHeader title={task?.title ?? "Chat"} subtitle={taskSubtitle} back={back} />
         {taskWaitingStatus}
-        {chat.isError ? <View className="gap-2 px-4 py-2">
+        {denied || chat.isError ? <View className="gap-2 px-4 py-2">
           <Text accessibilityRole="alert" className="text-destructive">
             {denied ? "Chat not found." : "Could not open the chat. Check your connection and try again."}
           </Text>

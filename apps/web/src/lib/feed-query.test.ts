@@ -7,15 +7,18 @@ import { ChangeFeedReady } from "./feed-query";
 import { useTask } from "./tasks/queries";
 import { useSecretRequests } from "./governance/vault-queries";
 import { useInvitations } from "./people/queries";
+import { useUserComputers } from "./auth/user-computers";
 
 const { readTask } = vi.hoisted(() => ({ readTask: vi.fn(async () => ({})) }));
 vi.mock("../api/tasks", () => ({ readTask }));
-const { getSecretRequests, listInvitations } = vi.hoisted(() => ({
+const { getSecretRequests, listInvitations, listUserComputers } = vi.hoisted(() => ({
   getSecretRequests: vi.fn(async () => []),
   listInvitations: vi.fn(async () => [{ id: "invitation" }]),
+  listUserComputers: vi.fn(async () => []),
 }));
 vi.mock("../api/vault", () => ({ getSecretRequests }));
 vi.mock("./people/management", () => ({ listInvitations, revokeInvitation: vi.fn() }));
+vi.mock("../api/user-computers", () => ({ listUserComputers, removeUserComputer: vi.fn() }));
 
 test.each([0, 0.5, 1])("task detail polls only while the feed is down and the tab is visible (sample %s)", async (sample) => {
   vi.useFakeTimers();
@@ -63,9 +66,10 @@ test.each([0, 0.5, 1])("task detail polls only while the feed is down and the ta
   }
 });
 
-test("vault requests and invitations keep polling only in the foreground", async () => {
+test("vault requests, invitations and user computers poll only during a foreground outage", async () => {
   vi.useFakeTimers();
   environmentManager.setIsServer(() => false);
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
   const dom = new JSDOM("<!doctype html><body></body>", { pretendToBeVisual: true });
   vi.stubGlobal("window", dom.window);
   vi.stubGlobal("document", dom.window.document);
@@ -75,23 +79,32 @@ test("vault requests and invitations keep polling only in the foreground", async
   function Screen() {
     useSecretRequests();
     useInvitations();
+    useUserComputers("user");
     return null;
   }
   const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const render = (ready: boolean) => act(async () => root.render(createElement(QueryClientProvider, { client },
+    createElement(ChangeFeedReady, { value: ready }, createElement(Screen)))));
+  const reads = [getSecretRequests, listInvitations, listUserComputers];
   try {
-    await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Screen))));
-    await advance(5_000);
-    expect(getSecretRequests).toHaveBeenCalledTimes(2);
-    expect(listInvitations).toHaveBeenCalledTimes(2);
+    for (const read of reads) read.mockClear();
+    await render(true);
+    await advance(60_000);
+    for (const read of reads) expect(read).toHaveBeenCalledOnce();
+    await render(false);
+    await advance(59_999);
+    for (const read of reads) expect(read).toHaveBeenCalledOnce();
+    await advance(1);
+    for (const read of reads) expect(read).toHaveBeenCalledTimes(2);
     focusManager.setFocused(false);
     await advance(60_000);
-    expect(getSecretRequests).toHaveBeenCalledTimes(2);
-    expect(listInvitations).toHaveBeenCalledTimes(2);
+    for (const read of reads) expect(read).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => root.unmount());
     client.clear();
     focusManager.setFocused(undefined);
     environmentManager.setIsServer(() => typeof window === "undefined");
+    random.mockRestore();
     dom.window.close();
     vi.unstubAllGlobals();
     vi.useRealTimers();

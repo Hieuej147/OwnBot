@@ -20,7 +20,9 @@ export function recentBotActivity<T extends { activity: BotRunActivity }>(
     const chats = activity.chats.map((chat) => {
       // Older hosts give us a failure kind without the finish time. Keep the first receipt time
       // for that run, even if a later snapshot repeats the same failure.
-      const seen = observedFailures.get(chat.runId) ?? receivedAt;
+      // The host's finish time, but never later than receipt, so a client clock behind the host cannot stretch it.
+      const reported = chat.failedAt ? Math.min(Date.parse(chat.failedAt), receivedAt) : Number.NaN;
+      const seen = Number.isFinite(reported) ? reported : observedFailures.get(chat.runId) ?? receivedAt;
       if (chat.failure) failures.set(chat.runId, seen);
       const failure = chat.failure && recent(seen) ? chat.failure : null;
       const completedAt = chat.completedAt && recent(Date.parse(chat.completedAt)) ? chat.completedAt : null;

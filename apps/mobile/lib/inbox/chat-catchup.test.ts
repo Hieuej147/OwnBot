@@ -1,9 +1,10 @@
 import { QueryClient } from "@tanstack/react-query";
+import type { ChatPages } from "@ownbot/client-core";
 import type { ThreadRecord } from "@ownbot/contracts";
 import { expect, test, vi } from "vitest";
 import { createChangeFeed } from "../api/changes";
 import type { HostRequest } from "../api/host";
-import { createSavedChats } from "../saved/saved-chats";
+import { createSavedChats, type SavedFiles } from "../saved/saved-chats";
 import { CATCHUP_HISTORIES, catchUpChats, copyChangedHistories, mergeChatPages, startChatCatchup } from "./chat-catchup";
 import { mobileChatsKey } from "./inbox";
 
@@ -45,20 +46,22 @@ test("ready after resume uses the retained server watermark", async () => {
   }
 });
 
-test("uses the same lower bound on every delta page and merges upserts and archives", async () => {
+test("uses the same lower bound on every delta page and merges upserts, archives and removals", async () => {
   const changed = { ...thread(1), title: "Updated title" };
   const archived = thread(2, next);
   const unchanged = thread(3);
   const added = thread(4);
+  const removedChat = thread(5);
   const clientSignal = new AbortController().signal;
   const request = vi.fn<HostRequest>()
     .mockResolvedValueOnce(Response.json({ threads: [added], nextCursor: added.id, syncedAt: next }))
-    .mockResolvedValueOnce(Response.json({ threads: [changed, archived], nextCursor: null, syncedAt: "2026-12-22T12:02:00Z" }));
-  const apply = vi.fn(async (rows: ReadonlyMap<string, ThreadRecord>, syncedAt: string) => {
+    .mockResolvedValueOnce(Response.json({ threads: [changed, archived], removed: [removedChat.id], nextCursor: null, syncedAt: "2026-12-22T12:02:00Z" }));
+  const apply = vi.fn<Parameters<typeof catchUpChats>[3]>(async (rows, syncedAt, _watermark, removed) => {
     const old = {
-      pages: [{ threads: [changed, archived, unchanged], nextCursor: unchanged.id }], pageParams: [undefined],
+      pages: [{ threads: [changed, archived, unchanged, removedChat], nextCursor: unchanged.id }], pageParams: [undefined],
     };
-    expect(mergeChatPages(old, rows, syncedAt).pages[0]).toEqual({
+    expect(removed).toEqual(new Set([removedChat.id]));
+    expect(mergeChatPages(old, rows, syncedAt, removed).pages[0]).toEqual({
       threads: [added, changed, unchanged], syncedAt: next, nextCursor: unchanged.id,
     });
   });
@@ -70,6 +73,50 @@ test("uses the same lower bound on every delta page and merges upserts and archi
   ]);
   expect(apply).toHaveBeenCalledOnce();
   expect(fallback).not.toHaveBeenCalled();
+});
+
+test("a live removal-only delta updates the open chat, inbox pages and saved copies", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const foreground = new AbortController();
+  const changes = createChangeFeed();
+  const files = new Map<string, Uint8Array>();
+  const backend: SavedFiles = {
+    list: () => [...files].map(([name, bytes]) => ({ name, size: bytes.length })),
+    read: async (name) => new TextDecoder().decode(files.get(name)),
+    write: async (name, bytes) => { files.set(name, bytes); },
+    rename: (from, to) => { files.set(to, files.get(from)!); files.delete(from); },
+    remove: (name) => { files.delete(name); },
+  };
+  const saved = createSavedChats(backend, foreground.signal);
+  const baseline = new Date(Date.now() - 60_000).toISOString();
+  const syncedAt = new Date().toISOString();
+  const removed = thread(1);
+  const kept = thread(2);
+  const open = ["mobile", "chat", removed.id];
+  const request = vi.fn<HostRequest>(async () => Response.json({ threads: [], removed: [removed.id], nextCursor: null, syncedAt }));
+  try {
+    await saved.writeInbox({ threads: [removed, kept], bots: [], syncedAt: baseline });
+    await saved.writeChat(removed, { messages: [], headId: null });
+    client.setQueryData(open, removed);
+    client.setQueryData<ChatPages>(mobileChatsKey, { pages: [
+      { threads: [removed], nextCursor: removed.id, syncedAt: baseline },
+      { threads: [removed, kept], nextCursor: null },
+    ], pageParams: [undefined, removed.id] });
+    startChatCatchup(client, saved, changes, request, foreground.signal);
+    changes.publish({ topic: "thread", id: removed.id });
+    changes.publish({ topic: "bots" });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(request.mock.calls.map(([path]) => path)).toEqual([`/api/threads?changedSince=${encodeURIComponent(baseline)}`]);
+    expect(client.getQueryData(open)).toBeNull();
+    expect(client.getQueryData<ChatPages>(mobileChatsKey)?.pages.map(({ threads }) => threads)).toEqual([[], [kept]]);
+    expect(await saved.readInbox()).toMatchObject({ threads: [kept], syncedAt });
+    expect(await saved.readChat(removed.id)).toBeUndefined();
+  } finally {
+    foreground.abort();
+    client.clear();
+    vi.useRealTimers();
+  }
 });
 
 test.each([undefined, "2026-12-21T11:00:00Z", "invalid"])("falls back without a usable watermark (%s)", async (watermark) => {

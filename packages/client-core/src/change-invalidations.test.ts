@@ -4,21 +4,24 @@ import { queryKeys } from "./query-keys.js";
 import { taskKeys } from "./tasks.js";
 
 const id = "00000000-0000-4000-8000-000000000001";
-const keys = { bots: ["mobile", "bots"], chats: ["mobile", "chats"], refreshBotsOnRead: true, refreshVaultRequests: true };
+const keys = { bots: ["mobile", "bots"], refreshBotsOnRead: true, userComputers: ["user-computers"] };
 const position = { seq: 1, manualUnreadSeq: 0, unread: false };
-const approvals = [queryKeys.approvalInbox, queryKeys.vaultRequests];
+const settings = [queryKeys.hostInvitations, queryKeys.vaultRequests, keys.userComputers];
 const cases = [
   [{ topic: "tasks" }, [taskKeys.all]],
-  [{ topic: "bots" }, [keys.chats, keys.bots]],
-  [{ topic: "channel", id }, [queryKeys.channels, queryKeys.channel(id), ...approvals]],
+  [{ topic: "bots" }, [keys.bots]],
+  [{ topic: "channel", id }, [queryKeys.channels, queryKeys.channel(id), queryKeys.approvalInbox]],
   [{ topic: "computer-activity", id }, []],
-  [{ topic: "thread", id }, [queryKeys.routineCompletions, keys.chats, ...approvals]],
+  [{ topic: "thread", id }, [queryKeys.routineCompletions, queryKeys.approvalInbox]],
   [{ topic: "thread-read", id, position }, [keys.bots]],
   [{ topic: "channel-read", id, position: { seq: 1, readSeq: 1, unread: false } }, []],
-  [{ topic: "ready" }, [queryKeys.routineCompletions, keys.bots, taskKeys.all, queryKeys.channels, ...approvals]],
+  [{ topic: "invitations" }, [queryKeys.hostInvitations]],
+  [{ topic: "vault-requests" }, [queryKeys.vaultRequests]],
+  [{ topic: "user-computers" }, [keys.userComputers]],
+  [{ topic: "ready" }, [queryKeys.routineCompletions, keys.bots, taskKeys.all, queryKeys.channels, queryKeys.approvalInbox, ...settings]],
   [{ topic: "safety", connected: true }, []],
-  [{ topic: "safety", connected: false }, [keys.chats, keys.bots, taskKeys.all, ...approvals]],
-  [{ topic: "chat-sync-fallback" }, [keys.bots, taskKeys.all, ...approvals]],
+  [{ topic: "safety", connected: false }, [keys.bots, taskKeys.all, queryKeys.approvalInbox, ...settings]],
+  [{ topic: "chat-sync-fallback" }, [keys.bots, taskKeys.all, queryKeys.approvalInbox, ...settings]],
 ] satisfies [Parameters<typeof changeInvalidations>[0], readonly (readonly unknown[])[]][];
 
 test.each(cases)("maps the %j change", (change, expected) => {

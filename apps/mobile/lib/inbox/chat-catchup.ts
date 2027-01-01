@@ -1,6 +1,6 @@
 import { catchUpChatPages, mergeChatPages, type ChatPages } from "@ownbot/client-core";
 import type { ThreadRecord } from "@ownbot/contracts";
-import { infiniteQueryOptions, type QueryClient } from "@tanstack/react-query";
+import { infiniteQueryOptions, type QueryClient, type QueryFilters } from "@tanstack/react-query";
 import type { ChangeFeed } from "../api/changes";
 import type { HostRequest } from "../api/host";
 import { HostResponseError } from "../api/json";
@@ -86,14 +86,29 @@ export function startChatCatchup(client: QueryClient, saved: SavedChats, changes
     if (!signal.aborted) await persist(data);
   }
 
-  async function apply(rows: ReadonlyMap<string, ThreadRecord>, syncedAt: string, since: string) {
-    if (!rows.size) {
+  async function apply(rows: ReadonlyMap<string, ThreadRecord>, syncedAt: string, since: string, removed: ReadonlySet<string>) {
+    if (!rows.size && !removed.size) {
       const base = readPages()?.pages[0]?.syncedAt;
       if (base && watermark() === since) {
         client.setQueryData(chatSyncKey, { base, syncedAt });
         await saved.advanceInboxSync(since, syncedAt, signal);
       }
       return;
+    }
+    // Apply access revocations even if a changed chat's history cannot be copied.
+    if (removed.size) {
+      const chats: QueryFilters = { predicate: ({ queryKey: [app, kind, id] }) =>
+        app === "mobile" && kind === "chat" && typeof id === "string" && removed.has(id) };
+      await client.cancelQueries(chats);
+      await finishPaging();
+      if (signal.aborted) return;
+      for (const [key] of client.getQueriesData(chats)) client.setQueryData(key, null);
+      const data = client.setQueryData<ChatPages>(mobileChatsKey, (current) => current && mergeChatPages(current, new Map(),
+        rows.size ? current.pages[0]?.syncedAt : syncedAt, removed));
+      if (!data) throw new Error("The chat list changed during synchronization.");
+      await Promise.all([...removed].map((id) => saved.removeChat(id, signal)));
+      await persist(data);
+      if (!rows.size) return;
     }
     const copied = new Map<string, ChatHistorySnapshot>();
     const local = new Set(await saved.chatIds());
@@ -114,10 +129,9 @@ export function startChatCatchup(client: QueryClient, saved: SavedChats, changes
       }
     });
     if (signal.aborted) return;
-    // Let an already requested inbox page finish before merging so it cannot overwrite the delta.
-    await client.getQueryCache().find({ queryKey: mobileChatsKey, exact: true })?.promise?.catch(() => undefined);
+    await finishPaging();
     if (signal.aborted) return;
-    const data = client.setQueryData<ChatPages>(mobileChatsKey, (current) => current && mergeChatPages(current, rows, syncedAt));
+    const data = client.setQueryData<ChatPages>(mobileChatsKey, (current) => current && mergeChatPages(current, rows, syncedAt, removed));
     if (!data) throw new Error("The chat list changed during synchronization.");
     for (const [id, thread] of rows) {
       const key = ["mobile", "chat", id];
@@ -128,8 +142,14 @@ export function startChatCatchup(client: QueryClient, saved: SavedChats, changes
     await persist(data);
   }
 
+  async function finishPaging() {
+    // Let an already requested inbox page finish before merging so it cannot overwrite the delta.
+    await client.getQueryCache().find({ queryKey: mobileChatsKey, exact: true })?.promise?.catch(() => undefined);
+  }
+
   let pending = false;
   let running = false;
+  let refresh: ReturnType<typeof setTimeout> | undefined;
   async function drain() {
     if (running || signal.aborted) return;
     running = true;
@@ -146,11 +166,19 @@ export function startChatCatchup(client: QueryClient, saved: SavedChats, changes
       if (pending && !signal.aborted) void drain();
     }
   }
-  const unsubscribe = changes.subscribe((change) => {
-    if (change.topic !== "ready" && !(change.topic === "safety" && !readPages())) return;
+  function catchUp() {
+    refresh = undefined;
     pending = true;
     void drain();
+  }
+  const unsubscribe = changes.subscribe((change) => {
+    if (change.topic === "ready" || (change.topic === "safety" && (!change.connected || !readPages()))) {
+      clearTimeout(refresh);
+      catchUp();
+    } else if ((change.topic === "thread" || change.topic === "bots") && refresh === undefined) {
+      refresh = setTimeout(catchUp, 250);
+    }
   });
-  signal.addEventListener("abort", unsubscribe, { once: true });
+  signal.addEventListener("abort", () => { clearTimeout(refresh); unsubscribe(); }, { once: true });
   void drain();
 }

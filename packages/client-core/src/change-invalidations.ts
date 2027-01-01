@@ -5,7 +5,7 @@ import { taskKeys } from "./tasks.js";
 type QueryKey = readonly unknown[];
 type ChangeInvalidation = { queryKey: QueryKey; exact?: boolean };
 type ChangeHint = ChangeEvent | { topic: "ready" | "chat-sync-fallback" } | { topic: "safety"; connected: boolean };
-type ChangeKeys = { bots: QueryKey; chats?: QueryKey; refreshBotsOnRead?: boolean; refreshVaultRequests?: boolean };
+type ChangeKeys = { bots: QueryKey; refreshBotsOnRead?: boolean; userComputers?: QueryKey };
 
 /** Shared invalidations. Screens handle their own history, read patches and chat catch-up. */
 export function changeInvalidations(change: ChangeHint, app: ChangeKeys): ChangeInvalidation[] {
@@ -15,15 +15,17 @@ export function changeInvalidations(change: ChangeHint, app: ChangeKeys): Change
   const recovery = topic === "chat-sync-fallback" || topic === "safety";
   const keys: ChangeInvalidation[] = [];
   if (topic === "thread" || topic === "ready") keys.push({ queryKey: queryKeys.routineCompletions });
-  if (app.chats && (topic === "thread" || topic === "bots" || topic === "safety")) keys.push({ queryKey: app.chats });
   if (topic === "bots" || topic === "ready" || recovery) keys.push({ queryKey: app.bots });
   if (topic === "tasks" || topic === "ready" || recovery) keys.push({ queryKey: taskKeys.all });
   if (topic === "channel") keys.push({ queryKey: queryKeys.channels, exact: true }, { queryKey: queryKeys.channel(change.id) });
   else if (topic === "ready") keys.push({ queryKey: queryKeys.channels });
   if (topic === "thread" || topic === "channel" || topic === "ready" || recovery) {
     keys.push({ queryKey: queryKeys.approvalInbox });
-    if (app.refreshVaultRequests) keys.push({ queryKey: queryKeys.vaultRequests });
   }
+  const refreshSettings = topic === "ready" || recovery;
+  if (topic === "invitations" || refreshSettings) keys.push({ queryKey: queryKeys.hostInvitations });
+  if (topic === "vault-requests" || refreshSettings) keys.push({ queryKey: queryKeys.vaultRequests });
+  if (app.userComputers && (topic === "user-computers" || refreshSettings)) keys.push({ queryKey: app.userComputers });
   return keys;
 }
 

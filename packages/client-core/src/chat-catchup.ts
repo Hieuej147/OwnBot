@@ -11,39 +11,47 @@ function validWatermark(since: string | undefined, now: number): since is string
 /** Drain all delta pages against the same lower bound before committing the first page's watermark. */
 export async function catchUpChatPages(load: (signal: AbortSignal, cursor: string | undefined, since: string) => Promise<ThreadPage>,
   signal: AbortSignal, since: string | undefined,
-  apply: (changes: ReadonlyMap<string, ThreadRecord>, syncedAt: string, since: string) => Promise<void>, fallback: () => Promise<void>,
-  { now = Date.now(), maxPages = Infinity } = {}) {
+  apply: (changes: ReadonlyMap<string, ThreadRecord>, syncedAt: string, since: string, removed: ReadonlySet<string>) => Promise<void>,
+  fallback: () => Promise<void>, { now = Date.now() } = {}) {
   if (signal.aborted) return;
   if (validWatermark(since, now)) {
     try {
       const rows = new Map<string, ThreadRecord>();
+      const removed = new Set<string>();
       const cursors = new Set<string>();
       let next: string | null = null;
       let syncedAt: string | undefined;
-      for (let index = 0; ; index++) {
-        if (index === maxPages) throw new Error("Chat delta exceeds the page limit.");
+      for (;;) {
         const page = await load(signal, next ?? undefined, since);
         if (signal.aborted) return;
         if (!page.syncedAt || !(Date.parse(page.syncedAt) >= Date.parse(since))) throw new Error("Invalid chat sync time.");
         syncedAt ??= page.syncedAt;
-        for (const thread of page.threads) rows.set(thread.id, thread);
+        for (const thread of page.threads) {
+          rows.set(thread.id, thread);
+          removed.delete(thread.id);
+        }
+        for (const id of page.removed ?? []) {
+          rows.delete(id);
+          removed.add(id);
+        }
         next = page.nextCursor;
         if (next && cursors.has(next)) throw new Error("Repeated chat sync cursor.");
         if (!next) break;
         cursors.add(next);
       }
       if (!syncedAt) throw new Error("Missing chat sync time.");
-      await apply(rows, syncedAt, since);
+      await apply(rows, syncedAt, since, removed);
       return;
     } catch { /* An incomplete delta cannot advance the watermark. */ }
   }
   if (!signal.aborted) await fallback();
 }
 
-export function mergeChatPages(data: ChatPages, rows: ReadonlyMap<string, ThreadRecord>, syncedAt: string): ChatPages {
-  const additions = Array.from(rows.values()).filter((thread) => !thread.archivedAt);
+export function mergeChatPages(data: ChatPages, rows: ReadonlyMap<string, ThreadRecord>, syncedAt: string | undefined,
+  removed: ReadonlySet<string>): ChatPages {
+  const additions = Array.from(rows.values()).filter((thread) => !thread.archivedAt && !removed.has(thread.id));
   return { ...data, pages: data.pages.map((page, index) => {
-    const existing = rows.size ? page.threads.filter(({ id }) => !rows.has(id)) : page.threads;
+    const existing = rows.size || removed.size ? page.threads.filter(({ id }) => !rows.has(id) && !removed.has(id)) : page.threads;
     return index === 0 ? { ...page, syncedAt, threads: additions.length ? [...additions, ...existing] : existing }
       : existing.length === page.threads.length ? page : { ...page, threads: existing };
   }) };

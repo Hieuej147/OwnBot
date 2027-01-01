@@ -110,11 +110,12 @@ export function useDefaultThread(bot: Pick<Bot, "id"> | undefined) {
 }
 
 /** One chat's record (its bot); missing, foreign and malformed ids all come back as not found. */
-export function useChat(threadId: string | undefined) {
-  return useQuery({
+/** A chat by id; `fetch: false` only watches the cache, where a chat the person lost becomes null. */
+export function useChat(threadId: string | undefined, { fetch = true } = {}) {
+  return useQuery<Thread | null>({
     queryKey: queryKeys.chat(threadId ?? ""),
     queryFn: () => getThread(threadId!),
-    enabled: threadId !== undefined,
+    enabled: threadId !== undefined && fetch,
     staleTime: Infinity,
     retry: (count, error) => !(error instanceof ApiError && error.status === 404) && count < 2,
   });

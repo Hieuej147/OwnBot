@@ -1,8 +1,10 @@
 import { InfiniteQueryObserver, QueryObserver, QueryClient } from "@tanstack/react-query";
-import { queryKeys, taskKeys } from "@ownbot/client-core";
+import { queryKeys, taskKeys, type ChatPages } from "@ownbot/client-core";
 import { afterEach, expect, test, vi } from "vitest";
-import { configureApiClient } from "../api/client";
+import { configureApiClient, type FetchFn } from "../api/client";
 import { listChats } from "../api/threads";
+import { userComputersKey } from "./auth/user-computers";
+import { refreshChatList, routineThreadsKey } from "./threads/chat-list-sync";
 import { subscribeToChanges } from "./use-change-events";
 
 class TestEventSource extends EventTarget {
@@ -73,6 +75,57 @@ test("bot, channel and computer activity events invalidate the matching queries"
   ]) expect(invalidate).toHaveBeenCalledWith({ ...filters, refetchType: "active" }, { cancelRefetch: false });
   close?.();
   expect(source.close).toHaveBeenCalledOnce();
+});
+
+test("settings hints and readiness invalidate the affected settings with active-only refetch", () => {
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0);
+  const { source, invalidate, close } = connect();
+  const topics = [
+    ["invitations", queryKeys.hostInvitations], ["vault-requests", queryKeys.vaultRequests], ["user-computers", userComputersKey],
+  ] as const;
+  try {
+    for (const [topic, queryKey] of topics) {
+      invalidate.mockClear();
+      source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic }) }));
+      vi.advanceTimersByTime(250);
+      expect(invalidate.mock.calls).toEqual([[{ queryKey, refetchType: "active" }, { cancelRefetch: false }]]);
+    }
+    invalidate.mockClear();
+    source.dispatchEvent(new Event("ready"));
+    vi.advanceTimersByTime(1);
+    for (const [, queryKey] of topics) {
+      expect(invalidate).toHaveBeenCalledWith({ queryKey, refetchType: "active" }, { cancelRefetch: false });
+    }
+  } finally {
+    close?.();
+    random.mockRestore();
+  }
+});
+
+test("an approval deadline refreshes the active bot list once and leaves an inactive list stale", async () => {
+  vi.useFakeTimers();
+  const { client, close } = connect();
+  const queryKey = queryKeys.bots;
+  const queryFn = vi.fn(async () => []);
+  const deadline = () => [{ pendingApprovalsExpireAt: new Date(Date.now() + 1_000).toISOString() }];
+  client.setQueryData(queryKey, deadline());
+  const stop = new QueryObserver(client, { queryKey, queryFn, staleTime: Infinity }).subscribe(() => {});
+  try {
+    await vi.advanceTimersByTimeAsync(999);
+    expect(queryFn).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(queryFn).toHaveBeenCalledOnce();
+    stop();
+    client.setQueryData(queryKey, deadline());
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(queryFn).toHaveBeenCalledOnce();
+    expect(client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+  } finally {
+    stop();
+    close?.();
+    client.clear();
+  }
 });
 
 test("a feed the browser gave up on (an HTTP error such as a proxy 502) is opened again, backing off", () => {
@@ -313,7 +366,7 @@ test.each([
   }
 });
 
-test("a delta with more rows than fit on one page reloads the first page and drops old cursors", async () => {
+test("a repeated delta cursor reloads the first page and drops old cursors", async () => {
   vi.useFakeTimers();
   const { client, source, close } = connect();
   const since = new Date(Date.now() - 60_000).toISOString();
@@ -335,7 +388,8 @@ test("a delta with more rows than fit on one page reloads the first page and dro
     source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "thread", id: crypto.randomUUID() }) }));
     await vi.advanceTimersByTimeAsync(250);
     expect(request.mock.calls.map(([path]) => path)).toEqual([
-      `/api/threads?changedSince=${encodeURIComponent(since)}`, "/api/threads",
+      `/api/threads?changedSince=${encodeURIComponent(since)}`,
+      `/api/threads?cursor=${cursor}&changedSince=${encodeURIComponent(since)}`, "/api/threads",
     ]);
     expect(observer.getCurrentResult().data).toEqual({
       pages: [{ threads: [], syncedAt, nextCursor: null }], pageParams: [undefined],
@@ -344,5 +398,43 @@ test("a delta with more rows than fit on one page reloads the first page and dro
     unsubscribe();
     close?.();
     configureApiClient(api);
+  }
+});
+
+test("removals across delta pages clear the sidebar, per-bot lists and open chat lookup", async () => {
+  const client = new QueryClient();
+  const since = new Date(Date.now() - 60_000).toISOString();
+  const syncedAt = new Date().toISOString();
+  const botId = crypto.randomUUID();
+  const row = () => ({ id: crypto.randomUUID(), botId, title: null, archivedAt: null, unread: false,
+    createdAt: since, updatedAt: since });
+  const first = row();
+  const second = row();
+  const kept = row();
+  const chats = queryKeys.chatList;
+  const byBot = queryKeys.botChats(botId);
+  const routineChats = [...routineThreadsKey, botId];
+  const open = queryKeys.chat(second.id);
+  client.setQueryData<ChatPages>(chats, {
+    pages: [{ threads: [first], nextCursor: first.id, syncedAt: since }, { threads: [second, kept], nextCursor: null }],
+    pageParams: [undefined, first.id],
+  });
+  client.setQueryData(byBot, [first, second, kept]);
+  client.setQueryData(routineChats, [second]);
+  client.setQueryData(open, second);
+  const request = vi.fn<FetchFn>()
+    .mockResolvedValueOnce(Response.json({ threads: [], removed: [first.id], nextCursor: first.id, syncedAt }))
+    .mockResolvedValueOnce(Response.json({ threads: [], removed: [second.id], nextCursor: null, syncedAt }));
+  const api = configureApiClient({ fetch: request });
+  try {
+    await refreshChatList(client);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(client.getQueryData<ChatPages>(chats)?.pages.map(({ threads }) => threads)).toEqual([[], [kept]]);
+    expect(client.getQueryData(byBot)).toEqual([kept]);
+    expect(client.getQueryData(routineChats)).toEqual([]);
+    expect(client.getQueryData(open)).toBeNull();
+  } finally {
+    configureApiClient(api);
+    client.clear();
   }
 });

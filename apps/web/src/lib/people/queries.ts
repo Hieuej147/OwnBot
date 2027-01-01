@@ -2,12 +2,12 @@ import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
 import { useBotList } from "../bots/queries";
+import { useFeedQueryOptions } from "../feed-query";
 import {
   changePersonAccess, createInvitation, getPersonAccess, getPersonSessions, listInvitations, listMcpServers,
   revokeInvitation, revokePersonSession,
 } from "./management";
 
-const INVITATION_POLL_MS = 4_000;
 type PendingInvitations = Awaited<ReturnType<typeof listInvitations>>;
 
 export function useInvitations() {
@@ -15,9 +15,7 @@ export function useInvitations() {
   const invitations = useQuery({
     queryKey: queryKeys.hostInvitations,
     queryFn: listInvitations,
-    refetchInterval: (query) => query.state.data?.length ? INVITATION_POLL_MS : false,
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+    ...useFeedQueryOptions(),
   });
   const previousInvitations = useRef<PendingInvitations | undefined>(undefined);
   useEffect(() => {

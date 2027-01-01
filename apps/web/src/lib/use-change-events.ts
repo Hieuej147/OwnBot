@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { changeInvalidations, createInvalidationCoalescer, queryKeys, taskKeys } from "@ownbot/client-core";
+import { changeInvalidations, createBotApprovalRefresh, createInvalidationCoalescer, queryKeys, taskKeys } from "@ownbot/client-core";
 import { ChangeEventSchema } from "@ownbot/contracts";
 import { CHANGE_EVENTS_URL } from "../api/events";
+import type { Bot } from "../api/bots";
+import { userComputersKey } from "./auth/user-computers";
 import { botChatsForThread, refreshChatList } from "./threads/chat-list-sync";
 import { applyChatReadState } from "./threads/read-state";
 
 const [threadKey, , currentHistoryKey] = queryKeys.threadMessages("");
+const [chatKey] = queryKeys.chat("");
 const [, , earlierHistoryKey] = queryKeys.earlierThreadMessages("", 0);
 const [channelsKey, , channelTaskKind] = queryKeys.channelTask("", "");
 
-const changeKeys = { bots: queryKeys.bots };
+const changeKeys = { bots: queryKeys.bots, userComputers: userComputersKey };
 
 function executionThreadChannels(client: QueryClient, threadId: string) {
   const tasks = client.getQueriesData<{ channelId?: string; executionThreadId?: string | null }>({
@@ -25,9 +28,20 @@ const REOPEN_MAX_MS = 30_000;
 /** Three missed server pings (sent every 15 s). */
 const SILENCE_MS = 45_000;
 
-export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolean) => void): (() => void) | undefined {
+export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolean) => void): () => void {
+  const approvals = createBotApprovalRefresh(() => {
+    void client.invalidateQueries({ queryKey: queryKeys.bots, exact: true, refetchType: "active" });
+  });
+  const updateApprovals = () => approvals.update(client.getQueryData<Bot[]>(queryKeys.bots));
+  updateApprovals();
+  const unsubscribe = client.getQueryCache().subscribe(updateApprovals);
   const foreground = subscribeToForeground(() => resyncActiveChanges(client));
-  if (typeof EventSource === "undefined") return foreground;
+  const cleanup = () => {
+    foreground?.();
+    unsubscribe();
+    approvals.dispose();
+  };
+  if (typeof EventSource === "undefined") return cleanup;
   let source: EventSource;
   let reopen: ReturnType<typeof setTimeout> | undefined;
   let silence: ReturnType<typeof setTimeout> | undefined;
@@ -70,7 +84,7 @@ export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolea
   };
   open();
   return () => {
-    foreground?.();
+    cleanup();
     invalidate.dispose();
     clearTimeout(reopen);
     clearTimeout(silence);
@@ -130,7 +144,7 @@ function resyncActiveChanges(client: QueryClient) {
   for (const key of keys) void client.invalidateQueries({ ...key, ...filters }, options);
   void refreshChatList(client);
   void client.invalidateQueries({ ...filters, type: "active", predicate: ({ queryKey: [root, , kind] }) =>
-    root === threadKey && (kind === currentHistoryKey || kind === earlierHistoryKey) }, options);
+    root === chatKey || (root === threadKey && (kind === currentHistoryKey || kind === earlierHistoryKey)) }, options);
 }
 
 function subscribeToForeground(refresh: () => void) {

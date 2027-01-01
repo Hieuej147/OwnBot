@@ -1,12 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listUserComputers, removeUserComputer, setUserComputerCommandPreference, userComputerGrant } from "../../api/user-computers";
+import { useFeedQueryOptions } from "../feed-query";
 
+export const userComputersKey = ["user-computers"] as const;
 
 export function useUserComputers(userId: string) {
-  const queryKey = ["user-computers", userId];
+  const queryKey = [...userComputersKey, userId];
   const client = useQueryClient();
   return {
-    computers: useQuery({ queryKey, queryFn: listUserComputers, refetchInterval: 5_000 }),
+    computers: useQuery({ queryKey, queryFn: listUserComputers, ...useFeedQueryOptions() }),
     remove: useMutation({
       mutationFn: removeUserComputer,
       onSuccess: async () => {
