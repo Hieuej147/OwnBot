@@ -1,4 +1,3 @@
-import { queryKeys, taskKeys } from "@ownbot/client-core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { hostTransport } from "../api/transport";
 import * as SecureStore from "expo-secure-store";
@@ -6,7 +5,7 @@ import { createContext, useContext, useEffect, useMemo, useState, useSyncExterna
 import { createChangeFeed, type ChangeFeed } from "../api/changes";
 import { startChatCatchup } from "../inbox/chat-catchup";
 import { useForeground } from "../api/use-foreground";
-import { mobileBotsKey, mobileChatsKey } from "../inbox/inbox";
+import { changeInvalidations } from "./change-invalidations";
 import { clearSavedChats, savedChatsFor } from "../saved/files";
 import type { SavedChats } from "../saved/saved-chats";
 import { createSessionController, SessionProvider } from "./session";
@@ -77,26 +76,8 @@ export function SessionRoot({ children }: { children: ReactNode }) {
   const request = session?.request;
   const active = session?.foreground;
   useEffect(() => services?.changes.subscribe((change) => {
-    if (change.topic === "chat-catchup") return;
-    if (change.topic === "thread" || change.topic === "ready") {
-      void client.invalidateQueries({ queryKey: queryKeys.routineCompletions });
-    }
-    if (change.topic === "thread" || change.topic === "bots" || change.topic === "safety") {
-      void client.invalidateQueries({ queryKey: mobileChatsKey }, { cancelRefetch: false });
-    }
-    if (change.topic === "bots" || change.topic === "chat-sync-fallback" || change.topic === "safety") {
-      void client.invalidateQueries({ queryKey: mobileBotsKey }, { cancelRefetch: false });
-    }
-    if (change.topic === "tasks" || change.topic === "chat-sync-fallback" || change.topic === "safety") {
-      void client.invalidateQueries({ queryKey: taskKeys.all });
-    }
-    if (change.topic === "channel") {
-      void client.invalidateQueries({ queryKey: queryKeys.channels, exact: true });
-      void client.invalidateQueries({ queryKey: queryKeys.channel(change.id) });
-    } else if (change.topic === "ready") void client.invalidateQueries({ queryKey: queryKeys.channels });
-    if (change.topic !== "bots") {
-      void client.invalidateQueries({ queryKey: queryKeys.approvalInbox });
-      void client.invalidateQueries({ queryKey: queryKeys.vaultRequests });
+    for (const { queryKey, exact, keepRunning } of changeInvalidations(change)) {
+      void client.invalidateQueries({ queryKey, ...(exact ? { exact } : {}) }, keepRunning ? { cancelRefetch: false } : undefined);
     }
   }), [client, services]);
   useEffect(() => {

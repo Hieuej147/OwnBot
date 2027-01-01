@@ -32,7 +32,7 @@ test("shares one connection and one minute timer across all subscribers", async 
     expect(chat.mock.calls).toEqual(events);
     detach();
     await vi.advanceTimersByTimeAsync(1);
-    expect(chat).toHaveBeenLastCalledWith({ topic: "safety" });
+    expect(chat).toHaveBeenLastCalledWith({ topic: "safety", connected: true });
     expect(inbox).toHaveBeenCalledTimes(3);
     foreground.abort();
     await vi.advanceTimersByTimeAsync(180_000);
@@ -60,5 +60,19 @@ test("uses exponential backoff with jitter and cancels retries in the background
     foreground.abort();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(request).toHaveBeenCalledTimes(3);
+  } finally { foreground.abort(); vi.useRealTimers(); }
+});
+
+test("the safety tick says whether the change feed is down", async () => {
+  vi.useFakeTimers();
+  const foreground = new AbortController();
+  try {
+    const request = vi.fn<HostRequest>(async () => { throw new Error("Offline"); });
+    const feed = createChangeFeed(() => 0.5);
+    const seen = vi.fn();
+    feed.subscribe(seen);
+    feed.start(request, foreground.signal);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(seen).toHaveBeenLastCalledWith({ topic: "safety", connected: false });
   } finally { foreground.abort(); vi.useRealTimers(); }
 });

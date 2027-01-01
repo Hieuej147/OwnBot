@@ -1,0 +1,25 @@
+import { queryKeys, taskKeys } from "@ownbot/client-core";
+import { expect, test } from "vitest";
+import { mobileBotsKey, mobileChatsKey } from "../inbox/inbox";
+import { changeInvalidations } from "./change-invalidations";
+
+const keys = (change: Parameters<typeof changeInvalidations>[0]) => changeInvalidations(change).map(({ queryKey }) => queryKey);
+const thread = "00000000-0000-4000-8000-000000000001";
+const approvals = [queryKeys.approvalInbox, queryKeys.vaultRequests];
+
+test("command output and plan updates do not refetch approvals or vault requests", () => {
+  expect(keys({ topic: "computer-activity", id: thread })).toEqual([]);
+  expect(keys({ topic: "tasks" })).toEqual([taskKeys.all]);
+});
+
+test("chat, group and recovery changes still refetch approvals and vault requests", () => {
+  expect(keys({ topic: "thread", id: thread })).toEqual(expect.arrayContaining([mobileChatsKey, queryKeys.routineCompletions, ...approvals]));
+  expect(keys({ topic: "channel", id: thread })).toEqual(expect.arrayContaining([queryKeys.channels, queryKeys.channel(thread), ...approvals]));
+  expect(keys({ topic: "ready" })).toEqual(expect.arrayContaining([queryKeys.channels, ...approvals]));
+  expect(keys({ topic: "bots" })).toEqual([mobileChatsKey, mobileBotsKey]);
+});
+
+test("the safety tick refreshes lists only while the change feed is down", () => {
+  expect(keys({ topic: "safety", connected: true })).toEqual([]);
+  expect(keys({ topic: "safety", connected: false })).toEqual(expect.arrayContaining([mobileChatsKey, mobileBotsKey, taskKeys.all, ...approvals]));
+});
