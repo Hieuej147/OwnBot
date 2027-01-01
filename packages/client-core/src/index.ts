@@ -50,3 +50,8 @@ export * from "./tool-app.ts";
 export * from "./browser-activity.ts";
 export * from "./live-tool-errors.ts";
 export * from "./remote-agent-profile.ts";
+
+export { changeInvalidations, createInvalidationCoalescer } from "./change-invalidations.js";
+export { fallbackInterval, FEED_STALE_MS } from "./feed-polling.js";
+export { catchUpChatPages, mergeChatPages, orderedChats, type ChatPages } from "./chat-catchup.js";
+export { recentBotActivity } from "./recent-bot-activity.js";

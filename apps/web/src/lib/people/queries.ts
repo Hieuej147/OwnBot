@@ -16,7 +16,7 @@ export function useInvitations() {
     queryKey: queryKeys.hostInvitations,
     queryFn: listInvitations,
     refetchInterval: (query) => query.state.data?.length ? INVITATION_POLL_MS : false,
-    refetchIntervalInBackground: true,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
   const previousInvitations = useRef<PendingInvitations | undefined>(undefined);

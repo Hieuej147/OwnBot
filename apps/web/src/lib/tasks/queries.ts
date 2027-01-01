@@ -3,12 +3,14 @@ import { taskKeys } from "@ownbot/client-core";
 import type { TaskActionInput, TaskScope } from "@ownbot/contracts";
 import { actOnTask, addTask, listTasks, readTask } from "../../api/tasks";
 
+import { useFeedQueryOptions } from "../feed-query";
+
 export function useTasks(scope: TaskScope, enabled = true) {
-  return useQuery({ queryKey: taskKeys.list(scope), queryFn: () => listTasks(scope), enabled, refetchInterval: 30_000 });
+  return useQuery({ queryKey: taskKeys.list(scope), queryFn: () => listTasks(scope), enabled, ...useFeedQueryOptions() });
 }
 
 export function useTask(id: string) {
-  return useQuery({ queryKey: taskKeys.detail(id), queryFn: () => readTask(id), retry: false, refetchInterval: 30_000 });
+  return useQuery({ queryKey: taskKeys.detail(id), queryFn: () => readTask(id), retry: false, ...useFeedQueryOptions() });
 }
 
 export function useCreateTask() {

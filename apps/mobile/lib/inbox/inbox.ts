@@ -1,3 +1,4 @@
+import { orderedChats } from "@ownbot/client-core";
 import { BotIdSchema, BotOverviewSchema, BotsResponseSchema, ThreadIdSchema, ThreadPageSchema, ThreadRecordSchema, ThreadResponseSchema,
   ThreadReadPositionSchema, ThreadReadStateBodySchema, type ThreadPage, type ThreadReadStateBody, type ThreadRecord } from "@ownbot/contracts";
 import { z } from "zod";
@@ -83,14 +84,7 @@ export async function openInbox(request: HostRequest, botId: string, signal: Abo
   return inboxThreadSchema.parse(thread);
 }
 
-export function orderedChats(threads: readonly ThreadRecord[]) {
-  const seen = new Set<string>();
-  return threads.filter((thread) => {
-    if (thread.archivedAt || seen.has(thread.id)) return false;
-    seen.add(thread.id);
-    return true;
-  }).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id));
-}
+export { orderedChats };
 
 /** Groups take their place among the chats by when they last changed. */
 export function inboxRows<Row extends { thread: ThreadRecord }, Group extends { id: string; name: string; updatedAt: string }>(

@@ -13,7 +13,7 @@ export function useVault() {
 
 export function useSecretRequests() {
   const client = useQueryClient();
-  const { data } = useQuery({ queryKey: requestKey, queryFn: getSecretRequests, refetchInterval: 5_000 });
+  const { data } = useQuery({ queryKey: requestKey, queryFn: getSecretRequests, refetchInterval: 5_000, refetchIntervalInBackground: false });
   return {
     requests: data ?? [],
     async answer(id: string, body: AnswerSecretBody) {

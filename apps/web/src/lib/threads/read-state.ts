@@ -1,15 +1,42 @@
 import { useEffect, useRef, useState } from "react";
-import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 import { queryKeys, threadReadObservation, type ThreadReadVisit } from "@ownbot/client-core";
-import type { ThreadReadPosition } from "@ownbot/contracts";
-import { updateReadState } from "../../api/threads";
+import type { ThreadHistoryResponse, ThreadPage, ThreadReadPosition } from "@ownbot/contracts";
+import type { Bot } from "../../api/bots";
+import { updateReadState, type Thread } from "../../api/threads";
 
 const unreadActions = new EventTarget();
 
-export function refreshChatReadState(client: QueryClient, id: string) {
-  void client.invalidateQueries({ queryKey: queryKeys.chatList });
-  void client.invalidateQueries({ queryKey: queryKeys.chat(id) });
-  void client.invalidateQueries({ queryKey: queryKeys.bots, exact: true });
+export function applyChatReadState(client: QueryClient, id: string, position: ThreadReadPosition) {
+  const pages = client.getQueryData<InfiniteData<ThreadPage>>(queryKeys.chatList);
+  const chat = client.getQueryData<Thread>(queryKeys.chat(id));
+  const cached = chat ?? pages?.pages.flatMap((page) => page.threads).find((thread) => thread.id === id)
+    ?? client.getQueriesData<Thread[]>({ queryKey: queryKeys.botChatsRoot })
+      .flatMap(([, threads]) => threads ?? []).find((thread) => thread.id === id);
+  const patch = <T extends Thread>(thread: T): T => thread.id === id && thread.unread !== position.unread
+    ? { ...thread, unread: position.unread } : thread;
+  const historyKey = queryKeys.threadMessages(id);
+  const history = client.getQueryData<ThreadHistoryResponse>(historyKey);
+  const previous = history?.readPosition;
+  if (history && (!previous || previous.seq !== position.seq || previous.manualUnreadSeq !== position.manualUnreadSeq
+    || previous.unread !== position.unread)) {
+    client.setQueryData(historyKey, { ...history, readPosition: position });
+  }
+  if (chat && chat.unread !== position.unread) client.setQueryData(queryKeys.chat(id), patch(chat));
+  if (pages?.pages.some((page) => page.threads.some((thread) => thread.id === id && thread.unread !== position.unread))) {
+    client.setQueryData(queryKeys.chatList, { ...pages, pages: pages.pages.map((page) =>
+      page.threads.some((thread) => thread.id === id) ? { ...page, threads: page.threads.map(patch) } : page) });
+  }
+  if (!cached) return;
+  const botChatsKey = queryKeys.botChats(cached.botId);
+  const botChats = client.getQueryData<Thread[]>(botChatsKey);
+  if (botChats?.some((thread) => thread.id === id && thread.unread !== position.unread)) {
+    client.setQueryData(botChatsKey, botChats.map(patch));
+  }
+  if (cached.unread === position.unread) return;
+  const delta = position.unread ? 1 : -1;
+  client.setQueryData<Bot[]>(queryKeys.bots, (bots) => bots?.map((bot) => bot.id === cached.botId
+    ? { ...bot, unreadChats: Math.max(0, bot.unreadChats + delta) } : bot));
 }
 
 export function useMarkChatUnread(id: string) {
@@ -19,7 +46,7 @@ export function useMarkChatUnread(id: string) {
       unreadActions.dispatchEvent(new Event(id));
       return updateReadState(id, { action: "unread" });
     },
-    onSuccess: () => refreshChatReadState(client, id),
+    onSuccess: (position) => applyChatReadState(client, id, position),
   });
 }
 
@@ -83,7 +110,7 @@ export function useReadVisibleChat(id: string, position: ThreadReadPosition | un
     visit.current = next.visit;
     if (next.request === undefined) return;
     void updateReadState(id, { action: "read", seq: next.request })
-      .then(() => refreshChatReadState(client, id)).catch(() => undefined);
+      .then((position) => applyChatReadState(client, id, position)).catch(() => undefined);
   }, [client, fixedCardVisible, focused, id, position, rendered, seq, visibleSeq]);
 
   return end;

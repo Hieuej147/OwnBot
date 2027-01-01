@@ -1,22 +1,31 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { createContext, useContext } from "react";
-import { queryKeys } from "@ownbot/client-core";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createContext, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
+import { FEED_STALE_MS, orderedChats, queryKeys } from "@ownbot/client-core";
 import type { A2uiSurface } from "@ownbot/contracts";
 import { getThread, getThreadSurface, listChats, listEarlierThreadMessages, listThreads, openBotInbox, threadMessagesQuery, type Thread, type ThreadMessagesResponse } from "../../api/threads";
 import type { Bot } from "../../api/bots";
 import { ApiError } from "../../api/client";
+import { useFeedQueryOptions } from "../feed-query";
+import { refreshChatList } from "./chat-list-sync";
+import { getActiveRun, subscribeActiveRuns } from "../chat/active-run";
 
 export type { Thread, ThreadMessagesResponse };
 
 const ACTIVE_HISTORY_POLL_MS = 30_000;
-const IDLE_HISTORY_POLL_MS = 60_000;
 
-export function useChatHistory(threadId: string | undefined, poll = false, freshOnMount = false) {
+export function useChatHistory(threadId: string | undefined, resumeFallback = false, freshOnMount = false) {
+  const feed = useFeedQueryOptions();
+  const liveRun = useSyncExternalStore(subscribeActiveRuns, () => threadId ? getActiveRun(threadId) : undefined);
   return useQuery({
     ...threadMessagesQuery(threadId ?? ""),
+    ...feed,
     enabled: !!threadId,
     refetchOnMount: freshOnMount ? "always" : true,
-    refetchInterval: poll ? (query) => query.state.data?.activeRun ? ACTIVE_HISTORY_POLL_MS : IDLE_HISTORY_POLL_MS : false,
+    refetchInterval: (query) => {
+      if (liveRun) return false;
+      if (resumeFallback && query.state.data?.activeRun) return ACTIVE_HISTORY_POLL_MS;
+      return feed.refetchInterval;
+    },
   });
 }
 
@@ -36,7 +45,8 @@ export function useEarlierChatHistory(threadId: string, resetSeq: number, messag
     queryKey: queryKeys.earlierThreadMessages(threadId, resetSeq, messageId),
     queryFn: () => listEarlierThreadMessages(threadId, messageId),
     enabled,
-    staleTime: 30_000,
+    staleTime: FEED_STALE_MS,
+    refetchOnReconnect: false,
     select: (history) => history.reset?.resetSeq === resetSeq ? history : undefined,
   });
 }
@@ -51,27 +61,37 @@ export function useDisplayedChatHistory(threadId: string | undefined): ThreadMes
 
 /** Every bot's chats, newest activity first, one server page at a time (the sidebar). */
 export function useChatList() {
-  return useInfiniteQuery({
+  const client = useQueryClient();
+  const feed = useFeedQueryOptions();
+  const list = useInfiniteQuery({
+    ...feed,
     queryKey: queryKeys.chatList,
-    queryFn: ({ pageParam }) => listChats(pageParam),
+    queryFn: ({ pageParam, signal }) => listChats(pageParam, undefined, signal),
     initialPageParam: undefined as string | undefined,
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
-    refetchInterval: 30_000,
-    refetchIntervalInBackground: false,
+    getNextPageParam: (page, _pages, _param, params) =>
+      page.nextCursor && !params.includes(page.nextCursor) ? page.nextCursor : undefined,
+    staleTime: Infinity,
+    refetchOnMount: false,
+    refetchInterval: false,
   });
-}
-
-/** The loaded pages as one list. A chat that moved up between page loads appears once, at its newest place. */
-export function flattenChats(pages: readonly { threads: readonly Thread[] }[] | undefined): Thread[] {
-  const seen = new Set<string>();
-  const chats: Thread[] = [];
-  for (const page of pages ?? []) for (const thread of page.threads) if (!seen.has(thread.id)) { seen.add(thread.id); chats.push(thread); }
-  return chats;
+  useEffect(() => {
+    const state = client.getQueryState(queryKeys.chatList);
+    if (state?.data && (state.isInvalidated || Date.now() - state.dataUpdatedAt > FEED_STALE_MS)) void refreshChatList(client);
+  }, [client]);
+  useEffect(() => {
+    if (feed.refetchInterval === false) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void refreshChatList(client);
+    }, feed.refetchInterval);
+    return () => clearInterval(timer);
+  }, [client, feed.refetchInterval]);
+  const threads = useMemo(() => orderedChats(list.data?.pages.flatMap((page) => page.threads) ?? []), [list.data]);
+  return { ...list, threads };
 }
 
 /** One bot's non-archived chats, newest activity first (its tabs and its chat menu). */
 export function useBotChats(botId: string) {
-  return useQuery({ queryKey: queryKeys.botChats(botId), queryFn: () => listThreads(botId), refetchInterval: 30_000, refetchIntervalInBackground: false });
+  return useQuery({ queryKey: queryKeys.botChats(botId), queryFn: () => listThreads(botId), ...useFeedQueryOptions() });
 }
 
 /**

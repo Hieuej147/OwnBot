@@ -1,3 +1,4 @@
+import { createInvalidationCoalescer } from "@ownbot/client-core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { hostTransport } from "../api/transport";
 import * as SecureStore from "expo-secure-store";
@@ -76,12 +77,15 @@ export function SessionRoot({ children }: { children: ReactNode }) {
   } : null, [origin, userId, lifetime]);
   const request = session?.request;
   const active = session?.foreground;
-  useEffect(() => services?.changes.subscribe((change) => {
-    applyReadChange(client, services.saved, change);
-    for (const { queryKey, exact, keepRunning } of changeInvalidations(change)) {
-      void client.invalidateQueries({ queryKey, ...(exact ? { exact } : {}) }, keepRunning ? { cancelRefetch: false } : undefined);
-    }
-  }), [client, services]);
+  useEffect(() => {
+    if (!services) return;
+    const invalidations = createInvalidationCoalescer((filters, options) => client.invalidateQueries(filters, options));
+    const unsubscribe = services.changes.subscribe((change) => {
+      applyReadChange(client, services.saved, change);
+      invalidations.add(changeInvalidations(change));
+    });
+    return () => { unsubscribe(); invalidations.dispose(); };
+  }, [client, services]);
   useEffect(() => {
     if (!services || !request || !active || active.aborted || services.lifetime.aborted) return;
     const closing = new AbortController();
