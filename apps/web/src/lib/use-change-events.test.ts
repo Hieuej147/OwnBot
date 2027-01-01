@@ -79,7 +79,7 @@ test("a feed the browser gave up on (an HTTP error such as a proxy 502) is opene
 
   // The browser retries a dropped connection itself while the source stays CONNECTING.
   first.dispatchEvent(new Event("error"));
-  vi.advanceTimersByTime(60_000);
+  vi.advanceTimersByTime(30_000);
   expect(TestEventSource.opened).toBe(opened);
 
   first.readyState = TestEventSource.CLOSED;
@@ -109,6 +109,30 @@ test("a feed the browser gave up on (an HTTP error such as a proxy 502) is opene
   vi.advanceTimersByTime(60_000);
   expect(TestEventSource.opened).toBe(opened + 2);
   expect(third.close).toHaveBeenCalled();
+});
+
+test("a feed that goes silent (a socket left half open by sleep or a network switch) is opened again", () => {
+  vi.useFakeTimers();
+  const ready = vi.fn<(ready: boolean) => void>();
+  const { close } = connect(ready);
+  const first = TestEventSource.current;
+  const opened = TestEventSource.opened;
+  first.dispatchEvent(new Event("ready"));
+
+  // The server pings every 15 s: a live feed is kept.
+  for (let i = 0; i < 4; i++) {
+    vi.advanceTimersByTime(15_000);
+    first.dispatchEvent(new MessageEvent("ping", { data: "" }));
+  }
+  expect(TestEventSource.opened).toBe(opened);
+
+  // Three pings missed: the browser sees no error, so the feed is closed and opened anew.
+  vi.advanceTimersByTime(45_000);
+  expect(first.close).toHaveBeenCalled();
+  expect(ready).toHaveBeenLastCalledWith(false);
+  vi.advanceTimersByTime(1_000);
+  expect(TestEventSource.opened).toBe(opened + 1);
+  close?.();
 });
 
 test("every ready frame refreshes all mapped topics", () => {

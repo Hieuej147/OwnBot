@@ -25,38 +25,54 @@ export const ChangeFeedReady = createContext(false);
 
 const REOPEN_FIRST_MS = 1_000;
 const REOPEN_MAX_MS = 30_000;
+/** Three missed server pings (sent every 15 s). */
+const SILENCE_MS = 45_000;
 
 export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolean) => void): (() => void) | undefined {
   if (typeof EventSource === "undefined") return;
   let source: EventSource;
   let reopen: ReturnType<typeof setTimeout> | undefined;
+  let silence: ReturnType<typeof setTimeout> | undefined;
   let wait = REOPEN_FIRST_MS;
+  const retry = () => {
+    clearTimeout(silence);
+    source.close();
+    onReady?.(false);
+    reopen = setTimeout(open, wait);
+    wait = Math.min(wait * 2, REOPEN_MAX_MS);
+  };
+  // A socket left half open (the laptop slept, the network changed) raises no error: the pings stop.
+  const alive = () => {
+    clearTimeout(silence);
+    silence = setTimeout(retry, SILENCE_MS);
+  };
   const open = () => {
     reopen = undefined;
     source = new EventSource(CHANGE_EVENTS_URL, { withCredentials: true });
-    listen(client, source, () => {
+    alive();
+    source.addEventListener("ping", alive);
+    listen(client, source, alive, () => {
       wait = REOPEN_FIRST_MS;
       onReady?.(true);
     }, () => {
       onReady?.(false);
       // The browser retries a dropped connection itself, but gives up for good after an HTTP error
       // (a proxy's 502 while the server restarts): open a new feed, backing off.
-      if (source.readyState !== EventSource.CLOSED || reopen !== undefined) return;
-      source.close();
-      reopen = setTimeout(open, wait);
-      wait = Math.min(wait * 2, REOPEN_MAX_MS);
+      if (source.readyState === EventSource.CLOSED && reopen === undefined) retry();
     });
   };
   open();
   return () => {
     clearTimeout(reopen);
+    clearTimeout(silence);
     source.close();
     onReady?.(false);
   };
 }
 
-function listen(client: QueryClient, source: EventSource, onReady: () => void, onError: () => void) {
+function listen(client: QueryClient, source: EventSource, onFrame: () => void, onReady: () => void, onError: () => void) {
   source.addEventListener("changed", (event) => {
+    onFrame();
     let value: unknown;
     try {
       value = JSON.parse(event.data);
@@ -101,6 +117,7 @@ function listen(client: QueryClient, source: EventSource, onReady: () => void, o
     }
   });
   source.addEventListener("ready", () => {
+    onFrame();
     onReady();
     void client.invalidateQueries({ queryKey: taskKeys.all });
     void client.invalidateQueries({ queryKey: queryKeys.approvalInbox });
