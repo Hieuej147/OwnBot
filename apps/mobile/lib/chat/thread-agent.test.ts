@@ -247,6 +247,79 @@ describe("the mobile chat runtime", () => {
   });
 });
 
+// React Native rejects a pending read with the socket error when the body is cancelled, unlike web streams.
+function nativeStream() {
+  const chunks: Uint8Array[] = [];
+  let pending: PromiseWithResolvers<ReadableStreamReadResult<Uint8Array>> | undefined;
+  const reads = Promise.withResolvers<void>();
+  const reader = {
+    read() {
+      const chunk = chunks.shift();
+      if (chunk) return Promise.resolve({ done: false as const, value: chunk });
+      pending = Promise.withResolvers();
+      reads.resolve();
+      return pending.promise;
+    },
+    async cancel() { pending?.reject(new Error("Software caused connection abort")); pending = undefined; },
+    releaseLock() {},
+  };
+  const response = {
+    ok: true, status: 200, headers: new Headers({ "content-type": "text/event-stream" }), body: { getReader: () => reader },
+  } as unknown as Response;
+  const write = (...frames: object[]) => {
+    const chunk = new TextEncoder().encode(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(""));
+    if (pending) { pending.resolve({ done: false, value: chunk }); pending = undefined; } else chunks.push(chunk);
+  };
+  return { response, write, waiting: reads.promise, drop: () => reader.cancel() };
+}
+
+describe("a reply joined while it runs", () => {
+  const now: ScheduleFrame = (flush) => { flush(); return () => undefined; };
+  const finished = [
+    { type: "RUN_STARTED", threadId: thread.id, runId },
+    { type: "TEXT_MESSAGE_START", messageId: replyId, role: "assistant" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "xong" },
+    { type: "TEXT_MESSAGE_END", messageId: replyId },
+    { type: "RUN_FINISHED", threadId: thread.id, runId },
+  ];
+
+  async function joinFinishedRun() {
+    const stream = nativeStream();
+    const foreground = new AbortController();
+    const request = createHostRequest(host, key, async () => stream.response);
+    const transport = createRunTransport(request, thread.id);
+    transport.setForeground(foreground.signal);
+    const agent = new ThreadAgent(thread, foregroundRequest(request, foreground.signal), () => runId, vi.fn(), now,
+      undefined, undefined, undefined, transport);
+    agent.replay = { runId, startSeq: 5 };
+    const controller = controllerFor(agent, history(user, storedReply));
+    await controller.__internal_load();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const resumed = controller.resume({ parentId: storedReply.id });
+    stream.write(...finished);
+    await vi.waitFor(() => expect(controller.isRunning()).toBe(false));
+    return { agent, stream, errors, resumed };
+  }
+
+  test("ends quietly when the chat reloads history while the finished run drains", async () => {
+    const { agent, errors, resumed } = await joinFinishedRun();
+    // A history import detaches the draining run (assistant-ui stopAgent with leaveRunning).
+    await agent.detachActiveRun();
+    await expect(resumed).resolves.toBeUndefined();
+    expect(errors).not.toHaveBeenCalledWith("Agent execution failed:", expect.anything());
+    errors.mockRestore();
+  });
+
+  test("ends quietly when the connection drops after the run finished", async () => {
+    const { stream, errors, resumed } = await joinFinishedRun();
+    await stream.waiting;
+    await stream.drop();
+    await expect(resumed).resolves.toBeUndefined();
+    expect(errors).not.toHaveBeenCalledWith("Agent execution failed:", expect.anything());
+    errors.mockRestore();
+  });
+});
+
 test("mobile replay restores retry status and clears it on the next output", async () => {
   const stream = runStream();
   const gate = frameGate();

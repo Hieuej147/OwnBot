@@ -85,7 +85,10 @@ export function frameRunResponse(
         controller.close();
       } catch (error) {
         cancelFrame?.();
-        if (!cancelRead.signal.aborted) controller.error(error);
+        if (cancelRead.signal.aborted) return;
+        // The run already ended. Android reports a socket closed after the last event as a connection abort.
+        if (terminal && !signal.aborted) controller.close();
+        else controller.error(error);
       } finally {
         observe?.();
       }
