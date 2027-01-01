@@ -1,9 +1,9 @@
 import { commitBotMemoryChanges, discardRunMemoryChanges, setThreadMemoryDelivered } from "./bot-memories.ts";
 import { cancelRunCliApprovals } from "./cli-approvals.ts";
 import { DrizzleQueryError, and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
-import type { ActionIntent, BotMessageOrigin, ContextCompactionState, InitiatorKind, MemoryContext, RunStatus, SkillApprovalPreview } from "@ownbot/contracts";
+import type { ActionIntent, BotMessageOrigin, ContextCompactionState, InitiatorKind, MemoryContext, RunActivitySource, RunStatus, SkillApprovalPreview } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { RUNS_ONE_RUNNING_PER_THREAD, events, externalEffects, routineTasks, runs, threads, type Event, type Run } from "../schema.ts";
+import { RUNS_ONE_RUNNING_PER_THREAD, channelTasks, events, externalEffects, routineTasks, runs, tasks, threads, type Event, type Run } from "../schema.ts";
 import { recordEffect } from "./effects.ts";
 import { type ThreadEventInput, insertEvents, taskNoticeTerminalEvents } from "./events.ts";
 import { insertInterruptInTransaction, pendingRunSecretRequest } from "./interrupts.ts";
@@ -411,6 +411,26 @@ export async function getLatestRunForThread(
     .orderBy(desc(runs.createdAt), desc(runs.id))
     .limit(1);
   return run;
+}
+
+/** Origin and start time for the selected runs, keyed by both thread and run. */
+export async function listRunActivityDetails(db: Db, userId: string, selected: readonly { threadId: string; runId: string }[]) {
+  if (selected.length === 0) return [];
+  const ids = sql.join(selected.map(({ threadId, runId }) => sql`(${threadId}::uuid, ${runId}::uuid)`), sql`, `);
+  return db.select({
+    threadId: runs.threadId,
+    startedAt: runs.createdAt,
+    source: sql<RunActivitySource | null>`case
+      when ${runs.initiator} = 'routine' or ${runs.taskId} is not null
+        or ${channelTasks.rootInitiator} = 'routine' or ${tasks.source} = 'routine' then 'routine'
+      when ${channelTasks.id} is not null or ${tasks.source} = 'bot' or ${runs.botMessage} <> 'null'::jsonb then 'handoff'
+    end`,
+  }).from(runs)
+    .innerJoin(threads, and(eq(threads.id, runs.threadId), eq(threads.userId, userId)))
+    .leftJoin(channelTasks, and(eq(channelTasks.userId, threads.userId), eq(channelTasks.executionThreadId, runs.threadId),
+      eq(channelTasks.runId, runs.id), eq(channelTasks.status, "admitted")))
+    .leftJoin(tasks, and(eq(tasks.userId, threads.userId), eq(tasks.executionThreadId, runs.threadId)))
+    .where(sql`(${runs.threadId}, ${runs.id}) in (values ${ids})`);
 }
 
 /** Call after checking thread membership in the same snapshot as the history projection. */

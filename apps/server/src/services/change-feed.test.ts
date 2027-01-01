@@ -40,8 +40,8 @@ test("the stream sends a new ready frame after the shared database listener reco
 
 function feedApp(checkCredential: () => Promise<boolean>) {
   let notify!: (payload: string) => void;
-  const listen = vi.fn<DatabaseHandle["listen"]>(async (_channel, deliver) => {
-    notify = deliver;
+  const listen = vi.fn<DatabaseHandle["listen"]>(async (channel, deliver) => {
+    if (channel === CHANGE_CHANNEL) notify = deliver;
     return { async unlisten() {} };
   });
   const userId = crypto.randomUUID();

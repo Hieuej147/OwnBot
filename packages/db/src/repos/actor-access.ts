@@ -4,7 +4,19 @@ import type { Db, DbTransaction } from "../client.ts";
 import { revokedAccess, users } from "../schema.ts";
 
 export const ACTOR_REVOKED_CHANNEL = "ownbot_actor_revoked";
+const CHANGE_FEED_REVOCATION_PREFIX = "feed:";
 const accessActor = alias(users, "access_actor");
+
+/** Wake listeners after the transaction that revoked access commits. */
+export async function notifyActorRevoked(db: Db | DbTransaction, userId: string, scope: "actor" | "feed"): Promise<void> {
+  const payload = scope === "feed" ? `${CHANGE_FEED_REVOCATION_PREFIX}${userId}` : userId;
+  await db.execute(sql`select pg_notify(${ACTOR_REVOKED_CHANNEL}, ${payload})`);
+}
+
+export function readActorRevocation(payload: string) {
+  const feedOnly = payload.startsWith(CHANGE_FEED_REVOCATION_PREFIX);
+  return { userId: feedOnly ? payload.slice(CHANGE_FEED_REVOCATION_PREFIX.length) : payload, feedOnly };
+}
 
 export class ActorAccessRevokedError extends Error {
   constructor() {

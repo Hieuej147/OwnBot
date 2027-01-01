@@ -1,5 +1,5 @@
 import { BotIdSchema } from "@ownbot/contracts";
-import { getAccessibleBot, getThreadForUser, type Db } from "@ownbot/db";
+import { getAccessibleBot, requireMembership, type Db } from "@ownbot/db";
 import type { MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
 import { RequestError } from "../http/errors.ts";
@@ -113,6 +113,7 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "GET /api/threads/:id/export",
   "GET /api/threads/:id/messages",
   "GET /api/threads/:id/surfaces/:surfaceId",
+  "GET /api/threads/:id/task-reports",
   "GET /api/usage",
   "GET /api/vault",
   "GET /api/vault/requests",
@@ -252,8 +253,8 @@ export function guardHostResources(db: Db): MiddlewareHandler {
     const thread = THREAD_PATH.exec(path);
     if (thread) {
       const id = BotIdSchema.safeParse(thread[1]);
-      const row = id.success ? await getThreadForUser(db, { userId, threadId: id.data.toLowerCase() }) : undefined;
-      if (!row || !await getAccessibleBot(db, { userId, botId: row.botId })) throw new RequestError("not_found");
+      if (!id.success) throw new RequestError("not_found");
+      await requireMembership(db, { userId, threadId: id.data.toLowerCase() });
     }
     await next();
   };

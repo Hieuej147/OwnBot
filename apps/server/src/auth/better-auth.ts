@@ -6,7 +6,7 @@ import { setSessionCookie } from "better-auth/cookies";
 import { type GenericOAuthConfig, genericOAuth, okta } from "better-auth/plugins";
 import { z } from "zod";
 import { HOST_INVITATION_REQUIRED } from "@ownbot/contracts";
-import { DEV_USER_ID, type Db, accounts, canLinkLocalOwner, claimHostOwner, deleteBrowserSession, getHostOwnerId, getSignInIdentity, getUserEmail, getUserRole, hasInvitation, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, rateLimits, recordAuthEvent, revokeHostSession, sessions, stampSignIn, users, verifications } from "@ownbot/db";
+import { DEV_USER_ID, type Db, accounts, canLinkLocalOwner, claimHostOwner, deleteBrowserSession, getHostOwnerId, getSignInIdentity, getUserEmail, getUserRole, hasInvitation, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, notifyActorRevoked, rateLimits, recordAuthEvent, revokeHostSession, sessions, stampSignIn, users, verifications } from "@ownbot/db";
 import { CLIENT_IP_HEADER } from "../http/client-ip.ts";
 import { logEvent } from "../logging/context.ts";
 import { emailDomainAllowed } from "./email-domain.ts";
@@ -249,11 +249,11 @@ export function createAuth(settings: ProviderSettings, db: Db) {
       session: {
         delete: {
           after: async (session, context) => {
-            if (context?.path === "/sign-out" && typeof session.deviceId === "string") {
-              await revokeHostSession(db, {
-                actorId: session.userId, userId: session.userId, id: session.deviceId, kind: "device",
-              });
-            }
+            if (context?.path !== "/sign-out") return;
+            if (typeof session.deviceId === "string" && await revokeHostSession(db, {
+              actorId: session.userId, userId: session.userId, id: session.deviceId, kind: "device",
+            })) return;
+            await notifyActorRevoked(db, session.userId, "feed");
           },
         },
         create: {

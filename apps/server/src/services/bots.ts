@@ -12,6 +12,7 @@ import {
   liftBotRestriction,
   listBotActivity,
   listThreadRunActivity,
+  listRunActivityDetails,
   listBots,
   listPendingInterrupts,
   publishBotChanges,
@@ -22,7 +23,6 @@ import {
 import { hasOwnerModelLock } from "@ownbot/runner/executor/provider-access.ts";
 import { checkRemoteAgentEndpoint } from "@ownbot/adapters";
 import { botPreview } from "./bot-preview.ts";
-import { activeRunSource } from "./run-source.ts";
 import { welcomePrompt } from "./bot-welcome.ts";
 import { SkillError } from "./skills.ts";
 import { AuthRequestError } from "../auth/errors.ts";
@@ -121,8 +121,10 @@ async function botRunActivity(
   db: Db, userId: string, rows: readonly ThreadRunActivityRow[], waitingThreads: ReadonlySet<string>,
 ): Promise<Map<string, BotRunActivity>> {
   const open = (row: ThreadRunActivityRow) => row.active || row.queued || row.paused;
-  const chats = await Promise.all(rows.map(async (row): Promise<ThreadRunActivity> => {
-    const source = open(row) ? await activeRunSource(db, { userId, threadId: row.threadId, runId: row.runId }) : undefined;
+  const details = await listRunActivityDetails(db, userId, rows.filter(open));
+  const sources = new Map(details.map((entry) => [entry.threadId, entry.source]));
+  const chats = rows.map((row): ThreadRunActivity => {
+    const source = sources.get(row.threadId);
     return {
       threadId: row.threadId,
       runId: row.runId,
@@ -132,7 +134,7 @@ async function botRunActivity(
       failedAt: row.failedAt?.toISOString() ?? null,
       completedAt: row.completedAt?.toISOString() ?? null,
     };
-  }));
+  });
   const byBot = new Map<string, BotRunActivity>();
   const newest = (a: ThreadRunActivityRow, b: ThreadRunActivityRow) => b.createdAt.getTime() - a.createdAt.getTime();
   const ordered = rows.map((row, index) => ({ row, chat: chats[index]! }))

@@ -52,9 +52,10 @@ test("members can read and submit actions on their own surfaces", async () => {
   const runId = crypto.randomUUID();
   const submitSurfaceAction = vi.fn(async () => ({ runId }));
   const bot = { id: crypto.randomUUID() };
-  const scopedDb = { select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve([bot]), {
-    limit: async () => [{ botId: bot.id }],
-  }) }) }) } as unknown as Db;
+  const select = vi.fn(() => ({ from: () => ({ innerJoin: () => ({
+    where: () => ({ limit: async () => [{ botId: bot.id }] }),
+  }) }) }));
+  const scopedDb = { select } as unknown as Db;
   const app = new Hono();
   app.use("/api/*", async (c, next) => {
     c.set("actorId", c.req.header("authorization") ?? "anonymous");
@@ -72,6 +73,7 @@ test("members can read and submit actions on their own surfaces", async () => {
   const get = (thread: string, id: string, authorization = "owner") => app.request(path(thread, id), { headers: { authorization } });
   const found = await get(threadId.toUpperCase(), surfaceId.toUpperCase());
   expect(found.status).toBe(200);
+  expect(select).toHaveBeenCalledTimes(1);
   expect(await found.json()).toEqual(body);
   expect(found.headers.get("cache-control")).toBe("private, no-store");
   for (const denied of [await get(threadId, surfaceId, "other"), await get(crypto.randomUUID(), surfaceId),

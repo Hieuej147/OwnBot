@@ -5,7 +5,7 @@ import {
   deleteUsersByIds,
   getThreadForUser,
   loadMessages,
-  replayEvents,
+  loadThreadEvents,
   schema,
 } from "@ownbot/db";
 import { type EventSink, framesOf } from "@ownbot/runner/executor/internal-runtime.ts";
@@ -150,7 +150,7 @@ describe.skipIf(!enabled)("projectMessages rebuilds messages from the event log"
 
   /** (id, role, text, run_id, parent_id) in read order: from the log, and from messages. */
   async function bothSides(threadId: string, userId: string) {
-    const projected = projectMessages(await replayEvents(harness.db, { threadId })).map((message) => ({
+    const projected = projectMessages(await loadThreadEvents(harness.db, { threadId, userId })).map((message) => ({
       id: message.id,
       role: message.role,
       text: message.text,
@@ -301,7 +301,7 @@ describe.skipIf(!enabled)("projectMessages rebuilds messages from the event log"
       }),
     );
 
-    const events = await replayEvents(harness.db, { threadId });
+    const events = await loadThreadEvents(harness.db, { threadId, userId });
     expect(events.map((event) => event.seq)).toEqual(events.map((_, index) => index + 1));
     const { projected, stored } = await bothSides(threadId, userId);
     // The legacy user message was never logged; the legacy parent came from the backfill.

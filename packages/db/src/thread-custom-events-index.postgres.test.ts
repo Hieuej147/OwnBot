@@ -5,7 +5,7 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "./migration-test-db.ts";
 import { createBot } from "./repos/bots.ts";
-import { listContextCompactionMarkers, listMemoryChangeThreadEvents, listRoutineThreadEvents } from "./repos/events.ts";
+import { listThreadHistoryEvents } from "./repos/events.ts";
 import { listTaskReports } from "./repos/task-reports.ts";
 import * as schema from "./schema.ts";
 
@@ -59,11 +59,12 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("thread custom event index"
     const queries: { query: string; params: unknown[] }[] = [];
     const db = drizzle(client, { schema, logger: { logQuery(query, params) { queries.push({ query, params }); } } });
     try {
-      expect(await listContextCompactionMarkers(db, { userId, threadId })).toHaveLength(5);
-      expect(await listRoutineThreadEvents(db, userId, threadId)).toHaveLength(2);
-      expect(await listMemoryChangeThreadEvents(db, userId, threadId)).toHaveLength(1);
+      const history = await listThreadHistoryEvents(db, { userId, threadId });
+      expect(history.contextMarkers).toHaveLength(5);
+      expect(history.routineEvents).toHaveLength(2);
+      expect(history.memoryEvents).toHaveLength(1);
       expect(await listTaskReports(db, { userId, threadId })).toEqual([]);
-      expect(queries).toHaveLength(4);
+      expect(queries).toHaveLength(2);
       for (const captured of queries) {
         const plan = await client.unsafe(`EXPLAIN (FORMAT JSON) ${captured.query}`, captured.params as (string | number)[]);
         const nodes: PlanNode[] = [];

@@ -164,10 +164,8 @@ export async function listThreadRunActivity(db: Db, { userId }: { userId: string
   const paused = sql<boolean>`(${runs.status} in ('waiting_input', 'waiting_takeover'))`;
   const open = sql`(${active} or ${queued} or ${paused})`;
   const recent = sql`now() - interval '1 minute'`;
-  const selectedRun = db.selectDistinctOn([threads.id], {
-    botId: threads.botId,
+  const candidates = (condition: ReturnType<typeof and>) => db.select({
     threadId: runs.threadId,
-    resetSeq: threads.resetSeq,
     runId: runs.id,
     status: runs.status,
     createdAt: runs.createdAt,
@@ -177,14 +175,35 @@ export async function listThreadRunActivity(db: Db, { userId }: { userId: string
     active: active.as("active"),
     queued: queued.as("queued"),
     paused: paused.as("paused"),
+    open: open.as("is_open"),
+  }).from(runs).where(and(eq(runs.threadId, threads.id), condition));
+  // Each branch can use its own index range. Overlap is harmless when picking one row.
+  const eligible = candidates(and(inArray(runs.status, ["running", "queued", "leased", "waiting_input", "waiting_takeover"]), open))
+    .unionAll(candidates(sql`${runs.createdAt} > ${recent}`))
+    .unionAll(candidates(sql`${runs.finishedAt} > ${recent}`))
+    .as("eligible_run");
+  const newest = db.select().from(eligible)
+    .orderBy(desc(eligible.open), desc(eligible.createdAt), desc(eligible.runId))
+    .limit(1).as("newest_run");
+  const selectedRun = db.select({
+    botId: threads.botId,
+    threadId: newest.threadId,
+    resetSeq: threads.resetSeq,
+    runId: newest.runId,
+    status: newest.status,
+    createdAt: newest.createdAt,
+    finishedAt: newest.finishedAt,
+    initiator: newest.initiator,
+    taskId: newest.taskId,
+    active: newest.active,
+    queued: newest.queued,
+    paused: newest.paused,
   })
     .from(threads)
     .innerJoin(bots, eq(bots.id, threads.botId))
-    .innerJoin(runs, eq(runs.threadId, threads.id))
+    .innerJoinLateral(newest, sql`true`)
     .where(and(eq(threads.userId, userId), isNull(threads.archivedAt),
-      botAccessCondition(userId), isNull(bots.archivedAt),
-      sql`(${open} or ${runs.createdAt} > ${recent} or ${runs.finishedAt} > ${recent})`))
-    .orderBy(threads.id, desc(open), desc(runs.createdAt), desc(runs.id))
+      botAccessCondition(userId), isNull(bots.archivedAt)))
     .as("selected_run");
 
   const error = db.select({
@@ -247,7 +266,8 @@ export async function listThreadRunActivity(db: Db, { userId }: { userId: string
     completedAt: sql<Date | null>`case when ${selectedRun.status} = 'completed' and ${selectedRun.finishedAt} > ${recent}
       then ${selectedRun.finishedAt} end`.mapWith((value: string | Date) => new Date(value)),
   }).from(selectedRun)
-    .leftJoinLateral(error, eq(selectedRun.status, "failed"));
+    .leftJoinLateral(error, eq(selectedRun.status, "failed"))
+    .orderBy(selectedRun.threadId);
 }
 
 export async function getBotForUser(
