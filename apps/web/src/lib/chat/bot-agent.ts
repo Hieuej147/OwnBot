@@ -1,5 +1,5 @@
 import { EventType, FunctionMiddleware, HttpAgent } from "@ag-ui/client";
-import { catchError, filter, from, map, mergeMap, switchMap, tap, finalize, throwError } from "rxjs";
+import { catchError, EMPTY, filter, from, map, mergeMap, switchMap, tap, finalize, throwError } from "rxjs";
 import { apiFetch } from "../../api/client.js";
 import { agentRunPath, clearProviderRetry, clearRunCompletion, noteProviderRetryFrame, noteRunCompletionFrame, releaseRunCompletion, createSnapshotNormalizer, omitChatAttachmentMetadata } from "@ownbot/client-core";
 import { noteToolResult } from "./live-tool-errors.js";
@@ -69,6 +69,9 @@ export function createBotAgent({ botId, resolveThreadId, onRunStart, onRunEnd, o
               terminal ||= event.type === EventType.RUN_FINISHED || event.type === EventType.RUN_ERROR;
               if (event.type === EventType.RUN_ERROR && event.code !== "cancelled") onRunFailure?.(runId);
             }),
+            // The run already ended: a connection that drops before the response closes loses nothing. An abort
+            // the page asked for, and any error before the terminal event, still end the run with that error.
+            catchError((error: unknown) => terminal && !(error instanceof Error && error.name === "AbortError") ? EMPTY : throwError(() => error)),
             mergeMap((event) => from(normalize(event))),
             mergeMap((event) => from(visibleReasoning(event))),
             map((event) => normalizeRichUiActivity(event, runId, onSurface && ((surface) => {
