@@ -5,8 +5,8 @@ import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from 
 import { ChangeEventSchema, ChangeNotificationSchema, ChannelHistorySchema, ChannelRecordSchema, CONTEXT_COMPACTED_EVENT, type ChangeEvent } from "@ownbot/contracts";
 import {
   appendChannelMessage, appendMessages, appendRunBatch, beginRun, botAccessCondition, bots, CHANGE_CHANNEL, changePersonRole, claimRunLease,
-  clearThreadContext, createBot, createDb, createThread, enqueueChatMessage, finishRun, hostBotGrants, loadThreadEvents,
-  publishBotChanges, publishChanges, revokedAccess, revokeUserAccess, updateHostAccess, users, type DatabaseHandle,
+  clearThreadContext, createBot, createDb, createRun, createThread, enqueueChatMessage, ensureLocalBotInbox, finishRun, hostBotGrants, loadThreadEvents,
+  publishBotChanges, publishChanges, queueBotDelivery, recordEffect, revokedAccess, revokeUserAccess, updateHostAccess, users, type DatabaseHandle,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { createApp } from "@ownbot/server";
@@ -145,6 +145,48 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     await expectRecipients([archived.id], []);
     await expectRecipients([shared.id, archived.id], [...managers, granted]);
     await expectRecipients([shared.id, archived.id], [...managers, granted, ungranted], true);
+  });
+
+  test("a bot-to-bot message changes only its owner's bot list", async () => {
+    const db = scratch.handle.db;
+    const member = await seedActor(db);
+    const sender = await createBot(db, { userId: hostOwner, name: "Shared sender" });
+    const recipient = await createBot(db, { userId: hostOwner, name: "Shared recipient" });
+    await db.insert(hostBotGrants).values([
+      { userId: member, botId: sender.id, level: "chat" },
+      { userId: member, botId: recipient.id, level: "chat" },
+    ]);
+    const source = await createThread(db, { userId: hostOwner, botId: sender.id });
+    expect(await ensureLocalBotInbox(db, { userId: hostOwner, botId: recipient.id })).toBeTruthy();
+    const runId = crypto.randomUUID();
+    await createRun(db, { id: runId, threadId: source.id, status: "queued" });
+    const lease = await claimRunLease(db, { userId: hostOwner, threadId: source.id, runId, owner: crypto.randomUUID(), durationMs: 60_000 });
+    if (!lease || typeof lease === "string") throw new Error("Expected the worker to claim the run");
+    const { effect } = await recordEffect(db, {
+      userId: hostOwner, botId: sender.id, threadId: source.id, runId, toolCallId: crypto.randomUUID(), tool: "send_message",
+      intent: "write", argsFingerprint: "a".repeat(64), decidedAuditId: crypto.randomUUID(), status: "executing",
+    });
+
+    const marker = { topic: "channel" as const, id: crypto.randomUUID() };
+    const told: string[] = [];
+    let markerReceived!: () => void;
+    const done = new Promise<void>((resolve) => { markerReceived = resolve; });
+    const subscription = await api.listen(CHANGE_CHANNEL, (payload) => {
+      const { change, userIds } = ChangeNotificationSchema.parse(JSON.parse(payload));
+      if (change.topic === "bots") told.push(...userIds);
+      if (change.topic === "channel" && change.id === marker.id) markerReceived();
+    });
+    onTestFinished(() => subscription.unlisten());
+    await db.transaction(async (tx) => {
+      expect(await queueBotDelivery(tx, {
+        lease, effectId: effect.id, argsFingerprint: "a".repeat(64),
+        message: { recipientAgentIds: [recipient.id], text: "Please review this.", expectsReply: false },
+      })).toMatchObject({ ok: true });
+      await publishChanges(tx, [{ userIds: [hostOwner], change: marker }]);
+    });
+    await done;
+    expect(told).toContain(hostOwner);
+    expect(told).not.toContain(member);
   });
 
   test("one LISTEN delivers thread changes only to the thread owner and bot changes to the bot audience", async () => {
