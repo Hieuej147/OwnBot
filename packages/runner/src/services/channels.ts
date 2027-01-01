@@ -39,7 +39,7 @@ import {
   removeChannelMember,
   requestRunStop,
   resumeChannelTask,
-  runStatuses,
+  runStates,
   listPendingInterrupts,
   sendChannelMessage,
   stopChannelTask,
@@ -94,13 +94,17 @@ function messageResponse(row: ChannelMessageRow, extras?: MessageExtras): Channe
   };
 }
 
-function taskResponse(task: ChannelTaskWithRequest, waiting: ReadonlySet<string>, extras?: MessageExtras): ChannelTask {
+type LiveRuns = { waiting: ReadonlySet<string>; startedAt: ReadonlyMap<string, string> };
+
+function taskResponse(task: ChannelTaskWithRequest, { waiting, startedAt }: LiveRuns, extras?: MessageExtras): ChannelTask {
+  const runStartedAt = task.runId === null ? undefined : startedAt.get(task.runId);
   return {
     id: task.id, channelId: task.channelId, recipientBotId: task.recipientBotId, operationId: task.operationId,
     status: task.status, discardReason: task.discardReason, request: messageResponse(task.request, extras),
     resultMessageId: task.resultMessageId, executionThreadId: task.executionThreadId, runId: task.runId,
     kind: task.kind, parentTaskId: task.parentTaskId, requestedByBotId: task.requestedByBotId,
     waitingForPerson: task.runId !== null && waiting.has(task.runId),
+    ...(runStartedAt ? { runStartedAt } : {}),
     createdAt: task.createdAt.toISOString(), updatedAt: task.updatedAt.toISOString(),
   };
 }
@@ -194,21 +198,24 @@ export function createChannelService(db: Db) {
     const [tasks, sends] = await Promise.all([channelTasksOfMessages(db, userId, messageIds), channelSendsOf(db, userId, messageIds)]);
     return { tasks, sends };
   }
-  /** The runs among these that wait for the person (an approval or a question). */
-  async function waitingRuns(userId: string, tasks: readonly ChannelTaskRow[]): Promise<Set<string>> {
+  /** The running tasks' runs: which wait for the person (an approval or a question), and when each started. */
+  async function liveRuns(userId: string, tasks: readonly ChannelTaskRow[]): Promise<LiveRuns> {
     const admitted = tasks.filter((task) => task.status === "admitted" && task.runId && task.executionThreadId);
-    if (admitted.length === 0) return new Set();
-    const [statuses, interrupts] = await Promise.all([
-      runStatuses(db, userId, admitted.map((task) => ({ threadId: task.executionThreadId!, runId: task.runId! }))),
+    if (admitted.length === 0) return { waiting: new Set(), startedAt: new Map() };
+    const [states, interrupts] = await Promise.all([
+      runStates(db, userId, admitted.map((task) => ({ threadId: task.executionThreadId!, runId: task.runId! }))),
       listPendingInterrupts(db, { userId }),
     ]);
     const live = new Set(interrupts.map((interrupt) => interrupt.runId));
-    return new Set([...statuses].filter(([id, status]) =>
-      status === "waiting_input" || status === "waiting_takeover" || (status === "running" && live.has(id))).map(([runId]) => runId));
+    return {
+      waiting: new Set([...states].filter(([id, { status }]) =>
+        status === "waiting_input" || status === "waiting_takeover" || (status === "running" && live.has(id))).map(([runId]) => runId)),
+      startedAt: new Map([...states].map(([runId, { createdAt }]) => [runId, createdAt.toISOString()])),
+    };
   }
   async function tasksResponse(userId: string, tasks: readonly ChannelTaskWithRequest[]): Promise<ChannelTask[]> {
-    const [waiting, extras] = await Promise.all([waitingRuns(userId, tasks), extrasFor(userId, [...new Set(tasks.map((task) => task.request.id))])]);
-    return tasks.map((task) => taskResponse(task, waiting, extras));
+    const [runs, extras] = await Promise.all([liveRuns(userId, tasks), extrasFor(userId, [...new Set(tasks.map((task) => task.request.id))])]);
+    return tasks.map((task) => taskResponse(task, runs, extras));
   }
   async function stopRuns(userId: string, runs: readonly { threadId: string; runId: string }[]): Promise<void> {
     for (const run of runs) await requestRunStop(db, { userId, ...run });

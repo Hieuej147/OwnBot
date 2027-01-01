@@ -80,4 +80,6 @@ test("live drafts follow running tasks with a run, oldest first, up to the limit
   expect(targets.map((target) => target.id)).toEqual([...running].reverse().slice(0, LIVE_DRAFT_LIMIT).map((target) => target.id));
   expect(targets[0]).toMatchObject({ runId: running.at(-1)!.runId, executionThreadId: running.at(-1)!.executionThreadId });
   expect(liveDraftTargets([waiting])).toMatchObject([{ runId: waiting.runId, waitingForPerson: true }]);
+  const dated = task({ runId: id(), executionThreadId: id(), runStartedAt: "2026-12-31T10:00:00.000Z" });
+  expect(liveDraftTargets([waiting, dated]).map((target) => target.runStartedAt)).toEqual([Date.parse("2026-12-31T10:00:00.000Z"), undefined]);
 });
