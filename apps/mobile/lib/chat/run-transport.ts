@@ -2,7 +2,24 @@ import { A2UI_PREVIEW_ACTIVITY, PROVIDER_RETRY_EVENT } from "@ownbot/contracts";
 import { foregroundRequest, type HostRequest } from "../api/host";
 import { readSse, type SseFrame } from "../api/sse";
 
-/** Keep the event reducer attached while the foreground connection is paused. */
+const MAX_RECONNECTS = 6;
+const reconnectDelay = (attempt: number) => Math.min(500 * 2 ** (attempt - 1), 8_000);
+
+class HostRefusedRun extends Error {
+  constructor(status: number) { super(`HTTP ${status}`); }
+}
+
+/** Resolves true after the delay, or false when the signal aborts first. */
+function pause(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolve(true); }, ms);
+    function onAbort() { clearTimeout(timer); resolve(false); }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Keep the event reducer attached while the foreground connection is paused or dropped. */
 export function createRunTransport(request: HostRequest, threadId: string) {
   let foreground: AbortSignal | undefined;
   const waiting = new Set<() => void>();
@@ -30,6 +47,9 @@ export function createRunTransport(request: HostRequest, threadId: string) {
   async function* frames(response: Response, scope: AbortSignal, runId: string, cursor: number,
     signal: AbortSignal, flush: () => void, completed: () => boolean): AsyncGenerator<SseFrame> {
     let canResume = true;
+    // Reconnects in a row without a new event; a dropped connection retries like rakazo's live stream.
+    let attempts = 0;
+    let lastError: unknown = new Error("Network connection closed before the run finished.");
     while (!signal.aborted) {
       try {
         for await (const frame of readSse(response, AbortSignal.any([scope, signal]))) {
@@ -41,25 +61,36 @@ export function createRunTransport(request: HostRequest, threadId: string) {
             canResume = event?.activityType === A2UI_PREVIEW_ACTIVITY || event?.name === PROVIDER_RETRY_EVENT;
           }
           yield frame;
+          attempts = 0;
           if (frame.seq !== undefined) cursor = frame.seq;
         }
       } catch (error) {
-        if (signal.aborted || !scope.aborted) throw error;
+        if (signal.aborted || error instanceof HostRefusedRun) throw error;
+        lastError = error;
       }
-      if (!scope.aborted || signal.aborted || completed()) return;
+      if (signal.aborted || completed()) return;
+      // A pause for the background is not a failed connection.
+      if (scope.aborted) attempts = 0;
       // Deliver any batched deltas before waiting. The cursor and reducer advance together.
       flush();
       while (!signal.aborted) {
         scope = await nextForeground(signal);
         if (!canResume) throw new DOMException("The run needs to be replayed from saved history.", "AbortError");
+        if (attempts >= MAX_RECONNECTS) throw lastError;
+        if (attempts > 0 && !await pause(reconnectDelay(attempts), AbortSignal.any([scope, signal]))) continue;
+        attempts++;
         try {
           response = await foregroundRequest(request, scope)(`/api/threads/${threadId}/events?runId=${encodeURIComponent(runId)}`, {
             signal, headers: { Accept: "text/event-stream", "Last-Event-ID": String(cursor) },
           });
-          break;
         } catch (error) {
-          if (signal.aborted || !scope.aborted) throw error;
+          if (signal.aborted) throw error;
+          lastError = error;
+          continue;
         }
+        // The host no longer has the run after this cursor: the caller replays it from history.
+        if (response.status >= 400 && response.status < 500) throw new HostRefusedRun(response.status);
+        break;
       }
     }
   }

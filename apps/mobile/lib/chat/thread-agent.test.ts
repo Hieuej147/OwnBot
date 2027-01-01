@@ -232,6 +232,75 @@ describe("the mobile chat runtime", () => {
     expect(returned.isRunning()).toBe(false);
   });
 
+  test("reconnects from its cursor when the host closes the stream while the chat is on screen", async () => {
+    const first = runStream();
+    const next = runStream();
+    const opened = Promise.withResolvers<void>();
+    const foreground = new AbortController();
+    const request = vi.fn<HostRequest>().mockResolvedValueOnce(first.response)
+      .mockImplementationOnce(async () => { opened.resolve(); return next.response; });
+    const transport = createRunTransport(request, thread.id);
+    transport.setForeground(foreground.signal);
+    const gate = frameGate();
+    const agent = new ThreadAgent(thread, (path, init) => foregroundRequest(request, transport.current()!)(path, init),
+      () => runId, vi.fn(), gate.schedule, undefined, undefined, undefined, transport);
+    agent.replay = { runId, startSeq: 17 };
+    const controller = controllerFor(agent, history(user));
+    await controller.__internal_load();
+    const running = controller.resume({ parentId: user.id });
+    try {
+      const before = waitForReply(controller, "Part one");
+      first.writeAt(17, { type: "RUN_STARTED", threadId: thread.id, runId });
+      first.writeAt(18, { type: "TEXT_MESSAGE_START", messageId: replyId, role: "assistant" });
+      first.writeAt(19, { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "Part one" });
+      (await gate.frame)();
+      await before;
+      first.close();
+      await opened.promise;
+      expect(new Headers(request.mock.calls[1]![1]?.headers).get("last-event-id")).toBe("19");
+      const after = waitForReply(controller, "Part one and two");
+      next.writeAt(20, { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: " and two" });
+      next.writeAt(21, { type: "TEXT_MESSAGE_END", messageId: replyId });
+      next.writeAt(22, { type: "RUN_FINISHED", threadId: thread.id, runId });
+      next.close();
+      await after;
+      await running;
+      expect(agent.completed).toBe(true);
+    } finally {
+      foreground.abort();
+      agent.abortRun();
+      await running.catch(() => undefined);
+    }
+  });
+
+  test("fails the run when the host refuses to reconnect it", async () => {
+    const first = runStream();
+    const foreground = new AbortController();
+    const request = vi.fn<HostRequest>().mockResolvedValueOnce(first.response)
+      .mockResolvedValueOnce(Response.json({ error: "not_found" }, { status: 404 }));
+    const transport = createRunTransport(request, thread.id);
+    transport.setForeground(foreground.signal);
+    const gate = frameGate();
+    const agent = new ThreadAgent(thread, (path, init) => foregroundRequest(request, transport.current()!)(path, init),
+      () => runId, vi.fn(), gate.schedule, undefined, undefined, undefined, transport);
+    agent.replay = { runId, startSeq: 17 };
+    const controller = controllerFor(agent, history(user));
+    await controller.__internal_load();
+    const failed = Promise.withResolvers<void>();
+    const running = controller.resume({ parentId: user.id }).catch(() => failed.resolve());
+    try {
+      first.writeAt(17, { type: "RUN_STARTED", threadId: thread.id, runId });
+      first.close();
+      await failed.promise;
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(controller.isRunning()).toBe(false);
+    } finally {
+      foreground.abort();
+      agent.abortRun();
+      await running;
+    }
+  });
+
   test("reports a dropped HTTP stream before the run reaches a terminal event", async () => {
     const stream = runStream();
     const gate = frameGate();
