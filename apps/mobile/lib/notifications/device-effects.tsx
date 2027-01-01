@@ -95,8 +95,8 @@ export function useDismissReadNotifications(session: Session | undefined, regist
       }));
     }
     const unsubscribe = services.changes.subscribe((change) => {
-      if (change.topic === "thread") void reconcile({ threadId: change.id }).catch(() => undefined);
-      if (change.topic === "channel") void reconcile({ groupId: change.id }).catch(() => undefined);
+      if (change.topic === "thread" || change.topic === "thread-read") void reconcile({ threadId: change.id }).catch(() => undefined);
+      if (change.topic === "channel" || change.topic === "channel-read") void reconcile({ groupId: change.id }).catch(() => undefined);
       if (change.topic === "ready" || change.topic === "safety" || change.topic === "tasks") void reconcile().catch(() => undefined);
     });
     void reconcile().catch(() => undefined);

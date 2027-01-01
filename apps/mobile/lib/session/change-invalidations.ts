@@ -12,7 +12,9 @@ export type Invalidation = { queryKey: QueryKey; exact?: boolean; keepRunning?: 
  * safety tick refreshes nothing here; hints already carry every change since its ready.
  */
 export function changeInvalidations(change: Change): Invalidation[] {
-  if (change.topic === "chat-catchup" || change.topic === "computer-activity") return [];
+  if (change.topic === "chat-catchup" || change.topic === "computer-activity" || change.topic === "channel-read") return [];
+  // A chat read changes its unread state, which applyReadChange sets in place; only the bot counts are read again.
+  if (change.topic === "thread-read") return [{ queryKey: mobileBotsKey, keepRunning: true }];
   const recovery = change.topic === "chat-sync-fallback" || (change.topic === "safety" && !change.connected);
   if (change.topic === "safety" && change.connected) return [];
   const keys: Invalidation[] = [];

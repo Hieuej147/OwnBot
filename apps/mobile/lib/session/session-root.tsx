@@ -6,6 +6,7 @@ import { createChangeFeed, type ChangeFeed } from "../api/changes";
 import { startChatCatchup } from "../inbox/chat-catchup";
 import { useForeground } from "../api/use-foreground";
 import { changeInvalidations } from "./change-invalidations";
+import { applyReadChange } from "./read-changes";
 import { clearSavedChats, savedChatsFor } from "../saved/files";
 import type { SavedChats } from "../saved/saved-chats";
 import { createSessionController, SessionProvider } from "./session";
@@ -76,6 +77,7 @@ export function SessionRoot({ children }: { children: ReactNode }) {
   const request = session?.request;
   const active = session?.foreground;
   useEffect(() => services?.changes.subscribe((change) => {
+    applyReadChange(client, services.saved, change);
     for (const { queryKey, exact, keepRunning } of changeInvalidations(change)) {
       void client.invalidateQueries({ queryKey, ...(exact ? { exact } : {}) }, keepRunning ? { cancelRefetch: false } : undefined);
     }

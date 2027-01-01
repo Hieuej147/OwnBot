@@ -24,7 +24,9 @@ export function useUnreadGroupCount() {
     if (!foreground) return;
     void refetch({ cancelRefetch: false });
     return changes.subscribe((change) => {
-      if (change.topic === "channel" || change.topic === "ready" || change.topic === "safety") void refetch({ cancelRefetch: false });
+      if (change.topic === "channel" || change.topic === "channel-read" || change.topic === "ready" || change.topic === "safety") {
+        void refetch({ cancelRefetch: false });
+      }
     });
   }, [changes, foreground, refetch]);
   return query;
@@ -56,19 +58,18 @@ export function useGroupHistory(id: string, focused: boolean) {
 
 export function useReadOpenGroup(id: string, seq: number | undefined, focused: boolean) {
   const { request, foreground } = useSession();
-  const { changes, lifetime } = useSessionServices();
+  const { lifetime } = useSessionServices();
   useEffect(() => {
     if (!focused || !foreground || seq === undefined) return;
     const controller = new AbortController();
     const signal = AbortSignal.any([foreground, lifetime, controller.signal]);
     const frame = requestAnimationFrame(() => {
       if (signal.aborted) return;
-      void updateGroupReadState(request, id, seq, signal).then(() => {
-        if (!signal.aborted) changes.publish({ topic: "channel", id });
-      }).catch(() => undefined);
+      // The host announces the new read position as a channel-read change, which refreshes the unread count.
+      void updateGroupReadState(request, id, seq, signal).catch(() => undefined);
     });
     return () => { cancelAnimationFrame(frame); controller.abort(); };
-  }, [changes, focused, foreground, id, lifetime, request, seq]);
+  }, [focused, foreground, id, lifetime, request, seq]);
 }
 
 export function useGroupWork(id: string, focused: boolean) {

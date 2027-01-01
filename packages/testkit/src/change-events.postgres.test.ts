@@ -251,6 +251,16 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     expect(await clearThreadContext(db, scope)).toMatchObject({ status: "cleared" });
     await expectThreadChange();
 
+    // A read reaches only the reader, as a read change with its position and no content change.
+    const marked = await app.request(`/api/threads/${thread.id}/read-state`, {
+      method: "POST", headers: { ...asUser(owner), "content-type": "application/json" }, body: JSON.stringify({ action: "unread" }),
+    });
+    expect(marked.status).toBe(200);
+    await expectChanges(owner, ownerNext, [{ topic: "thread-read", id: thread.id, position: await marked.json() }]);
+    await expectChanges(hostOwner, managerNext, []);
+    await expectChanges(member, memberNext, []);
+    await expectChanges(outsider, outsiderNext, []);
+
     expect(await updateHostAccess(db, { ...access, level: "none" })).toBe("changed");
     await expectChanges(owner, ownerNext, [botsChange]);
     await expectChanges(member, memberNext, [botsChange]);
@@ -298,7 +308,11 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     expect(await ownerNext()).toEqual({ topic: "channel", id: channel.id });
     expect(await strangerNext()).toEqual({ topic: "channel", id: other.id });
     const history = await app.request(`/api/channels/${channel.id}/messages`, { headers });
-    expect(ChannelHistorySchema.parse(await history.json()).messages).toMatchObject([{ text: "A channel update" }]);
+    const [posted] = ChannelHistorySchema.parse(await history.json()).messages;
+    expect(posted).toMatchObject({ text: "A channel update" });
+    const read = await app.request(`/api/channels/${channel.id}/read-state`, { method: "POST", headers, body: JSON.stringify({ action: "read", seq: posted!.seq }) });
+    expect(read.status).toBe(200);
+    expect(await ownerNext()).toEqual({ topic: "channel-read", id: channel.id, position: await read.json() });
 
     expect(await changePersonRole(db, { actorId: hostOwner, personId: owner, role: "member" })).toBe(true);
     expect(await ownerNext()).toEqual({ topic: "bots" });

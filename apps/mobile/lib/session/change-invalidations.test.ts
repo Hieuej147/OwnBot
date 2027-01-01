@@ -23,3 +23,9 @@ test("the safety tick refreshes lists only while the change feed is down", () =>
   expect(keys({ topic: "safety", connected: true })).toEqual([]);
   expect(keys({ topic: "safety", connected: false })).toEqual(expect.arrayContaining([mobileChatsKey, mobileBotsKey, taskKeys.all, ...approvals]));
 });
+
+test("a read change refetches only the bot unread counts, never chat, group or approval content", () => {
+  expect(changeInvalidations({ topic: "thread-read", id: thread, position: { seq: 3, manualUnreadSeq: 0, unread: false } }))
+    .toEqual([{ queryKey: mobileBotsKey, keepRunning: true }]);
+  expect(keys({ topic: "channel-read", id: thread, position: { seq: 3, readSeq: 3, unread: false } })).toEqual([]);
+});

@@ -102,6 +102,26 @@ test("a thread event invalidates its histories and the chat list", () => {
   close?.();
 });
 
+test("a read event updates the chat read position in place and reloads no content", () => {
+  const { client, source, close } = connect();
+  const threadId = crypto.randomUUID();
+  const channelId = crypto.randomUUID();
+  const current = queryKeys.threadMessages(threadId);
+  client.setQueryData(current, { messages: [], headId: null, readPosition: { seq: 4, manualUnreadSeq: 0, unread: true } });
+  const untouched = [queryKeys.approvalInbox, queryKeys.routineCompletions, queryKeys.channel(channelId), queryKeys.channels];
+  for (const key of [queryKeys.chatList, queryKeys.chat(threadId), queryKeys.bots, ...untouched]) client.setQueryData(key, {});
+
+  const position = { seq: 4, manualUnreadSeq: 0, unread: false };
+  source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "thread-read", id: threadId, position }) }));
+  source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "channel-read", id: channelId, position: { seq: 3, readSeq: 3, unread: false } }) }));
+
+  expect(client.getQueryData(current)).toEqual({ messages: [], headId: null, readPosition: position });
+  expect(client.getQueryState(current)?.isInvalidated).toBe(false);
+  for (const key of [queryKeys.chatList, queryKeys.chat(threadId), queryKeys.bots]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  for (const key of untouched) expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+  close?.();
+});
+
 test("an execution thread event refreshes the group whose open task runs there", () => {
   const { client, source, close } = connect();
   const threadId = crypto.randomUUID();

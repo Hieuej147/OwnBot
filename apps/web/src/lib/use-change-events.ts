@@ -1,7 +1,7 @@
 import { createContext, useEffect, useState } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { queryKeys, taskKeys } from "@ownbot/client-core";
-import { ChangeEventSchema } from "@ownbot/contracts";
+import { ChangeEventSchema, type ThreadHistoryResponse } from "@ownbot/contracts";
 import { CHANGE_EVENTS_URL } from "../api/events";
 import { refreshChatReadState } from "./threads/read-state";
 
@@ -58,6 +58,15 @@ export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolea
         void client.invalidateQueries({ predicate: ({ queryKey: [root, id, kind] }) => root === threadKey && id === change.id && kind === earlierHistoryKey });
         invalidateExecutionThreadChannels(client, change.id);
         refreshChatReadState(client, change.id);
+        break;
+      case "thread-read":
+        // Only the read position moved: keep the history on screen and refresh the unread counts.
+        client.setQueryData<ThreadHistoryResponse>(queryKeys.threadMessages(change.id),
+          (history) => history && { ...history, readPosition: change.position });
+        refreshChatReadState(client, change.id);
+        break;
+      case "channel-read":
+        // The web client shows no unread state for groups, so a group read changes nothing here.
         break;
     }
   });

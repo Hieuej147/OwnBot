@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { ChannelIdSchema } from "./channels.ts";
+import { ChannelIdSchema, ChannelReadPositionSchema } from "./channels.ts";
+import { ThreadReadPositionSchema } from "./threads.ts";
 
 export const ChangeEventSchema = z.discriminatedUnion("topic", [
   z.object({ topic: z.literal("tasks") }).strict(),
@@ -7,6 +8,9 @@ export const ChangeEventSchema = z.discriminatedUnion("topic", [
   z.object({ topic: z.literal("channel"), id: ChannelIdSchema }).strict(),
   z.object({ topic: z.literal("computer-activity"), id: z.string().uuid() }).strict(),
   z.object({ topic: z.literal("thread"), id: z.string().uuid() }).strict(),
+  // Only the read position moved: clients update unread state in place and keep the content they show.
+  z.object({ topic: z.literal("thread-read"), id: z.string().uuid(), position: ThreadReadPositionSchema }).strict(),
+  z.object({ topic: z.literal("channel-read"), id: ChannelIdSchema, position: ChannelReadPositionSchema }).strict(),
 ]);
 export type ChangeEvent = z.infer<typeof ChangeEventSchema>;
 

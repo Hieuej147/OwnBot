@@ -104,7 +104,8 @@ export async function updateThreadReadState(db: Db, scope: Scope, action: Thread
       updates.manualUnreadSeq = await appendReadEvent(tx, scope, THREAD_MARKED_UNREAD_EVENT);
     }
     await tx.update(threads).set(updates).where(ownThread(scope));
-    await publishChanges(tx, [{ userIds: [scope.userId], change: { topic: "thread", id: scope.threadId } }]);
-    return threadReadPosition({ ...thread, ...updates });
+    const position = threadReadPosition({ ...thread, ...updates });
+    await publishChanges(tx, [{ userIds: [scope.userId], change: { topic: "thread-read", id: scope.threadId, position } }]);
+    return position;
   });
 }
