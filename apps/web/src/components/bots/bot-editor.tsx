@@ -195,13 +195,15 @@ export default function BotEditor(props: BotEditorProps) {
     setError(null);
     setUrlError(null);
     const previousSecretId = bot?.runtime.kind === "agui_remote" ? bot.runtime.secretId ?? null : null;
+    // A secret made for this save only, deleted again if the bot is not saved so a retry does not add another.
+    let createdSecretId: string | null = null;
     try {
       let submitted = submittedFields;
       let secretId = keptSecret?.secretId ?? null;
       if (typedKey) {
         // A new key replaces the saved secret's value in place, or becomes a new secret.
         if (secretId) await rotateSecret(secretId, { value: keyValue });
-        else secretId = (await createSecret({ name: secretName(fields.name), value: keyValue })).id;
+        else secretId = createdSecretId = (await createSecret({ name: secretName(fields.name), value: keyValue })).id;
         submitted = { ...submittedFields, runtime: runtimeOf(runtimeKind, endpointUrl, provider, { secretId, secretHeader: secretHeader.trim() }) };
       }
       if (props.bot === null) await props.onSave({ ...submitted, ...(skillIds.size ? { skillIds: [...skillIds] } : {}) });
@@ -219,6 +221,7 @@ export default function BotEditor(props: BotEditorProps) {
       setSavedDraft(draft);
       clearDraft();
     } catch (cause) {
+      if (createdSecretId) await deleteSecret(createdSecretId).catch(() => {});
       const aboutUrl = endpointUrlError(cause);
       if (aboutUrl) setUrlError(aboutUrl);
       else setError(cause instanceof Error ? cause.message : String(cause));

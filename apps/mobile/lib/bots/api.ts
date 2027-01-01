@@ -56,6 +56,11 @@ export async function saveAgentKey(request: HostRequest, key: { id: string } | {
   return secret.id;
 }
 
+/** Deletes a key stored for a save that did not go through. */
+export function deleteAgentKey(request: HostRequest, id: string) {
+  return hostEmpty(request, `/api/secrets/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 const networkPath = (botId: string) => `/api/bots/${encodeURIComponent(botId)}/sandbox/egress`;
 export const getSandboxEgress = (request: HostRequest, botId: string, signal?: AbortSignal) =>
   hostJson(request, networkPath(botId), SandboxEgressResponseSchema, signal ? { signal } : undefined);

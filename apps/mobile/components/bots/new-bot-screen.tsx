@@ -5,7 +5,7 @@ import { ScrollView, Text, View } from "react-native";
 import { createBot } from "../../lib/bots/api";
 import { botBody, botForm, formProblem, keepsKey, saveProblem, testedAgentForm, type AgentTest, type BotForm } from "../../lib/bots/form";
 import { useBotProviders, useBotsChanged } from "../../lib/bots/queries";
-import { withStoredKey } from "../../lib/bots/save";
+import { saveWithStoredKey } from "../../lib/bots/save";
 import { useSession } from "../../lib/session/session";
 import { useAuth } from "../../lib/session/session-root";
 import { useRole } from "../../lib/settings/queries";
@@ -47,11 +47,11 @@ function NewBot() {
     if (problem || saving) return;
     setSaving(true);
     try {
-      const ready = await withStoredKey(request, blank, agent ?? form, keyText, uuid.v4().slice(0, 6));
-      setDraft(ready);
-      setKeyText("");
-      const { title, voice: _voice, ...body } = botBody(ready);
-      const bot = await createBot(request, { ...body, ...(title ? { title } : {}), ...look, welcome: true });
+      // The typed key stays in the form until the bot exists, so a failed create can be sent again.
+      const { result: bot } = await saveWithStoredKey(request, blank, agent ?? form, keyText, uuid.v4().slice(0, 6), (ready) => {
+        const { title, voice: _voice, ...body } = botBody(ready);
+        return createBot(request, { ...body, ...(title ? { title } : {}), ...look, welcome: true });
+      });
       void changed();
       router.replace({ pathname: "/bot/[botId]", params: { botId: bot.id } });
     } catch (cause) { setError(saveProblem(cause)); setSaving(false); }
