@@ -85,12 +85,15 @@ export async function publishBotChanges(
   await publishChanges(tx, [{ userIds: [...recipients.map(({ userId }) => userId), ...(options.also ?? [])], change: { topic: "bots" } }]);
 }
 
+/**
+ * A run of the thread changed state. The bot list shows run activity only from the caller's own
+ * chats, so only the thread owner's list changes: the rest of the bot's audience is not told.
+ */
 export async function publishThreadBotChange(tx: DbTransaction, scope: { userId: string; threadId: string }): Promise<void> {
-  const [thread] = await tx.select({ id: threads.id, userId: threads.userId, botId: threads.botId }).from(threads)
+  const [thread] = await tx.select({ id: threads.id, userId: threads.userId }).from(threads)
     .where(and(eq(threads.id, scope.threadId), eq(threads.userId, scope.userId)));
   if (thread) {
-    await publishBotChanges(tx, [thread.botId]);
-    await publishChanges(tx, [threadChange(thread)]);
+    await publishChanges(tx, [{ userIds: [thread.userId], change: { topic: "bots" } }, threadChange(thread)]);
     await recordTaskThreadActivity(tx, scope);
   }
 }

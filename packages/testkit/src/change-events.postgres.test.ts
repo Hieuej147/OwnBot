@@ -196,10 +196,12 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     await expectChanges(hostOwner, managerNext, [botsChange]);
     await expectChanges(outsider, outsiderNext, []);
 
-    async function expectThreadChange(withBots = false, withMember = withBots) {
+    // A run's state is part of only its thread owner's bot list, so the rest of the bot audience
+    // is not asked to reload theirs.
+    async function expectThreadChange(withBots = false) {
       await expectChanges(owner, ownerNext, withBots ? [botsChange, threadChange] : [threadChange]);
-      await expectChanges(hostOwner, managerNext, withBots ? [botsChange] : []);
-      await expectChanges(member, memberNext, withMember ? [botsChange] : []);
+      await expectChanges(hostOwner, managerNext, []);
+      await expectChanges(member, memberNext, []);
       await expectChanges(outsider, outsiderNext, []);
     }
 
@@ -269,9 +271,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     expect((await app.request(`/api/bots/${bot.id}`, { headers: asUser(member) })).status).toBe(404);
     const runId = crypto.randomUUID();
     expect(await beginRun(db, { ...scope, runId, resume: null, fingerprint: () => null })).toMatchObject({ ok: true });
-    await expectThreadChange(true, false);
+    await expectThreadChange(true);
     expect(await finishRun(db, { ...scope, runId, from: ["running"], to: "completed", finishedAt: new Date(), events: [] })).toMatchObject({ ok: true });
-    await expectThreadChange(true, false);
+    await expectThreadChange(true);
 
     expect(await revokeUserAccess(db, { userId: member, revokedBy: hostOwner })).toBe(true);
     // The feed rechecks the credential before each write, so a revoked member gets no further changes.
