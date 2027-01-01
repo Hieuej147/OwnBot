@@ -66,26 +66,36 @@ export async function createEventTail(input: {
       } else replayThrough = snapshot.replayThrough;
     }
   } catch (error) { await cleanup(); throw error; }
-  const mayStream = async () => !abort.signal.aborted && (!input.authorize || await input.authorize()) && !abort.signal.aborted;
+  // A frame goes out only on an access check made after the page holding it was read and after the
+  // consumer took the previous frame. One check covers both, so it is not repeated until either happens.
+  let verified = false;
+  const mayStream = async () => {
+    if (abort.signal.aborted) return false;
+    if (input.authorize && !verified) verified = await input.authorize();
+    return !abort.signal.aborted && (!input.authorize || verified);
+  };
   const source = (async function* () {
     try {
       if (!await mayStream()) return;
       for (const frame of first) {
-        if (input.authorize ? !await mayStream() : abort.signal.aborted) return;
+        if (!await mayStream()) return;
         yield frame;
+        verified = false;
       }
       if (input.after !== undefined && replayThrough !== undefined) {
         let afterSeq = input.after;
         while (afterSeq < replayThrough) {
           const rows = await loadThreadEventsAfter(input.db, { ...scope, afterSeq, throughSeq: replayThrough, limit: EVENT_PAGE_SIZE });
-          if (input.authorize && !await mayStream()) return;
+          verified = false;
+          if (!await mayStream()) return;
           for (const row of rows) {
             if (abort.signal.aborted) return;
             if (row.runId === target) continue;
             const frame = storedWireEvent(row);
             if (!frame) continue;
-            if (input.authorize && !await mayStream()) return;
+            if (!await mayStream()) return;
             yield frame;
+            verified = false;
           }
           if (rows.length < EVENT_PAGE_SIZE) break;
           afterSeq = rows.at(-1)!.seq;
@@ -98,10 +108,11 @@ export async function createEventTail(input: {
       let cursor = Math.max(start, input.resumeFromCursor && input.runId ? input.after ?? start : start);
       let draining = false;
       for (;;) {
-        if (!await mayStream()) return;
+        if (abort.signal.aborted) return;
         const seen = version;
         const rows = await loadThreadEventsAfter(input.db, { ...scope, afterSeq: cursor, limit: EVENT_PAGE_SIZE });
-        if (input.authorize && !await mayStream()) return;
+        verified = false;
+        if (!await mayStream()) return;
         for (const row of rows) {
           if (abort.signal.aborted) return;
           cursor = row.seq;
@@ -114,8 +125,9 @@ export async function createEventTail(input: {
           }
           if (frame) {
             // The consumer can pause between frames of one batch; access may end meanwhile.
-            if (input.authorize && !await mayStream()) return;
+            if (!await mayStream()) return;
             yield frame;
+            verified = false;
           }
           if (row.type === "RUN_FINISHED" || row.type === "RUN_ERROR") return;
         }
@@ -124,8 +136,9 @@ export async function createEventTail(input: {
         const latest = [...pendingPreviews.values()];
         pendingPreviews.clear();
         for (const frame of latest) {
-          if (input.authorize ? !await mayStream() : abort.signal.aborted) return;
+          if (!await mayStream()) return;
           yield frame;
+          verified = false;
         }
         const run = await getRunForThreadUser(input.db, { ...scope, runId: target });
         if (!run || !["queued", "leased", "running"].includes(run.status)) {
