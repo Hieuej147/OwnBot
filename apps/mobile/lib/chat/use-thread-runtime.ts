@@ -164,6 +164,8 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         if (!sendFailed.current) setError(history.lastRunError ? describeRunError(history.lastRunError.message) : undefined);
         agent.replay = history.activeRun ?? null;
         if (agent.replay) {
+          // The host already knows the run, so Stop works before the replay connects.
+          setRunId(agent.replay.runId);
           // Typed as void, but it returns a promise that rejects after onError has already reported the failure.
           void Promise.resolve(threadRuntime.resumeRun({ parentId: importedHead.current })).catch(() => undefined);
         }
@@ -180,7 +182,10 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
       } else if (change.topic === "chat-catchup" && change.thread.id === thread.id) {
         prefetched = change.snapshot;
         sync.changed();
-      } else if (change.topic === "safety") sync.refresh();
+      } else if (change.topic === "safety" && !busy()) {
+        // The live stream carries a running reply; the safety reload is for a chat without one.
+        sync.refresh();
+      }
     });
 
     const unsubscribe = threadRuntime.subscribe(() => {
@@ -243,6 +248,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     changes.publish({ topic: "thread", id: thread.id });
   }
 
-  return { runtime, ready, historyVersion, readView: ready ? readView : undefined, history,
+  // Read markers and the queue stay on screen while the app is away; ready gates only the actions.
+  return { runtime, ready, historyVersion, readView: missing ? undefined : readView, history,
     refreshContext, reactions, updateReactions, error, showingSaved, missing, runId, canStop: !!runId && !stopping, stop };
 }

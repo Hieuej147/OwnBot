@@ -56,7 +56,8 @@ export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus,
   const client = useQueryClient();
   const { request, foreground } = useSession();
   const { saved, lifetime, changes } = useSessionServices();
-  const [cached, setCached] = useState<Awaited<ReturnType<SavedChats["readChat"]>>>();
+  // The saved copy draws on the first frame; the queued read below replaces it with the checked copy.
+  const [cached, setCached] = useState<Awaited<ReturnType<SavedChats["readChat"]>>>(() => saved.peekChat(id));
   const chat = useQuery({ queryKey: ["mobile", "chat", id], enabled: focused && !!foreground,
     queryFn: ({ signal }) => {
       if (!foreground) throw new DOMException("The app is in the background.", "AbortError");
@@ -94,7 +95,7 @@ export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus,
   const thread = chat.data ?? listed ?? cached?.thread;
   return (
     <SafeArea className="flex-1 bg-background">
-      {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={focused ? foreground : undefined}
+      {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={foreground}
         focused={focused} onBack={back} initial={cached?.history} task={task} taskPanel={taskPanel} taskSubtitle={taskSubtitle}
         taskWaitingStatus={taskWaitingStatus} taskFailure={taskFailure} beforeComposer={beforeComposer} targetMessage={targetMessage} /> : <>
         <ScreenHeader title={task?.title ?? "Chat"} subtitle={taskSubtitle} back={back} />

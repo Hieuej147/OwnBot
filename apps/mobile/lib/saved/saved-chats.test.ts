@@ -38,6 +38,20 @@ test("keeps the last 100 messages on the current branch and omits in-flight text
   expect(saved?.history.messages.some((row) => row.runId === uuid(80))).toBe(false);
 });
 
+test("shows a saved chat synchronously, from memory or from disk, so an opened chat draws without a skeleton", async () => {
+  const { files, backend } = storage();
+  const chats = createSavedChats(backend, new AbortController().signal);
+  expect(chats.peekChat(thread(1).id)).toBeUndefined();
+  await chats.writeChat(thread(1), { messages: [message(0)], headId: "message-0" });
+  expect(chats.peekChat(thread(1).id)?.history.messages.map((row) => row.id)).toEqual(["message-0"]);
+
+  // A new app start has no memory copy and reads the newest file directly.
+  const restarted = createSavedChats({ ...backend, readSync: (name) => new TextDecoder().decode(files.get(name)) }, new AbortController().signal);
+  expect(restarted.peekChat(thread(1).id)?.thread.id).toBe(thread(1).id);
+  await restarted.removeChat(thread(1).id);
+  expect(restarted.peekChat(thread(1).id)).toBeUndefined();
+});
+
 test("keeps the inbox and evicts the least recently used chat at 40 copies", async () => {
   const { files, backend } = storage();
   const cache = createSavedChats(backend, new AbortController().signal);
