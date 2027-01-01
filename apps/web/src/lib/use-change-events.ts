@@ -23,9 +23,39 @@ function invalidateExecutionThreadChannels(client: QueryClient, threadId: string
 }
 export const ChangeFeedReady = createContext(false);
 
+const REOPEN_FIRST_MS = 1_000;
+const REOPEN_MAX_MS = 30_000;
+
 export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolean) => void): (() => void) | undefined {
   if (typeof EventSource === "undefined") return;
-  const source = new EventSource(CHANGE_EVENTS_URL, { withCredentials: true });
+  let source: EventSource;
+  let reopen: ReturnType<typeof setTimeout> | undefined;
+  let wait = REOPEN_FIRST_MS;
+  const open = () => {
+    reopen = undefined;
+    source = new EventSource(CHANGE_EVENTS_URL, { withCredentials: true });
+    listen(client, source, () => {
+      wait = REOPEN_FIRST_MS;
+      onReady?.(true);
+    }, () => {
+      onReady?.(false);
+      // The browser retries a dropped connection itself, but gives up for good after an HTTP error
+      // (a proxy's 502 while the server restarts): open a new feed, backing off.
+      if (source.readyState !== EventSource.CLOSED || reopen !== undefined) return;
+      source.close();
+      reopen = setTimeout(open, wait);
+      wait = Math.min(wait * 2, REOPEN_MAX_MS);
+    });
+  };
+  open();
+  return () => {
+    clearTimeout(reopen);
+    source.close();
+    onReady?.(false);
+  };
+}
+
+function listen(client: QueryClient, source: EventSource, onReady: () => void, onError: () => void) {
   source.addEventListener("changed", (event) => {
     let value: unknown;
     try {
@@ -71,7 +101,7 @@ export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolea
     }
   });
   source.addEventListener("ready", () => {
-    onReady?.(true);
+    onReady();
     void client.invalidateQueries({ queryKey: taskKeys.all });
     void client.invalidateQueries({ queryKey: queryKeys.approvalInbox });
     void client.invalidateQueries({ queryKey: queryKeys.routineCompletions });
@@ -81,11 +111,7 @@ export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolea
     void client.invalidateQueries({ predicate: ({ queryKey: [root, , kind] }) => root === threadKey && (kind === currentHistoryKey || kind === earlierHistoryKey) });
     void client.invalidateQueries({ queryKey: queryKeys.chatList });
   });
-  source.addEventListener("error", () => onReady?.(false));
-  return () => {
-    source.close();
-    onReady?.(false);
-  };
+  source.addEventListener("error", onError);
 }
 
 export function useChangeEvents() {
