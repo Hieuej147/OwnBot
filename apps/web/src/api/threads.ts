@@ -9,6 +9,7 @@ import {
   ThreadReadPositionSchema,
   ThreadReadStateBodySchema,
   ThreadSurfaceBodySchema,
+  ThreadTaskReportPageSchema,
   type A2uiActionRequest,
   type ThreadHistoryMessage,
   type ThreadPage,
@@ -17,7 +18,7 @@ import {
   type ThreadReadStateBody,
 } from "@ownbot/contracts";
 import { apiFetch, apiJson } from "./client.js";
-import { InvalidThreadHistoryResponseError, parseThreadHistoryResponse, queryKeys, threadMessagesPath, threadReplayPath } from "@ownbot/client-core";
+import { InvalidThreadHistoryResponseError, loadHistoryTaskReports, parseThreadHistoryResponse, queryKeys, threadMessagesPath, threadReplayPath } from "@ownbot/client-core";
 
 export type Thread = Pick<ThreadRecord, "id" | "botId" | "title" | "createdAt" | "updatedAt" | "unread">;
 
@@ -52,7 +53,12 @@ export async function getThread(id: string): Promise<Thread> {
 
 /** Messages (with their tree), the active branch head and the reactions of one thread. */
 export async function listThreadMessages(threadId: string): Promise<ThreadMessagesResponse> {
-  return parseThreadHistoryResponse(await apiJson<unknown>(threadMessagesPath(threadId)));
+  const history = parseThreadHistoryResponse(await apiJson<unknown>(threadMessagesPath(threadId)));
+  return loadHistoryTaskReports(history, threadId, "current", loadTaskReportPage);
+}
+
+async function loadTaskReportPage(path: string) {
+  return ThreadTaskReportPageSchema.parse(await apiJson<unknown>(path));
 }
 
 export async function getThreadSurface(threadId: string, surfaceId: string, signal: AbortSignal) {
@@ -69,7 +75,8 @@ export async function submitThreadSurfaceAction(threadId: string, surfaceId: str
 export async function listEarlierThreadMessages(threadId: string, messageId?: string): Promise<ThreadMessagesResponse> {
   const query = new URLSearchParams({ scope: "earlier" });
   if (messageId) query.set("messageId", messageId);
-  return parseThreadHistoryResponse(await apiJson<unknown>(`/api/threads/${encodeURIComponent(threadId)}/messages?${query}`));
+  const history = parseThreadHistoryResponse(await apiJson<unknown>(`/api/threads/${encodeURIComponent(threadId)}/messages?${query}`));
+  return loadHistoryTaskReports(history, threadId, "earlier", loadTaskReportPage);
 }
 
 /**
@@ -124,7 +131,12 @@ export async function loadHistory(threadId: string, fetch: typeof globalThis.fet
         throw new Error(`Failed to load history: ${res.status} ${res.statusText}`);
       }
       try {
-        return parseThreadHistoryResponse(await res.json());
+        const history = parseThreadHistoryResponse(await res.json());
+        return loadHistoryTaskReports(history, threadId, "current", async (path) => {
+          const page = await fetch(path);
+          if (!page.ok) throw new Error(`Failed to load task reports: ${page.status} ${page.statusText}`);
+          return ThreadTaskReportPageSchema.parse(await page.json());
+        });
       } catch (error) {
         if (!(error instanceof InvalidThreadHistoryResponseError) || attempt === 1) throw error;
       }

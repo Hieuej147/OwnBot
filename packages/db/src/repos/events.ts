@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, getTableColumns, gt, gte, inArray, isNotNull, lte, notExists, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, getTableColumns, gt, gte, inArray, isNotNull, isNull, lte, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { events, runs, threads, type Event, type Run } from "../schema.ts";
@@ -96,29 +96,6 @@ export async function insertEvents(
   return inserted.sort((a, b) => a.seq - b.seq);
 }
 
-export async function replayEvents(
-  db: Db,
-  input: { threadId: string; lastSeenEventId?: string | null },
-): Promise<Event[]> {
-  let afterSeq: number | null = null;
-  if (input.lastSeenEventId) {
-    const [seen] = await db
-      .select({ seq: sql`case when ${events.id}::text = ${input.lastSeenEventId} then ${events.seq} else ${events.seq} - 1 end`.mapWith(Number) })
-      .from(events)
-      .where(and(eq(events.threadId, input.threadId), or(eq(events.id, input.lastSeenEventId), sql`${events.compactedTextHead}->>'id' = ${input.lastSeenEventId}`)))
-      .limit(1);
-    afterSeq = seen?.seq ?? null;
-  }
-
-  const where =
-    afterSeq === null
-      ? eq(events.threadId, input.threadId)
-      : and(eq(events.threadId, input.threadId), gt(events.seq, afterSeq));
-
-  const rows = await db.select().from(events).where(where).orderBy(asc(events.seq));
-  return rows.map((row) => sliceCompactedText(row, afterSeq ?? undefined));
-}
-
 /** One run's events of the user's thread with seq <= `maxSeq`, in seq order; empty when the thread is not the user's. */
 export async function loadRunEventsThrough(
   db: Db,
@@ -184,13 +161,6 @@ export async function runStartSeq(db: Db | DbTransaction, input: { threadId: str
   return row?.seq ?? 1;
 }
 
-export async function listContextCompactionMarkers(db: Db, input: { userId: string; threadId: string }) {
-  return db.select({ seq: events.seq, payload: events.payload }).from(events)
-    .innerJoin(threads, and(eq(threads.id, events.threadId), eq(threads.userId, input.userId)))
-    .where(and(eq(events.threadId, input.threadId), eq(events.type, "CUSTOM"), sql`${events.payload}->>'name' = ${CONTEXT_COMPACTED_EVENT}`))
-    .orderBy(asc(events.seq));
-}
-
 /** The user's thread's event log in seq order; empty when the thread is not the user's. */
 export async function loadThreadEvents(
   db: Db | DbTransaction,
@@ -204,20 +174,24 @@ export async function loadThreadEvents(
     .orderBy(asc(events.seq));
 }
 
-/** Thread-level events are written by routine transactions, outside every runtime's run stream. */
-export async function listRoutineThreadEvents(db: Db, userId: string, threadId: string) {
-  return db.select({ seq: events.seq, createdAt: events.createdAt, payload: events.payload }).from(events)
+/** The named custom events that decorate chat history, returned together in sequence order. */
+export async function listThreadHistoryEvents(db: Db, { userId, threadId }: { userId: string; threadId: string }) {
+  const name = sql<string>`${events.payload}->>'name'`;
+  const rows = await db.select({ name, seq: events.seq, createdAt: events.createdAt, payload: events.payload }).from(events)
     .innerJoin(threads, and(eq(threads.id, events.threadId), eq(threads.userId, userId)))
-    .where(and(eq(events.threadId, threadId), eq(events.type, "CUSTOM"), sql`${events.runId} is null and ${events.payload}->>'name' in ('routine.created', 'routine.updated', 'routine.fired')`))
+    .where(and(eq(events.threadId, threadId), sql`${events.type} = 'CUSTOM'`,
+      inArray(name, [CONTEXT_COMPACTED_EVENT, BOT_MEMORY_CHANGED_EVENT, "routine.created", "routine.updated", "routine.fired"]),
+      or(eq(name, CONTEXT_COMPACTED_EVENT), isNull(events.runId))))
     .orderBy(asc(events.seq));
-}
-
-/** The memory changes committed by the thread's completed turns (thread-level, written at commit). */
-export async function listMemoryChangeThreadEvents(db: Db, userId: string, threadId: string) {
-  return db.select({ seq: events.seq, createdAt: events.createdAt, payload: events.payload }).from(events)
-    .innerJoin(threads, and(eq(threads.id, events.threadId), eq(threads.userId, userId)))
-    .where(and(eq(events.threadId, threadId), eq(events.type, "CUSTOM"), sql`${events.runId} is null and ${events.payload}->>'name' = ${BOT_MEMORY_CHANGED_EVENT}`))
-    .orderBy(asc(events.seq));
+  const contextMarkers: typeof rows = [];
+  const memoryEvents: typeof rows = [];
+  const routineEvents: typeof rows = [];
+  for (const row of rows) {
+    if (row.name === CONTEXT_COMPACTED_EVENT) contextMarkers.push(row);
+    else if (row.name === BOT_MEMORY_CHANGED_EVENT) memoryEvents.push(row);
+    else routineEvents.push(row);
+  }
+  return { contextMarkers, memoryEvents, routineEvents };
 }
 
 export async function listComputerCommandEvents(db: Db, input: { userId: string; botId: string }) {

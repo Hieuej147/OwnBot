@@ -4,7 +4,7 @@ import { backgroundJobKey, formatSkillMarkdown, MESSAGE_LINKED_EVENT, MemoryChan
 import {
   appendMessages, botMemories, clearThreadContext, createBot, createBotMemory, createChannel, createDb, createRun, createThread,
   deleteBotMemory, deleteUsersByIds, ensureChannelExecutionThread, finishRun, getThreadForUser, jobOutbox, listBotMemories,
-  listMemoryChangeThreadEvents, memoryReviewContexts, stageBotMemoryChange, updateBot, type DatabaseHandle,
+  listThreadHistoryEvents, memoryReviewContexts, stageBotMemoryChange, updateBot, type DatabaseHandle,
   auditEvents, createSkill, dismissSkillQuestion, getSkill, getSkillQuestion, listBotSkills, listSkillQuestions, setSkillLearningMode,
 } from "@ownbot/db";
 import { seedDevUser } from "@ownbot/db/test-seed";
@@ -190,7 +190,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("background memory review",
     const rows = await listBotMemories(handle.db, scope);
     expect(rows.map(({ text }) => text).sort()).toEqual(["Keep password=fake-secret", "Prefers light themes", "Prefers plain text", "User-controlled fact"]);
     expect(rows.find(({ text }) => text === "Prefers plain text")).toMatchObject({ origin: "review", sourceThreadId: scope.threadId });
-    const [event] = await listMemoryChangeThreadEvents(handle.db, scope.userId, scope.threadId);
+    const [event] = (await listThreadHistoryEvents(handle.db, scope)).memoryEvents;
     const payload = event!.payload as { value: object };
     expect(MemoryChangeThreadEventSchema.parse({ ...payload.value, seq: event!.seq, createdAt: event!.createdAt.toISOString() }))
       .toMatchObject({ origin: "review", runId, changes: [
@@ -237,7 +237,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("background memory review",
       return JSON.stringify({ add: [{ text: "Stale addition" }], update: [], forget: [] });
     });
     expect((await listBotMemories(handle.db, scope)).map(({ text }) => text)).toEqual(["Replacement fact"]);
-    expect(await listMemoryChangeThreadEvents(handle.db, scope.userId, scope.threadId)).toEqual([]);
+    expect((await listThreadHistoryEvents(handle.db, scope)).memoryEvents).toEqual([]);
   });
 
   test.each(["invalid_answer", "provider"] as const)("drops a failed review and records only the %s reason", async (reason) => {
@@ -252,7 +252,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("background memory review",
       expect(logs.output()).not.toContain("private text");
     } finally { logs.restore(); }
     expect(await listBotMemories(handle.db, scope)).toEqual([]);
-    expect(await listMemoryChangeThreadEvents(handle.db, scope.userId, scope.threadId)).toEqual([]);
+    expect((await listThreadHistoryEvents(handle.db, scope)).memoryEvents).toEqual([]);
     expect(await queued()).toBeUndefined();
   });
 

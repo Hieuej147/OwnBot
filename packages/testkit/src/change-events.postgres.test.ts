@@ -1,20 +1,21 @@
+import { createHash, randomBytes } from "node:crypto";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { ChangeEventSchema, ChangeNotificationSchema, ChannelHistorySchema, ChannelRecordSchema, CONTEXT_COMPACTED_EVENT, type ChangeEvent } from "@ownbot/contracts";
 import {
-  acceptHostInvitation, appendChannelMessage, appendMessages, appendRunBatch, beginRun, botAccessCondition, bots, CHANGE_CHANNEL, changePersonRole, claimRunLease,
+  acceptHostInvitation, ACTOR_REVOKED_CHANNEL, appendChannelMessage, appendMessages, appendRunBatch, beginRun, botAccessCondition, bots, CHANGE_CHANNEL, changePersonRole, claimRunLease,
   clearThreadContext, clearUserComputerPresence, createBot, createHostInvitation, createDb, createRun, createThread, enqueueChatMessage, ensureLocalBotInbox, finishRun, hostBotGrants, hostDeviceKeys, insertInterrupt, listThreadsForUser, pairUserComputer, renameThread, setFirstMessageTitle, setGeneratedTitle, settleInterrupt, transitionRun, loadThreadEvents,
-  publishBotChanges, publishChanges, queueBotDelivery, recordEffect, removeUserComputer, revokedAccess, revokeHostInvitation, revokeUserAccess, sessions, setUserComputerState, updateHostAccess, updateThreadReadState, users, type DatabaseHandle,
+  publishBotChanges, publishChanges, queueBotDelivery, readActorRevocation, recordEffect, removeUserComputer, revokedAccess, revokeHostInvitation, revokeHostSession, revokeUserAccess, sessions, setUserComputerState, updateHostAccess, updateThreadReadState, users, type DatabaseHandle,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { seedDevUser } from "@ownbot/db/test-seed";
 import { createApp } from "@ownbot/server";
 import { asUser, seedActor, signInAs } from "./harness.ts";
 
-async function openEvents(app: ReturnType<typeof createApp>, userId: string) {
-  const response = await app.request("/api/events", { headers: asUser(userId) });
+async function openEvents(app: ReturnType<typeof createApp>, userId: string, headers = asUser(userId)) {
+  const response = await app.request("/api/events", { headers });
   expect(response.status).toBe(200);
   expect(response.headers.get("content-type")).toContain("text/event-stream");
   expect(response.headers.get("x-accel-buffering")).toBe("no");
@@ -34,12 +35,16 @@ async function openEvents(app: ReturnType<typeof createApp>, userId: string) {
     return { event: event?.slice("event: ".length), data: data?.slice("data: ".length) };
   }
   expect(await next()).toEqual({ event: "ready", data: "" });
-  return async () => {
-    let frame = await next();
-    while (frame.event === "ping") frame = await next();
-    expect(frame.event).toBe("changed");
-    return ChangeEventSchema.parse(JSON.parse(frame.data!));
-  };
+  async function frame() {
+    let read = await next();
+    while (read.event === "ping") read = await next();
+    return read;
+  }
+  return Object.assign(async () => {
+    const read = await frame();
+    expect(read.event).toBe("changed");
+    return ChangeEventSchema.parse(JSON.parse(read.data!));
+  }, { frame });
 }
 
 describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () => {
@@ -338,9 +343,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     const [ownerNext, memberNext, outsiderNext, managerNext] = await Promise.all([
       openEvents(app, owner), openEvents(app, member), openEvents(app, outsider), openEvents(app, hostOwner),
     ]);
-    expect(listen).toHaveBeenCalledTimes(1);
-    const subscription = await listen.mock.results[0]!.value;
-    onTestFinished(() => subscription.unlisten());
+    expect(listen).toHaveBeenCalledTimes(2);
+    const subscriptions = await Promise.all(listen.mock.results.map(({ value }) => value));
+    onTestFinished(async () => { await Promise.all(subscriptions.map((subscription) => subscription.unlisten())); });
 
     // A later notification makes both missing and unexpected changes observable without sleeping.
     async function expectChanges(userId: string, next: () => Promise<ChangeEvent>, expected: ChangeEvent[]) {
@@ -457,6 +462,52 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     expect((await app.request("/api/events", { headers: asUser(member) })).status).toBe(401);
   });
 
+  test.each(["sign-out", "device revocation", "role downgrade"] as const)("%s closes only the revoked credential's idle feed on another API connection", async (action) => {
+    const db = scratch.handle.db;
+    const userId = await seedActor(db);
+    await signInAs(db, userId, "admin");
+    const app = createApp({ db: api.db, listen: api.listen });
+    const writer = createApp({ db });
+    const key = `obd_${randomBytes(32).toString("base64url")}`;
+    const [device] = await db.insert(hostDeviceKeys).values({
+      userId, name: "Test device", keyHash: createHash("sha256").update(key).digest("hex"), expiresAt: new Date(Date.now() + 60_000),
+    }).returning({ id: hostDeviceKeys.id });
+    const browser = asUser(userId);
+    const phone = { authorization: `Bearer ${key}` };
+    const deviceId = action === "device revocation" ? device!.id : undefined;
+    const headers = deviceId ? phone : browser;
+    // The ready frames confirm both listeners are attached before the writer revokes access.
+    const next = await openEvents(app, userId, headers);
+    const otherDevice = await openEvents(app, userId, deviceId ? browser : phone);
+    const marker = crypto.randomUUID();
+    const notifications: ReturnType<typeof readActorRevocation>[] = [];
+    let finish!: () => void;
+    const barrier = new Promise<void>((resolve) => { finish = resolve; });
+    const subscription = await api.listen(ACTOR_REVOKED_CHANNEL, (payload) => {
+      if (payload === marker) finish();
+      else notifications.push(readActorRevocation(payload));
+    });
+    onTestFinished(() => subscription.unlisten());
+    if (action === "sign-out") {
+      const response = await writer.request("/api/auth/sign-out", { method: "POST", headers });
+      expect(response.status).toBe(200);
+    } else if (deviceId) {
+      expect(await revokeHostSession(db, { actorId: userId, userId, id: deviceId, kind: "device" })).toBe(true);
+    } else {
+      expect(await changePersonRole(db, { actorId: hostOwner, personId: userId, role: "member" })).toBe(true);
+    }
+    await db.execute(sql`select pg_notify(${ACTOR_REVOKED_CHANNEL}, ${marker})`);
+    await barrier;
+    expect(notifications).toContainEqual({ userId, feedOnly: true });
+    // The person's other credential stays connected and resyncs; a revoked one ends, a downgraded one resyncs.
+    expect(await otherDevice.frame()).toEqual({ event: "ready", data: "" });
+    if (action === "role downgrade") expect(await next.frame()).toEqual({ event: "ready", data: "" });
+    else await expect(next()).rejects.toThrow("The change stream ended");
+    const reconnect = await app.request("/api/events", { headers });
+    expect(reconnect.status).toBe(action === "role downgrade" ? 200 : 401);
+    await reconnect.body?.cancel();
+  });
+
   test("rejects unauthenticated streams and carries channel history changes to the channel owner", async () => {
     const db = scratch.handle.db;
     const owner = await seedActor(db);
@@ -476,8 +527,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     })).json());
     const ownerNext = await openEvents(app, owner);
     const strangerNext = await openEvents(app, stranger);
-    const subscription = await listen.mock.results[0]!.value;
-    onTestFinished(() => subscription.unlisten());
+    const subscriptions = await Promise.all(listen.mock.results.map(({ value }) => value));
+    onTestFinished(async () => { await Promise.all(subscriptions.map((subscription) => subscription.unlisten())); });
     const post = (id: string, actor: string) => app.request(`/api/channels/${id}/messages`, {
       method: "POST", headers: { ...asUser(actor), "content-type": "application/json" }, body: JSON.stringify({ text: "A channel update" }),
     });
@@ -493,6 +544,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     expect(await ownerNext()).toEqual({ topic: "channel-read", id: channel.id, position: await read.json() });
 
     expect(await changePersonRole(db, { actorId: hostOwner, personId: owner, role: "member" })).toBe(true);
+    // The downgrade revokes manager access first, so the still-valid stream resyncs before the change.
+    expect(await ownerNext.frame()).toEqual({ event: "ready", data: "" });
     expect(await ownerNext()).toEqual({ topic: "bots" });
     // A member keeps a private workspace, so their own channels stay theirs after losing manager access.
     expect((await app.request(`/api/channels/${channel.id}/messages`, { headers })).status).toBe(200);

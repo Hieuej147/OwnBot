@@ -157,28 +157,26 @@ export async function listThreadInterrupts(
     .orderBy(asc(runInterrupts.createdAt), asc(runInterrupts.id));
 }
 
-/**
- * A thread's interrupts that ran out without an answer, in creation order, scoped to the user:
- * expired, or still pending past expires_at (expiry is lazy). Writes nothing.
- */
-export async function listExpiredThreadInterrupts(
+/** Classify the interrupts shown in history against one database timestamp. */
+export async function listThreadHistoryInterrupts(
   db: Db | DbTransaction,
   input: { userId: string; threadId: string },
-): Promise<RunInterrupt[]> {
-  return db
-    .select()
+) {
+  const rows = await db
+    .select({ interrupt: runInterrupts, open: sql<boolean>`${runInterrupts.status} = 'pending' and ${runInterrupts.expiresAt} > now()` })
     .from(runInterrupts)
     .where(
       and(
         eq(runInterrupts.userId, input.userId),
         eq(runInterrupts.threadId, input.threadId),
-        or(
-          eq(runInterrupts.status, "expired"),
-          and(eq(runInterrupts.status, "pending"), lte(runInterrupts.expiresAt, sql`now()`)),
-        ),
+        inArray(runInterrupts.status, ["pending", "expired"]),
       ),
     )
     .orderBy(asc(runInterrupts.createdAt), asc(runInterrupts.id));
+  const open: RunInterrupt[] = [];
+  const expired: RunInterrupt[] = [];
+  for (const row of rows) (row.open ? open : expired).push(row.interrupt);
+  return { open, expired };
 }
 
 /**

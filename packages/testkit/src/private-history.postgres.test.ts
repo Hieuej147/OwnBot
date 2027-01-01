@@ -1,9 +1,9 @@
 import { EventType } from "@ag-ui/core";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { ClearThreadContextResponseSchema, PROVIDER_ACTIVITY_TOOL, ThreadHistoryResponseSchema, defaultPolicy } from "@ownbot/contracts";
+import { ClearThreadContextResponseSchema, PROVIDER_ACTIVITY_TOOL, TASK_REPORT_EVENT, ThreadHistoryResponseSchema, defaultPolicy } from "@ownbot/contracts";
 import {
   appendMessages, createBot, createBotMemory, createChannel, createRun, createThread, deleteUsersByIds, ensureChannelExecutionThread,
-  getThreadForUser, listAuditEvents, listHistoryWorkSteps, setThreadMemoryDelivered,
+  getThreadForUser, insertEvents, listAuditEvents, listHistoryWorkSteps, lockThreadForWrite, setThreadMemoryDelivered,
   type MessageToAppend, type Thread,
 } from "@ownbot/db";
 import { seedBot } from "@ownbot/db/test-seed";
@@ -206,6 +206,18 @@ describe.skipIf(!enabled)("private chat history and context reset", () => {
     const url = `/api/threads/${own.thread.id}`;
     const request = (suffix: string, userId = own.userId) => harness.app.request(`${url}${suffix}`, { headers: asUser(userId) });
     const history = async (query = "") => ThreadHistoryResponseSchema.parse(await (await request(`/messages${query}`)).json());
+    const detail = await request("");
+    expect(detail.status).toBe(200);
+    expect(await detail.json()).toMatchObject({ thread: { id: own.thread.id, botId: own.botId, unread: false } });
+    const invalidHistory = await request("/messages?scope=invalid");
+    expect(invalidHistory.status).toBe(400);
+    for (const id of ["invalid", crypto.randomUUID(), foreign.thread.id]) {
+      for (const suffix of ["", "/messages?scope=invalid"]) {
+        const hidden = await harness.app.request(`/api/threads/${id}${suffix}`, { headers: asUser(own.userId) });
+        expect(hidden.status).toBe(404);
+        expect(await hidden.json()).toEqual({ error: "not_found" });
+      }
+    }
     await append(own.thread, [message("old-first", "Old first"), message("old-last", "Old last")]);
     const initial = ClearThreadContextResponseSchema.parse(await (await reset(own.userId, own.thread.id)).json());
     expect(await history()).toMatchObject({ reset: initial, messages: [], headId: null });
@@ -225,6 +237,39 @@ describe.skipIf(!enabled)("private chat history and context reset", () => {
     expect(latest.resetSeq).toBeGreaterThan(initial.resetSeq);
     expect(await history()).toMatchObject({ reset: latest, messages: [], headId: null });
     expect((await history("?scope=earlier")).messages.map(({ id }) => id)).toEqual(["old-first", "old-last", "new-first", "new-middle", "new-last"]);
+  });
+
+  test("history task reports page by sequence within each context and hide foreign threads", async () => {
+    const own = await actor();
+    const foreign = await actor();
+    const scope = { userId: own.userId, threadId: own.thread.id };
+    const appendReports = (count: number) => harness.db.transaction(async (tx) => {
+      await lockThreadForWrite(tx, scope);
+      return insertEvents(tx, { threadId: scope.threadId, events: Array.from({ length: count }, () => ({
+        type: "CUSTOM", payload: { name: TASK_REPORT_EVENT, value: {
+          taskId: crypto.randomUUID(), runId: crypto.randomUUID(), status: "ready_for_review", title: "Report", preview: "Done", afterMessageId: null,
+        } },
+      })) });
+    });
+    const earlier = await appendReports(105);
+    expect((await reset(own.userId, own.thread.id)).status).toBe(200);
+    const current = await appendReports(102);
+    const request = (path: string, userId = own.userId) => harness.app.request(`/api/threads/${own.thread.id}/${path}`, { headers: asUser(userId) });
+    for (const [historyScope, rows] of [["current", current], ["earlier", earlier]] as const) {
+      const history = ThreadHistoryResponseSchema.parse(await (await request(`messages?scope=${historyScope}`)).json());
+      expect(history.taskReports?.map(({ seq }) => seq)).toEqual(rows.slice(-100).map(({ seq }) => seq));
+      expect(history.taskReportsNextCursor).toBe(rows.at(-100)!.seq);
+      if (historyScope === "current") await appendReports(1);
+      const path = `task-reports?scope=${historyScope}&cursor=${history.taskReportsNextCursor}`;
+      const response = await request(path);
+      expect(response.status).toBe(200);
+      const page = await response.json() as { taskReports: { seq: number }[]; nextCursor: number | null };
+      expect(page.taskReports.map(({ seq }) => seq)).toEqual(rows.slice(0, -100).map(({ seq }) => seq));
+      expect(page.nextCursor).toBeNull();
+      const hidden = await request(path, foreign.userId);
+      expect(hidden.status).toBe(404);
+      expect(await hidden.json()).toEqual({ error: "not_found" });
+    }
   });
 
   test("search and read fit their serialized caps, and a long message continues in its own cursor", async () => {

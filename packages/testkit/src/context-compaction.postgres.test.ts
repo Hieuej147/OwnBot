@@ -3,7 +3,7 @@ import type { ProviderEvent } from "@ownbot/adapter-kit";
 import { CONTEXT_COMPACTED_EVENT, CONTEXT_USAGE_EVENT, CompactThreadResponseSchema, ThreadHistoryResponseSchema } from "@ownbot/contracts";
 import {
   appendMessages, createBot, createBotMemory, createDb, createRun, createThread, deleteUsersByIds, getRunForThreadUser,
-  getThreadForUser, insertInterrupt, listContextCompactionMarkers, loadThreadEvents, requestRunStop, transitionRun,
+  getThreadForUser, insertInterrupt, listThreadHistoryEvents, loadThreadEvents, requestRunStop, transitionRun,
 } from "@ownbot/db";
 import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
 import { createCliRuntime } from "@ownbot/runner/executor/cli-runtime.ts";
@@ -117,7 +117,7 @@ pgTest.each(["manual", "auto", "stopped"] as const)("%s rotation respects the wo
     const before = await getThreadForUser(db, scope);
     expect(before?.memoryDelivered?.memories).toHaveLength(1);
     expect(before?.contextCompaction).toMatchObject({ sessionId: "rotation-session-1", pending: true });
-    expect(await listContextCompactionMarkers(db, scope)).toEqual([]);
+    expect((await listThreadHistoryEvents(db, scope)).contextMarkers).toEqual([]);
     let compactedRun: string | undefined;
     if (trigger !== "auto") {
       const response = await compact(app, userId, thread.id);
@@ -130,7 +130,7 @@ pgTest.each(["manual", "auto", "stopped"] as const)("%s rotation respects the wo
         expect(await getThreadForUser(db, scope)).toMatchObject({
           memoryDelivered: before!.memoryDelivered, contextCompaction: before!.contextCompaction,
         });
-        expect(await listContextCompactionMarkers(db, scope)).toEqual([]);
+        expect((await listThreadHistoryEvents(db, scope)).contextMarkers).toEqual([]);
         return;
       }
       compactedRun = runId;
@@ -166,7 +166,7 @@ pgTest.each(["manual", "auto", "stopped"] as const)("%s rotation respects the wo
       markers: [{ seq: marker[0]!.seq, trigger, beforeTokens: 8_500 }],
     });
     expect(JSON.stringify(history)).not.toContain("rotation-session");
-    expect(await listContextCompactionMarkers(db, { ...scope, userId: other })).toEqual([]);
+    expect((await listThreadHistoryEvents(db, { ...scope, userId: other })).contextMarkers).toEqual([]);
     expect((await getMessages(restarted, { ...scope, userId: other })).status).toBe(404);
     expect((await getThreadForUser(db, { userId: other, threadId: otherThread.id }))?.contextCompaction).toBeNull();
   } finally {

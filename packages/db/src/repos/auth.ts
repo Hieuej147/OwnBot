@@ -6,7 +6,7 @@ import { accounts, auditEvents, bots, hostDeviceKeys, revokedAccess, schedules, 
 import { insertAuditEvent } from "./audit.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { activeBotAccessCondition } from "./host-access.ts";
-import { ACTOR_REVOKED_CHANNEL, actorAccessCondition, lockActorRevocation } from "./actor-access.ts";
+import { actorAccessCondition, lockActorRevocation, notifyActorRevoked } from "./actor-access.ts";
 import { disconnectGatewayAccountsForRevocation } from "./gateway-provider-accounts.ts";
 import { cleanUpActorAccess } from "./offboarding.ts";
 import { publishThreadVisibilityChanges } from "./thread-changes.ts";
@@ -104,6 +104,7 @@ export async function changePersonRole(db: Db, input: { actorId: string; personI
         select 1 from ${bots} where ${bots.id} = ${schedules.botId} and ${activeBotAccessCondition(input.personId)}
       ))`, input.actorId, "access_revoked");
     await recordAuthEvent(tx, { type: "person.role_changed", userId: input.actorId, personId: input.personId, role: input.role });
+    if (previous === "admin" && input.role === "member") await notifyActorRevoked(tx, input.personId, "feed");
     await publishChanges(tx, [{ userIds: [input.personId], change: { topic: "bots" } }]);
     if (previous !== input.role) await publishThreadVisibilityChanges(tx, eq(threads.userId, input.personId));
     return true;
@@ -172,7 +173,7 @@ export async function revokeUserAccess(db: Db, input: { userId: string; revokedB
     for (const device of devices) await recordUserComputerRevocation(tx, input.userId, device.id);
     await tx.delete(hostDeviceKeys).where(eq(hostDeviceKeys.userId, input.userId));
     await recordAuthEvent(tx, { type: "person.access_revoked", userId: input.revokedBy, personId: input.userId });
-    await tx.execute(sql`select pg_notify(${ACTOR_REVOKED_CHANNEL}, ${input.userId})`);
+    await notifyActorRevoked(tx, input.userId, "actor");
     await publishChanges(tx, [{ userIds: [input.userId], change: { topic: "bots" } }]);
     return email;
   });

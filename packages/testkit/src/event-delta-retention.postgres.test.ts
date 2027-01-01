@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
-import { compactExpiredTextDeltas, createRun, createThread, insertEvents, loadRunEventsThrough, loadThreadEventsAfter, lockThreadForWrite, replayEvents, runs } from "@ownbot/db";
+import { compactExpiredTextDeltas, createRun, createThread, insertEvents, loadRunEventsThrough, loadThreadEventsAfter, lockThreadForWrite, runs } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { seedBot } from "@ownbot/db/test-seed";
 import { expect, onTestFinished, test } from "vitest";
@@ -40,5 +40,4 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("text delta compaction preserve
   expect(text(await loadThreadEventsAfter(db, { ...scope, afterSeq: head!.seq }))).toEqual([" chào"]);
   expect(text(await loadThreadEventsAfter(db, { ...scope, afterSeq: 0, throughSeq: head!.seq }))).toEqual(["Xin 🌏"]);
   expect(text(await loadRunEventsThrough(db, { ...scope, maxSeq: head!.seq }))).toEqual(["Xin 🌏"]);
-  expect(text(await replayEvents(db, { threadId: thread.id, lastSeenEventId: head!.id }))).toEqual([" chào"]);
 });

@@ -1,6 +1,6 @@
 import { recordUserComputerRevocation } from "./user-computers.ts";
 import { publishBotChanges, publishManagerChange } from "./host-access.ts";
-import { lockActorAccess } from "./actor-access.ts";
+import { lockActorAccess, notifyActorRevoked } from "./actor-access.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, exists, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { AuditTarget, BotAccessLevel, ProviderId, UserRole } from "@ownbot/contracts";
@@ -370,6 +370,7 @@ export async function revokeHostSession(db: Db, input: { actorId: string; userId
     await recordAuthEvent(tx, {
       type: "session.revoked", userId: input.actorId, personId: input.userId, target: { sessionId: input.id },
     });
+    await notifyActorRevoked(tx, input.userId, "feed");
     return true;
   });
 }

@@ -23,6 +23,16 @@ export const ThreadHistoryQuerySchema = z.object({
 });
 export type ThreadHistoryQuery = z.infer<typeof ThreadHistoryQuerySchema>;
 
+const taskReportCursor = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+export const ThreadTaskReportQuerySchema = ThreadHistoryQuerySchema.pick({ scope: true }).extend({
+  cursor: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(taskReportCursor),
+});
+export const ThreadTaskReportPageSchema = z.object({
+  taskReports: z.array(TaskReportSchema),
+  nextCursor: taskReportCursor.nullable(),
+});
+export type ThreadTaskReportPage = z.infer<typeof ThreadTaskReportPageSchema>;
+
 const StoredToolCallSchema = z.object({
   id: z.string(),
   type: z.literal("function"),
@@ -149,6 +159,7 @@ export const ThreadHistoryResponseSchema = z.object({
   }).optional(),
   mailbox: z.array(BotMailboxEntrySchema).optional(),
   taskReports: z.array(TaskReportSchema).optional(),
+  taskReportsNextCursor: taskReportCursor.optional(),
 });
 
 export type ThreadHistoryActiveRun = z.infer<typeof ThreadHistoryActiveRunSchema>;

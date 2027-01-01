@@ -56,6 +56,16 @@ export function eventRoutes(feed: ReturnType<typeof createChangeFeed>, store: Li
           ready = true;
         }
         wake?.();
+      }, () => {
+        // A revocation names the person, not the credential: each stream rechecks its own, so only a revoked
+        // one closes. One still valid resyncs, since the person's role or sessions changed. Queued changes
+        // stay: the same transaction often publishes them right after the revocation, so clearing them would
+        // make their delivery depend on timing.
+        void authorize().then((valid) => {
+          if (!valid) return;
+          ready = true;
+          wake?.();
+        });
       });
       const timer = setInterval(() => {
         ping = true;
