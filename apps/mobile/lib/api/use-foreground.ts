@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { AppState } from "react-native";
+import { isForegroundState } from "./app-state";
 
 export function useForeground(): AbortSignal | undefined {
   const [signal, setSignal] = useState<AbortSignal>();
   useEffect(() => {
     let scope: AbortController | undefined;
     function update(state: string | null | undefined) {
-      if (state === "active") {
+      if (isForegroundState(state)) {
         scope ??= new AbortController();
       } else {
         scope?.abort();

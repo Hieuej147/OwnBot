@@ -22,6 +22,7 @@ export function savedChatsFor(origin: string, userId: string, signal: AbortSigna
       return [{ name: entry.name, size: entry.size }];
     }) : [],
     read: (name) => file(name).text(),
+    readSync: (name) => file(name).textSync(),
     async write(name, bytes, lifetime, canCommit) {
       folder.create({ idempotent: true, intermediates: true });
       const temporaryName = `${name}.${uuid.v4()}.tmp`;

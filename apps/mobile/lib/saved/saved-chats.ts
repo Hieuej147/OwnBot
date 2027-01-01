@@ -64,6 +64,8 @@ interface Entry { name: string; size: number }
 export interface SavedFiles {
   list: () => Entry[];
   read: (name: string) => Promise<string>;
+  /** A synchronous read, for drawing an opened chat on its first frame. */
+  readSync?: (name: string) => string;
   write: (name: string, bytes: Uint8Array, signal: AbortSignal, canCommit?: () => Promise<boolean>) => Promise<boolean | void>;
   rename: (from: string, to: string) => void;
   remove: (name: string) => void;
@@ -78,8 +80,40 @@ export function createSavedQueue() {
   };
 }
 
+type SavedChat = z.infer<typeof savedChatSchema>;
+
 export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue = createSavedQueue()) {
   let clock = 0;
+  // The copies this session read or wrote, so a chat opened again draws at once.
+  const recent = new Map<string, SavedChat>();
+
+  function remember(id: string, chat: SavedChat) {
+    recent.delete(id);
+    recent.set(id, chat);
+    for (const oldest of recent.keys()) {
+      if (recent.size <= MAX_CHATS) break;
+      recent.delete(oldest);
+    }
+  }
+
+  function parseChat(id: string, value: unknown) {
+    const parsed = savedChatSchema.safeParse(value);
+    return parsed.success && parsed.data.thread.id === id ? parsed.data : undefined;
+  }
+
+  function peekChat(id: string): SavedChat | undefined {
+    if (signal.aborted) return;
+    const known = recent.get(id);
+    if (known || !files.readSync) return known;
+    const key = `chat-${inboxThreadSchema.shape.id.parse(id)}`;
+    const [entry] = entries().filter((file) => file.key === key);
+    if (!entry || entry.size > MAX_BYTES) return;
+    try {
+      const value = parseChat(id, JSON.parse(files.readSync(entry.name)));
+      if (value) remember(id, value);
+      return value;
+    } catch { return; /* Moved by a write, or evicted; the queued read finds the current copy. */ }
+  }
 
   function entries() {
     return files.list().flatMap((file) => {
@@ -159,7 +193,9 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
       if (!active.aborted && chatFile && chatFile.size <= MAX_BYTES) {
         const chat = savedChatSchema.safeParse(JSON.parse(await files.read(chatFile.name)));
         if (chat.success && chat.data.thread.id === id && chat.data.thread.unread !== unread) {
-          await persist(key, { ...chat.data, thread: { ...chat.data.thread, unread } }, active);
+          const next = { ...chat.data, thread: { ...chat.data.thread, unread } };
+          await persist(key, next, active);
+          if (!active.aborted) remember(id, next);
         }
       }
     });
@@ -190,10 +226,13 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
     },
     chatIds: () => enqueue(() => signal.aborted ? [] : [...new Set(entries()
       .filter(({ key }) => key.startsWith("chat-")).map(({ key }) => key.slice(5)))]),
-    readChat: (id: string) => read(`chat-${inboxThreadSchema.shape.id.parse(id)}`, (value) => {
-      const parsed = savedChatSchema.safeParse(value);
-      return parsed.success && parsed.data.thread.id === id ? parsed.data : undefined;
-    }),
+    readChat: async (id: string) => {
+      const value = await read(`chat-${inboxThreadSchema.shape.id.parse(id)}`, (raw) => parseChat(id, raw));
+      if (value) remember(id, value);
+      else recent.delete(id);
+      return value;
+    },
+    peekChat,
     writeChat: (thread: ThreadRecord, history: ThreadHistoryResponse, options?: ChatWrite) => {
       const key = `chat-${inboxThreadSchema.shape.id.parse(thread.id)}`;
       return enqueue(async () => {
@@ -207,12 +246,16 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
           } catch { /* A broken copy can be replaced. */ }
         }
         if (active.aborted || (options?.canWrite && !await options.canWrite())) return;
-        await persist(key, { thread, history: savedHistory(history), observedAt: options?.observedAt }, active, options?.canWrite);
+        const chat: SavedChat = { thread, history: savedHistory(history), observedAt: options?.observedAt };
+        await persist(key, chat, active, options?.canWrite);
+        if (!active.aborted) remember(thread.id, chat);
       });
     },
     updateUnread,
     removeChat: (id: string, active = signal) => enqueue(() => {
-      if (!signal.aborted && !active.aborted) entries().filter((entry) => entry.key === `chat-${id}`).forEach((entry) => files.remove(entry.name));
+      if (signal.aborted || active.aborted) return;
+      recent.delete(id);
+      entries().filter((entry) => entry.key === `chat-${id}`).forEach((entry) => files.remove(entry.name));
     }),
   };
 }
