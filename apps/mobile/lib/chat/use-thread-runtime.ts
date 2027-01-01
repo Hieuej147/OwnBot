@@ -150,6 +150,10 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         }
         if (busy()) {
           if (history.activeRun) {
+            // The host confirmed the run this reply follows: the chat on screen is live, not a saved copy, and its
+            // actions open now rather than after the run, when the history import follows.
+            setShowingSaved(false);
+            setLoaded(true);
             liveRun.setHead(history.activeRun.runId, history.headId);
             // The saved copy is then the history the stored reply continues; the next start draws both.
             if (!hasPrefetch && !latestThread.current.archivedAt) void saveChatHistory(saved, latestThread.current, snapshot, signal);

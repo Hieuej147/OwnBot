@@ -213,10 +213,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
             readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
         </ToolAppCatalog.Provider>
       </MessageMenuProvider>
-      {chat.missing ? <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Chat not found.</Text> :
-        chat.showingSaved ? <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-muted-foreground">
-          {chat.error ? "Showing saved messages. Check your connection to send." : "Showing saved messages while the chat syncs."}
-        </Text> : null}
+      {chat.missing && <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Chat not found.</Text>}
       {alternate && <View className="gap-2 px-4 py-2">
         <Text className="text-sm text-muted-foreground">Viewing an earlier version.</Text>
         <Button label="Return to current conversation" testID="chat-current-version" secondary
