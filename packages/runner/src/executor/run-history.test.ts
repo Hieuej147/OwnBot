@@ -53,6 +53,24 @@ describe("withoutRuns", () => {
     }
   });
 
+  test("a message steered into the running turn stays, attached to the history before the run", () => {
+    const rows = [
+      row("u1", "user", null, null),
+      row("a1", "assistant", "u1", "r1"),
+      row("u2", "user", "a1", null),
+      row("a2", "assistant", "u2", "r2", { text: "đang viết" }),
+      row("s1", "user", "a2", "r2", { text: "Thêm phần về ong" }),
+      row("a3", "assistant", "s1", "r2", { text: "tiếp tục" }),
+    ];
+    for (const head of ["s1", "a3"]) {
+      const history = withoutRuns(rows, head, new Set(["r2"]));
+      expect(ids(history.rows)).toEqual(["u1", "a1", "u2", "s1"]);
+      expect(history.headId).toBe("s1");
+      expect(history.rows.find((message) => message.id === "s1")?.parentId).toBe("u2");
+      expect(ids(branchTo(history.rows, history.headId))).toEqual(["u1", "a1", "u2", "s1"]);
+    }
+  });
+
   test("no run: everything stays", () => {
     const rows = [row("u1", "user", null, null), row("a1", "assistant", "u1", "r1")];
     expect(withoutRuns(rows, "a1", new Set())).toEqual({ rows, headId: "a1" });
