@@ -8,6 +8,11 @@ export function activeRunStartedAt(activeRun: ThreadHistoryActiveRun | null | un
   return Date.parse(activeRun.startedAt);
 }
 
+/** A run's start on the host as this device counts it: a host clock ahead of the device starts at now. */
+export function hostRunStart(serverStartedAt: number) {
+  return Math.min(serverStartedAt, Date.now());
+}
+
 export function createRunStatusClock() {
   let threadKey: string | undefined;
   let text = "";
@@ -25,7 +30,7 @@ export function createRunStatusClock() {
    */
   function update(running: boolean, key: string | undefined, nextText: string, serverStartedAt?: number) {
     const newRun = threadKey !== key || running !== (snapshot.startedAt !== undefined);
-    const hostStart = running && serverStartedAt !== undefined ? Math.min(serverStartedAt, Date.now()) : undefined;
+    const hostStart = running && serverStartedAt !== undefined ? hostRunStart(serverStartedAt) : undefined;
     const adoptStart = !newRun && hostStart !== undefined && snapshot.startedAt !== undefined && hostStart < snapshot.startedAt;
     if (!newRun && !adoptStart && nextText === text) return;
     threadKey = key;
