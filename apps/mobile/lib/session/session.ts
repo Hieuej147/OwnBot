@@ -49,6 +49,8 @@ interface Dependencies {
 
 const rejectedKey = "This device key no longer works. Create a new key in OwnBot settings.";
 const aborted = () => new DOMException("The session changed or went into the background.", "AbortError");
+/** Coming back to the app checks the identity again only this long after the last check; any 401 signs out sooner. */
+const VERIFY_INTERVAL_MS = 5 * 60_000;
 
 export function createSessionController(deps: Dependencies) {
   let state: SessionState = { status: "loading" };
@@ -57,6 +59,8 @@ export function createSessionController(deps: Dependencies) {
   let raw: HostRequest | undefined;
   let persistence = Promise.resolve();
   let opening: Promise<void> | undefined;
+  // When the identity of this sign-in generation was last checked, or is being checked.
+  let verified: { generation: AbortSignal; at: number } | undefined;
   const listeners = new Set<() => void>();
 
   function publish(next: SessionState) {
@@ -123,13 +127,18 @@ export function createSessionController(deps: Dependencies) {
 
   async function verify(active: AbortSignal, signedIn: Extract<SessionState, { status: "signed-in" }>) {
     const { session, lifetime: generation } = signedIn;
+    if (verified?.generation === generation && Date.now() - verified.at < VERIFY_INTERVAL_MS) return;
+    const attempt = { generation, at: Date.now() };
+    verified = attempt;
     try {
       const me = await hostJson(session.request, "/api/me", MeResponseSchema);
       if (active.aborted || generation.aborted || state.status !== "signed-in") return;
       if (me.user.id !== session.userId) { void clear(false, rejectedKey); return; }
-      publish({ ...state, me });
+      // An unchanged identity keeps the same state, so nothing re-renders.
+      if (JSON.stringify(me) !== JSON.stringify(state.me)) publish({ ...state, me });
     } catch {
-      // Offline startup can use the identity that was verified before it was saved.
+      // Offline startup can use the identity that was verified before it was saved. Check again on the next return.
+      if (verified === attempt) verified = undefined;
     }
   }
 
