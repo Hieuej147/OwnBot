@@ -6,7 +6,7 @@ use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::{NotificationBuilder, NotificationExt};
 
-use crate::{links, window, Desktop};
+use crate::{config::Config, links, window, Desktop};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,8 +97,15 @@ pub(crate) fn setup(app: &AppHandle) {
     });
 }
 
+/// Whether an informational notice (a reply, a finished routine, an update) shows: the person can turn these
+/// off, and the chat already open needs none. Notices about bots acting on this computer do not use this.
+fn informational(config: &Config, viewing: impl FnOnce() -> bool) -> bool {
+    config.show_notifications && !viewing()
+}
+
 pub(crate) fn show(app: &AppHandle, origin: &Url, alert: &Alert) {
-    if window::is_viewing(app, origin, &alert.thread) {
+    let config = app.state::<Desktop>().config.get();
+    if !informational(&config, || window::is_viewing(app, origin, &alert.thread)) {
         return;
     }
     let _ = builder(app)
@@ -111,6 +118,9 @@ pub(crate) fn show(app: &AppHandle, origin: &Url, alert: &Alert) {
 }
 
 pub(crate) fn update(app: &AppHandle, tag: &str) {
+    if !informational(&app.state::<Desktop>().config.get(), || false) {
+        return;
+    }
     let _ = builder(app)
         .id(NEXT_ID.fetch_add(1, Ordering::Relaxed))
         .title("OwnBot update available")
@@ -167,5 +177,16 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Task ready for review", "Run failed"]
         );
+    }
+
+    #[test]
+    fn informational_notices_follow_the_setting_and_skip_the_open_chat() {
+        let mut config = Config::default();
+        assert!(informational(&config, || false));
+        assert!(!informational(&config, || true));
+        config.show_notifications = false;
+        assert!(!informational(&config, || {
+            panic!("a muted notice needs no window check")
+        }));
     }
 }

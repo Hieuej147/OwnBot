@@ -1,6 +1,6 @@
 # OwnBot Desktop for Linux
 
-OwnBot Desktop opens your OwnBot host in a dedicated window. The tray lets you start a chat, check updates, or sign out. The app can show desktop notifications while its window is closed.
+OwnBot Desktop opens your OwnBot host in a dedicated window. The tray lets you start a chat, check updates, or sign out. The app can show desktop notifications while its window is closed. Clear **Show notifications** in the tray to stop notifications about bot replies, finished routines, failed runs, and updates. Notifications about a bot running commands, changing files, or controlling the screen on this computer always show.
 
 ## Install and open OwnBot
 
