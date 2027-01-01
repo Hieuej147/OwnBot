@@ -1,6 +1,6 @@
 import { ThreadPrimitive, useAuiState } from "@assistant-ui/react";
 import { ReadonlyThreadProvider } from "@assistant-ui/core/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { chatBranch, contextMarkersByMessage, taskReportsByMessage, timedItemsByMessage, toThreadMessages } from "@ownbot/client-core";
 import type { BotMailboxEntry, ContextCompactionMarker, SkillQuestion, ThreadContextReset, ThreadHistoryResponse } from "@ownbot/contracts";
@@ -68,7 +68,10 @@ function ChatMessage({ markers, routineRows, taskReports, cards, threadId, targe
 function TimelineMessages({ data, threadId, target }: {
   data: ThreadHistoryResponse | undefined; threadId: string | undefined; target: string | undefined;
 }) {
-  const messages = useAuiState((state) => state.thread.messages);
+  // Rows are placed by message id and time alone. Selecting only those keeps the anchors, and so every
+  // message row, unchanged while a reply streams into the last message.
+  const shown = useAuiState((state) => JSON.stringify(state.thread.messages.map(({ id, createdAt }) => [id, createdAt.getTime()])));
+  const messages = useMemo(() => (JSON.parse(shown) as [string, number][]).map(([id, time]) => ({ id, createdAt: new Date(time) })), [shown]);
   const routineRows = useMemo(() => routineRowsByMessage(data?.routineEvents, messages, data?.messages), [data, messages]);
   const taskReports = useMemo(() => taskReportsByMessage(data?.taskReports, messages, data?.messages), [data, messages]);
   const markers = useMemo(() => contextMarkersByMessage(data?.contextCompaction?.markers, messages, data?.messages ?? []), [data, messages]);
@@ -78,13 +81,15 @@ function TimelineMessages({ data, threadId, target }: {
     canSave: data?.skillLearning?.canSave ?? false,
     unreadDelivery: data?.readPosition?.unread && data.readTarget?.kind === "delivery" ? data.readTarget.id : undefined,
   }), [data, messages]);
+  // A new function would draw every row again.
+  const row = useCallback(() => <ChatMessage markers={markers} routineRows={routineRows} taskReports={taskReports}
+    cards={cards} threadId={threadId} target={target} />, [markers, routineRows, taskReports, cards, threadId, target]);
   return <>
     <Dividers markers={markers.get(null)} />
     <RoutineRows rows={routineRows.get(null)} threadId={threadId} />
     <ChatTaskReports reports={taskReports.get(null)} />
     <TimelineCards cards={cards} anchor={null} threadId={threadId} />
-    <ThreadPrimitive.Messages>{() => <ChatMessage markers={markers} routineRows={routineRows} taskReports={taskReports}
-      cards={cards} threadId={threadId} target={target} />}</ThreadPrimitive.Messages>
+    <ThreadPrimitive.Messages>{row}</ThreadPrimitive.Messages>
   </>;
 }
 
