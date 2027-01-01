@@ -126,6 +126,29 @@ test("a passing test previews the agent's identity and creates the bot with it",
   }));
 });
 
+test("a failed create deletes the key it stored, so a retry stores one key and keeps the form", async () => {
+  const save = vi.fn(async () => {}).mockRejectedValueOnce(new Error("The host is busy."));
+  const { container } = await newExternalAgent(save);
+  await type(field(container, "Agent endpoint URL"), "https://agent.example/");
+  await type(field(container, "Key"), "Bearer typed_key_0123456789");
+  remote.testRemoteAgent.mockResolvedValueOnce({ ok: true, events: ["RUN_STARTED"], identity: { name: "Ledger Agent" } });
+  await click(button(container, "Test"));
+  await settled(() => {});
+  await submit(container);
+  await settled(() => {});
+  expect(text(container)).toContain("The host is busy.");
+  expect(remote.deleteSecret).toHaveBeenCalledWith(NEW_SECRET);
+  expect(field<HTMLInputElement>(container, "Key").value).toBe("Bearer typed_key_0123456789");
+  expect(button(container, "Create bot").disabled).toBe(false);
+  await submit(container);
+  await settled(() => {});
+  expect(remote.createSecret).toHaveBeenCalledTimes(2);
+  expect(remote.deleteSecret).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
+    runtime: { kind: "agui_remote", endpointUrl: "https://agent.example/", secretId: NEW_SECRET, secretHeader: "Authorization" },
+  }));
+});
+
 test("an agent without a name gets one from its host and can be renamed later", async () => {
   const { container, save } = await newExternalAgent();
   await type(field(container, "Agent endpoint URL"), "https://agent.example/v1/");
