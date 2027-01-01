@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
 import { BackHandler, FlatList, Pressable, RefreshControl, View, type ListRenderItem } from "react-native";
 import { Text, TextInput } from "../shared/text";
@@ -60,35 +60,12 @@ function InboxScreen() {
 
   const openChat = useCallback((threadId: string) => router.push({ pathname: "/chat/[threadId]", params: { threadId } }), [router]);
   const openGroup = useCallback((groupId: string) => router.push({ pathname: "/group/[groupId]", params: { groupId } }), [router]);
-  const renderRow = useCallback<ListRenderItem<(typeof rows)[number]>>(({ item }) => {
-    if ("group" in item) return <GroupRow group={item.group} bots={inbox.bots} open={openGroup} />;
-    const { thread, bot, title } = item.chat;
-    const time = relativeTime(thread.updatedAt);
-    const live = !offline && !showingSaved;
-    const running = live && !!bot?.activity.chats.find((chat) => chat.threadId === thread.id)?.run;
-    const name = bot?.name ?? "OwnBot";
-    return (
-      <Pressable testID={`chat-row-${thread.id}`} accessibilityRole="button"
-        accessibilityLabel={[title, thread.unread ? "Unread" : null, name, time, running ? "Bot is running" : null].filter(Boolean).join(", ")}
-        onPress={() => openChat(thread.id)} onLongPress={() => setSelected(thread)}
-        accessibilityActions={[{ name: "longpress", label: "Chat options" }]}
-        onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "longpress") setSelected(thread); }}
-        className="min-h-18 flex-row items-center gap-3 rounded-2xl px-2 py-2.5 active:bg-muted">
-        <BotAvatar bot={bot ?? { name, avatar: null }} size={52} motion={live ? chatRowMotion(bot, thread.id, Date.now()) : undefined} />
-        <View className="flex-1 gap-0.5">
-          <View className="flex-row items-center gap-2">
-            {thread.unread && <View className="size-2 shrink-0 rounded-full bg-working" />}
-            <Text numberOfLines={1} className={thread.unread ? "shrink text-[17px] font-semibold text-foreground" : "shrink text-[17px] text-foreground"}>{title}</Text>
-          </View>
-          <Text numberOfLines={1} className="text-muted-foreground">{running && <Text className="font-medium text-working">Working · </Text>}{name}</Text>
-        </View>
-        <View className="shrink items-end gap-1.5">
-          <Text className="text-sm text-muted-foreground">{time}</Text>
-
-        </View>
-      </Pressable>
-    );
-  }, [inbox.bots, offline, openChat, openGroup, showingSaved]);
+  // Rows are memoized components: a screen re-render (focus, navigation) redraws only the rows whose chat changed.
+  const live = !offline && !showingSaved;
+  const renderRow = useCallback<ListRenderItem<(typeof rows)[number]>>(({ item }) => "group" in item
+    ? <GroupRow group={item.group} bots={inbox.bots} open={openGroup} />
+    : <ChatRow thread={item.chat.thread} bot={item.chat.bot} title={item.chat.title} live={live} open={openChat} select={setSelected} />,
+  [inbox.bots, live, openChat, openGroup]);
 
   return (
     <SafeArea className="flex-1 bg-background">
@@ -148,7 +125,38 @@ function InboxScreen() {
   );
 }
 
-function GroupRow({ group, bots, open }: { group: ChannelRecord; bots: ReturnType<typeof useInbox>["inbox"]["bots"]; open: (groupId: string) => void }) {
+type InboxBot = ReturnType<typeof useInbox>["inbox"]["bots"][number];
+
+const ChatRow = memo(function ChatRow({ thread, bot, title, live, open, select }: {
+  thread: ThreadRecord; bot: InboxBot | undefined; title: string; live: boolean;
+  open: (threadId: string) => void; select: (thread: ThreadRecord) => void;
+}) {
+  const time = relativeTime(thread.updatedAt);
+  const running = live && !!bot?.activity.chats.find((chat) => chat.threadId === thread.id)?.run;
+  const name = bot?.name ?? "OwnBot";
+  return (
+    <Pressable testID={`chat-row-${thread.id}`} accessibilityRole="button"
+      accessibilityLabel={[title, thread.unread ? "Unread" : null, name, time, running ? "Bot is running" : null].filter(Boolean).join(", ")}
+      onPress={() => open(thread.id)} onLongPress={() => select(thread)}
+      accessibilityActions={[{ name: "longpress", label: "Chat options" }]}
+      onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "longpress") select(thread); }}
+      className="min-h-18 flex-row items-center gap-3 rounded-2xl px-2 py-2.5 active:bg-muted">
+      <BotAvatar bot={bot ?? { name, avatar: null }} size={52} motion={live ? chatRowMotion(bot, thread.id, Date.now()) : undefined} />
+      <View className="flex-1 gap-0.5">
+        <View className="flex-row items-center gap-2">
+          {thread.unread && <View className="size-2 shrink-0 rounded-full bg-working" />}
+          <Text numberOfLines={1} className={thread.unread ? "shrink text-[17px] font-semibold text-foreground" : "shrink text-[17px] text-foreground"}>{title}</Text>
+        </View>
+        <Text numberOfLines={1} className="text-muted-foreground">{running && <Text className="font-medium text-working">Working · </Text>}{name}</Text>
+      </View>
+      <View className="shrink items-end gap-1.5">
+        <Text className="text-sm text-muted-foreground">{time}</Text>
+      </View>
+    </Pressable>
+  );
+});
+
+const GroupRow = memo(function GroupRow({ group, bots, open }: { group: ChannelRecord; bots: InboxBot[]; open: (groupId: string) => void }) {
   const time = relativeTime(group.updatedAt);
   const names = group.members.map(({ name }) => name).join(", ") || "No bots yet";
   return <Pressable testID={`group-row-${group.id}`} accessibilityRole="button" accessibilityLabel={[group.name, "Group", names, time].join(", ")}
@@ -160,4 +168,4 @@ function GroupRow({ group, bots, open }: { group: ChannelRecord; bots: ReturnTyp
     </View>
     <Text className="text-muted-foreground">{time}</Text>
   </Pressable>;
-}
+});
