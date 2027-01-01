@@ -38,8 +38,11 @@ export async function listThreads(botId: string): Promise<Thread[]> {
 }
 
 /** One page of the user's chats across every bot, most recently active first; `cursor` continues a page. */
-export async function listChats(cursor?: string): Promise<ThreadPage> {
-  return ThreadPageSchema.parse(await apiJson<unknown>(`/api/threads${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`));
+export async function listChats(cursor?: string, changedSince?: string, signal?: AbortSignal): Promise<ThreadPage> {
+  const query = new URLSearchParams();
+  if (cursor) query.set("cursor", cursor);
+  if (changedSince) query.set("changedSince", changedSince);
+  return ThreadPageSchema.parse(await apiJson<unknown>(`/api/threads${query.size ? `?${query}` : ""}`, { signal }));
 }
 
 /** One of the user's chats, with its bot. */

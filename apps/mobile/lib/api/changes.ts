@@ -1,9 +1,9 @@
 import { ChangeEventSchema, type ChangeEvent, type ThreadRecord } from "@ownbot/contracts";
+import { fallbackInterval } from "@ownbot/client-core";
 import type { ChatHistorySnapshot } from "../chat/chat-history";
 import type { HostRequest } from "./host";
 import { readSse } from "./sse";
 
-const SAFETY_POLL_MS = 60_000;
 /** `connected` on the safety tick: whether the change feed is up, so hints since its ready are not lost. */
 export type Change = ChangeEvent | { topic: "ready" | "chat-sync-fallback" } | { topic: "safety"; connected: boolean }
   | { topic: "chat-catchup"; thread: ThreadRecord; snapshot?: ChatHistorySnapshot };
@@ -55,7 +55,7 @@ export function createChangeFeed(random = Math.random) {
 
     function connect() { closing = closing.then(listen); }
 
-    const safety = setInterval(() => publish({ topic: "safety", connected }), SAFETY_POLL_MS);
+    const safety = setInterval(() => publish({ topic: "safety", connected }), fallbackInterval(false, random()));
     signal.addEventListener("abort", () => { clearInterval(safety); clearTimeout(retry); }, { once: true });
     connect();
     return () => current.abort();

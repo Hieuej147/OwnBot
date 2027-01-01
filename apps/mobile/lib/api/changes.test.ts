@@ -19,7 +19,7 @@ test("shares one connection and one minute timer across all subscribers", async 
       }, cancel: cancelled,
     });
     const request = vi.fn<HostRequest>(async () => new Response(body, { headers: streamHeaders }));
-    const feed = createChangeFeed();
+    const feed = createChangeFeed(() => 0.5);
     const inbox = vi.fn();
     const chat = vi.fn();
     const detach = feed.subscribe(inbox);
@@ -63,16 +63,18 @@ test("uses exponential backoff with jitter and cancels retries in the background
   } finally { foreground.abort(); vi.useRealTimers(); }
 });
 
-test("the safety tick says whether the change feed is down", async () => {
+test("the safety tick reports an outage at the jittered interval", async () => {
   vi.useFakeTimers();
   const foreground = new AbortController();
   try {
     const request = vi.fn<HostRequest>(async () => { throw new Error("Offline"); });
-    const feed = createChangeFeed(() => 0.5);
+    const feed = createChangeFeed(() => 1);
     const seen = vi.fn();
     feed.subscribe(seen);
     feed.start(request, foreground.signal);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(74_999);
+    expect(seen).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(seen).toHaveBeenLastCalledWith({ topic: "safety", connected: false });
   } finally { foreground.abort(); vi.useRealTimers(); }
 });

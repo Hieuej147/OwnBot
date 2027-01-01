@@ -1,3 +1,4 @@
+import { recentBotActivity } from "@ownbot/client-core";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { showInitialLoading } from "../appearance/initial-loading";
@@ -58,8 +59,20 @@ export function useInbox(focused: boolean) {
   }
 
   const available = !!loaded || !!savedInbox;
-  const inbox = useMemo(() => ({ threads: loaded ?? savedInbox?.threads ?? [], bots: bots.data ?? savedInbox?.bots ?? [] }),
-    [bots.data, loaded, savedInbox]);
+  const rawBots = bots.data ?? savedInbox?.bots;
+  const receivedAt = bots.data ? bots.dataUpdatedAt : Date.parse(savedInbox?.syncedAt ?? "");
+  const failures = useRef(new Map<string, number>());
+  const [clock, setClock] = useState(Date.now);
+  const activity = useMemo(() => recentBotActivity(rawBots, receivedAt, failures.current, Math.max(clock, Date.now())),
+    [rawBots, receivedAt, clock]);
+  useEffect(() => {
+    failures.current = activity.failures;
+    if (!Number.isFinite(activity.next)) return;
+    const timer = setTimeout(() => setClock(Date.now()), Math.max(1, activity.next - Date.now()));
+    return () => clearTimeout(timer);
+  }, [activity]);
+  const inbox = useMemo(() => ({ threads: loaded ?? savedInbox?.threads ?? [], bots: activity.roster ?? [] }),
+    [activity.roster, loaded, savedInbox]);
   return {
     inbox,
     loading: showInitialLoading({ isPending: chats.isPending, hasContent: available, refreshing: manual }),

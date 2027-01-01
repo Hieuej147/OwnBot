@@ -1,5 +1,6 @@
-import type { ThreadPage, ThreadRecord } from "@ownbot/contracts";
-import { infiniteQueryOptions, type InfiniteData, type QueryClient } from "@tanstack/react-query";
+import { catchUpChatPages, mergeChatPages, type ChatPages } from "@ownbot/client-core";
+import type { ThreadRecord } from "@ownbot/contracts";
+import { infiniteQueryOptions, type QueryClient } from "@tanstack/react-query";
 import type { ChangeFeed } from "../api/changes";
 import type { HostRequest } from "../api/host";
 import { HostResponseError } from "../api/json";
@@ -7,9 +8,8 @@ import { readChatHistory, saveChatHistory, type ChatHistorySnapshot } from "../c
 import type { SavedChats } from "../saved/saved-chats";
 import { listChats, mobileBotsKey, mobileChatsKey, orderedChats, type Inbox } from "./inbox";
 
-const MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 const chatSyncKey = ["mobile", "chat-watermark"] as const;
-type ChatPages = InfiniteData<ThreadPage, string | undefined>;
+export { mergeChatPages };
 
 export function chatListOptions(request: HostRequest, foreground?: AbortSignal) {
   return infiniteQueryOptions({
@@ -21,40 +21,10 @@ export function chatListOptions(request: HostRequest, foreground?: AbortSignal) 
   });
 }
 
-function validWatermark(since: string | undefined, now: number): since is string {
-  const time = since ? Date.parse(since) : NaN;
-  return Number.isFinite(time) && Math.abs(now - time) <= MAX_AGE_MS;
-}
-
-/** Drain all delta pages against the same lower bound before committing the first page's watermark. */
-export async function catchUpChats(request: HostRequest, signal: AbortSignal, since: string | undefined,
-  apply: (changes: ReadonlyMap<string, ThreadRecord>, syncedAt: string, since: string) => Promise<void>, fallback: () => Promise<void>,
-  now = Date.now()) {
-  if (signal.aborted) return;
-  if (validWatermark(since, now)) {
-    try {
-      const rows = new Map<string, ThreadRecord>();
-      const cursors = new Set<string>();
-      let next: string | null = null;
-      let syncedAt: string | undefined;
-      do {
-        const page = await listChats(request, signal, next ?? undefined, since);
-        if (signal.aborted) return;
-        if (!page.syncedAt || Date.parse(page.syncedAt) < Date.parse(since)) throw new Error("Invalid chat sync time.");
-        syncedAt ??= page.syncedAt;
-        for (const thread of page.threads) rows.set(thread.id, thread);
-        next = page.nextCursor;
-        if (next && cursors.has(next)) throw new Error("Repeated chat sync cursor.");
-        if (next) cursors.add(next);
-      } while (next);
-      if (!syncedAt) throw new Error("Missing chat sync time.");
-      await apply(rows, syncedAt, since);
-      return;
-    } catch {
-      if (signal.aborted) return;
-    }
-  }
-  if (!signal.aborted) await fallback();
+export function catchUpChats(request: HostRequest, signal: AbortSignal, since: string | undefined,
+  apply: Parameters<typeof catchUpChatPages>[3], fallback: () => Promise<void>, now = Date.now()) {
+  return catchUpChatPages((signal, cursor, watermark) => listChats(request, signal, cursor, watermark),
+    signal, since, apply, fallback, { now });
 }
 
 /** How many changed saved chats get their history copied in one catch-up. Older ones refresh when opened. */
@@ -78,15 +48,6 @@ export async function copyChangedHistories(rows: ReadonlyMap<string, ThreadRecor
     }
   }
   await Promise.all(Array.from({ length: Math.min(CATCHUP_PARALLEL, targets.length) }, worker));
-}
-
-export function mergeChatPages(data: ChatPages, rows: ReadonlyMap<string, ThreadRecord>, syncedAt: string): ChatPages {
-  const additions = Array.from(rows.values()).filter((thread) => !thread.archivedAt);
-  return { ...data, pages: data.pages.map((page, index) => {
-    const existing = rows.size ? page.threads.filter(({ id }) => !rows.has(id)) : page.threads;
-    return index === 0 ? { ...page, syncedAt, threads: additions.length ? [...additions, ...existing] : existing }
-      : existing.length === page.threads.length ? page : { ...page, threads: existing };
-  }) };
 }
 
 export function saveInboxSnapshot(saved: SavedChats, data: Pick<ChatPages, "pages">, bots: Inbox["bots"], signal: AbortSignal) {

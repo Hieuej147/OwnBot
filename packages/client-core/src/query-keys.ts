@@ -23,8 +23,9 @@ export const queryKeys = {
   chatList: ["chat-list"] as const,
   /** One chat's record, which says its bot. */
   chat: (threadId: string) => ["chat", threadId] as const,
-  /** One bot's chats (its thread tabs and menu). Under the chat list, so a list refresh reloads it. */
-  botChats: (botId: string) => ["chat-list", "bot", botId] as const,
+  /** One bot's chats (its thread tabs and menu). */
+  botChatsRoot: ["bot-chats"] as const,
+  botChats: (botId: string) => ["bot-chats", botId] as const,
   /** The thread a bot's main chat opens: a local bot's inbox, else its latest chat. */
   defaultThread: (botId: string) => ["default-thread", botId] as const,
   /** The group a bot's execution chat works for (null: the chat is not one). */

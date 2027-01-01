@@ -7,6 +7,7 @@ import { useChat, useDefaultThread } from "../lib/threads/queries";
 import { useShellNavigation } from "./use-shell-navigation";
 import { botSettingsRedirect, chatPath, computerPanelOpen, newChatPath, settingsPath, withComputerPanel, type AccountSection, type ChatUrl } from "./routes";
 import type { AppFrame } from "./use-app-frame";
+import { refreshChatList } from "../lib/threads/chat-list-sync";
 
 /** What the main pane shows: the chat to open, or why there is none. */
 type ChatTarget =
@@ -101,7 +102,8 @@ export function useChatController(chat: ChatUrl, frame: AppFrame) {
     if (!id || !forSession.startsWith("new:") || sessionRef.current !== forSession) return;
     adopted.current.set(id, { botId: forBotId, session: forSession });
     writeThread(id);
-    void queryClient.invalidateQueries({ queryKey: queryKeys.chatList });
+    void refreshChatList(queryClient);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.botChats(forBotId) });
   }, [queryClient, writeThread]);
 
   return {

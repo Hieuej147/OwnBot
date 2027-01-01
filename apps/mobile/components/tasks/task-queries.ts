@@ -14,7 +14,7 @@ export function useTaskHost() {
 
 export function useTasks(scope: TaskScope, show = true) {
   const { request, foreground, enabled } = useTaskHost();
-  return useQuery({ queryKey: taskKeys.list(scope), enabled: enabled && show, staleTime: Infinity, refetchInterval: enabled && show ? 30_000 : false,
+  return useQuery({ queryKey: taskKeys.list(scope), enabled: enabled && show, staleTime: Infinity,
     queryFn: ({ signal }) => readTasks(foregroundRequest(request, foreground!), scope, signal) });
 }
 
@@ -29,6 +29,6 @@ export function useTaskAction() {
 
 export function useTask(id: string | undefined) {
   const { request, foreground, enabled } = useTaskHost();
-  return useQuery({ queryKey: taskKeys.detail(id ?? ""), enabled: enabled && !!id, retry: false,
-    queryFn: ({ signal }) => readTask(foregroundRequest(request, foreground!), id!, signal), refetchInterval: enabled ? 30_000 : false });
+  return useQuery({ queryKey: taskKeys.detail(id ?? ""), enabled: enabled && !!id, retry: false, staleTime: Infinity,
+    queryFn: ({ signal }) => readTask(foregroundRequest(request, foreground!), id!, signal) });
 }

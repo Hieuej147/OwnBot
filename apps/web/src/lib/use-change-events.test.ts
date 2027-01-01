@@ -1,6 +1,8 @@
-import { QueryClient } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryObserver, QueryClient } from "@tanstack/react-query";
 import { queryKeys, taskKeys } from "@ownbot/client-core";
 import { afterEach, expect, test, vi } from "vitest";
+import { configureApiClient } from "../api/client";
+import { listChats } from "../api/threads";
 import { subscribeToChanges } from "./use-change-events";
 
 class TestEventSource extends EventTarget {
@@ -46,6 +48,7 @@ test("the feed reports readiness after the server confirms the stream and clears
 });
 
 test("bot, channel and computer activity events invalidate the matching queries", () => {
+  vi.useFakeTimers();
   const { source, invalidate, close } = connect();
   expect(source.url).toBe("/api/events");
   expect(source.options).toEqual({ withCredentials: true });
@@ -59,13 +62,15 @@ test("bot, channel and computer activity events invalidate the matching queries"
     source.dispatchEvent(new MessageEvent("changed", { data }));
   }
 
-  expect(invalidate.mock.calls).toEqual([
-    [{ queryKey: taskKeys.all }],
-    [{ queryKey: queryKeys.bots }],
-    [{ queryKey: ["computer-activity"] }],
-    [{ queryKey: queryKeys.channel(channelId) }],
-    [{ queryKey: ["computer-activity", botId] }],
-  ]);
+  vi.advanceTimersByTime(250);
+  for (const filters of [
+    { queryKey: taskKeys.all },
+    { queryKey: queryKeys.bots },
+    { queryKey: queryKeys.channels, exact: true },
+    { queryKey: queryKeys.channel(channelId) },
+    { queryKey: queryKeys.approvalInbox },
+    { queryKey: queryKeys.computerActivity(botId) },
+  ]) expect(invalidate).toHaveBeenCalledWith({ ...filters, refetchType: "active" }, { cancelRefetch: false });
   close?.();
   expect(source.close).toHaveBeenCalledOnce();
 });
@@ -135,54 +140,61 @@ test("a feed that goes silent (a socket left half open by sleep or a network swi
   close?.();
 });
 
-test("every ready frame refreshes all mapped topics", () => {
+test("each ready frame staggers resync and refreshes only observed histories", () => {
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.8);
   const { client, source, invalidate, close } = connect();
   const first = queryKeys.threadMessages(crypto.randomUUID());
-  const secondId = crypto.randomUUID();
-  const second = queryKeys.threadMessages(secondId);
-  const earlier = queryKeys.earlierThreadMessages(secondId, 5);
-  const botChats = queryKeys.botChats(crypto.randomUUID());
-  const surface = queryKeys.threadSurface(secondId, crypto.randomUUID());
-  for (let i = 0; i < 2; i++) {
-    for (const key of [first, second, earlier, botChats, surface]) client.setQueryData(key, {});
-    source.dispatchEvent(new Event("ready"));
-    expect(invalidate.mock.calls).toEqual(expect.arrayContaining([
-      [{ queryKey: queryKeys.bots }],
-      [{ queryKey: queryKeys.channels }],
-      [{ queryKey: queryKeys.computerActivities }],
-      [{ queryKey: queryKeys.chatList }],
-    ]));
-    for (const key of [first, second, earlier, botChats]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
-    expect(client.getQueryState(surface)?.isInvalidated).toBe(false);
-    invalidate.mockClear();
-  }
+  const second = queryKeys.threadMessages(crypto.randomUUID());
+  const queryFn = vi.fn(async () => ({}));
+  for (const key of [first, second]) client.setQueryData(key, {});
+  const unsubscribe = new QueryObserver(client, { queryKey: first, queryFn, staleTime: Infinity }).subscribe(() => {});
+  source.dispatchEvent(new Event("ready"));
+  vi.advanceTimersByTime(3_999);
+  expect(invalidate).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(queryFn).toHaveBeenCalledOnce();
+  expect(client.getQueryState(second)?.isInvalidated).toBe(false);
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.bots, refetchType: "active" }, { cancelRefetch: false });
+  unsubscribe();
+  random.mockRestore();
   close?.();
 });
 
-test("a thread event invalidates its histories and the chat list", () => {
+test("a thread event invalidates its histories and related views", () => {
   const { client, source, close } = connect();
+  vi.useFakeTimers();
   const threadId = crypto.randomUUID();
   const current = queryKeys.threadMessages(threadId);
   const earlier = queryKeys.earlierThreadMessages(threadId, 5);
   const other = queryKeys.threadMessages(crypto.randomUUID());
   const botChats = queryKeys.botChats(crypto.randomUUID());
-  for (const key of [current, earlier, other, queryKeys.chatList, botChats, queryKeys.approvalInbox, queryKeys.routineCompletions]) client.setQueryData(key, {});
+  for (const key of [current, earlier, other, botChats, queryKeys.approvalInbox, queryKeys.routineCompletions]) client.setQueryData(key, {});
 
   source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "thread", id: threadId }) }));
 
-  for (const key of [current, earlier, queryKeys.chatList, botChats, queryKeys.approvalInbox, queryKeys.routineCompletions]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  vi.advanceTimersByTime(250);
+  for (const key of [current, earlier, botChats, queryKeys.approvalInbox, queryKeys.routineCompletions]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
   expect(client.getQueryState(other)?.isInvalidated).toBe(false);
   close?.();
 });
 
 test("a read event updates the chat read position in place and reloads no content", () => {
-  const { client, source, close } = connect();
+  vi.useFakeTimers();
+  const { client, source, invalidate, close } = connect();
   const threadId = crypto.randomUUID();
   const channelId = crypto.randomUUID();
   const current = queryKeys.threadMessages(threadId);
   client.setQueryData(current, { messages: [], headId: null, readPosition: { seq: 4, manualUnreadSeq: 0, unread: true } });
   const untouched = [queryKeys.approvalInbox, queryKeys.routineCompletions, queryKeys.channel(channelId), queryKeys.channels];
-  for (const key of [queryKeys.chatList, queryKeys.chat(threadId), queryKeys.bots, ...untouched]) client.setQueryData(key, {});
+  const botId = crypto.randomUUID();
+  const thread = { id: threadId, botId, unread: true };
+  const botChats = queryKeys.botChats(botId);
+  client.setQueryData(queryKeys.chatList, { pages: [{ threads: [thread] }], pageParams: [undefined] });
+  client.setQueryData(queryKeys.chat(threadId), thread);
+  client.setQueryData(botChats, [thread]);
+  client.setQueryData(queryKeys.bots, [{ id: botId, unreadChats: 2 }]);
+  for (const key of untouched) client.setQueryData(key, {});
 
   const position = { seq: 4, manualUnreadSeq: 0, unread: false };
   source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "thread-read", id: threadId, position }) }));
@@ -190,13 +202,22 @@ test("a read event updates the chat read position in place and reloads no conten
 
   expect(client.getQueryData(current)).toEqual({ messages: [], headId: null, readPosition: position });
   expect(client.getQueryState(current)?.isInvalidated).toBe(false);
-  for (const key of [queryKeys.chatList, queryKeys.chat(threadId), queryKeys.bots]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  expect(client.getQueryData(queryKeys.chatList)).toMatchObject({ pages: [{ threads: [{ unread: false }] }] });
+  expect(client.getQueryData(queryKeys.chat(threadId))).toMatchObject({ unread: false });
+  expect(client.getQueryData(botChats)).toMatchObject([{ unread: false }]);
+  expect(client.getQueryData(queryKeys.bots)).toMatchObject([{ unreadChats: 1 }]);
+  source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "thread-read", id: threadId, position }) }));
+  expect(client.getQueryData(queryKeys.bots)).toMatchObject([{ unreadChats: 1 }]);
+  vi.advanceTimersByTime(250);
+  expect(invalidate).not.toHaveBeenCalled();
+  for (const key of [queryKeys.chatList, queryKeys.chat(threadId), queryKeys.bots]) expect(client.getQueryState(key)?.isInvalidated).toBe(false);
   for (const key of untouched) expect(client.getQueryState(key)?.isInvalidated).toBe(false);
   close?.();
 });
 
 test("an execution thread event refreshes the group whose open task runs there", () => {
   const { client, source, close } = connect();
+  vi.useFakeTimers();
   const threadId = crypto.randomUUID();
   const channelId = crypto.randomUUID();
   const otherChannelId = crypto.randomUUID();
@@ -208,8 +229,120 @@ test("an execution thread event refreshes the group whose open task runs there",
 
   source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "thread", id: threadId }) }));
 
+  vi.advanceTimersByTime(250);
   expect(client.getQueryState(queryKeys.channelTask(channelId, taskId))?.isInvalidated).toBe(true);
   expect(client.getQueryState(queryKeys.channelWaiting(channelId))?.isInvalidated).toBe(true);
   expect(client.getQueryState(queryKeys.channelWaiting(otherChannelId))?.isInvalidated).toBe(false);
   close?.();
+});
+
+test("returning after more than a minute hidden refreshes only once", () => {
+  vi.useFakeTimers();
+  const page = new EventTarget();
+  const window = new EventTarget();
+  const document = Object.assign(page, { visibilityState: "visible" });
+  vi.stubGlobal("window", window);
+  vi.stubGlobal("document", document);
+  const { invalidate, close } = connect();
+  const visibility = (state: string) => {
+    document.visibilityState = state;
+    page.dispatchEvent(new Event("visibilitychange"));
+  };
+  visibility("hidden");
+  vi.advanceTimersByTime(30_000);
+  visibility("visible");
+  expect(invalidate).not.toHaveBeenCalled();
+  visibility("hidden");
+  vi.advanceTimersByTime(60_001);
+  visibility("visible");
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.bots, refetchType: "active" }, { cancelRefetch: false });
+  invalidate.mockClear();
+  window.dispatchEvent(new Event("focus"));
+  expect(invalidate).not.toHaveBeenCalled();
+  close?.();
+});
+
+test.each([
+  { topic: "thread", hasWatermark: true },
+  { topic: "thread", hasWatermark: false },
+  { topic: "ready", hasWatermark: true },
+])("a $topic hint refreshes three loaded pages with a single request (watermark $hasWatermark)", async ({ topic, hasWatermark }) => {
+  vi.useFakeTimers();
+  const { client, source, close } = connect();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+  const threadId = crypto.randomUUID();
+  const archiveId = crypto.randomUUID();
+  const keepId = crypto.randomUUID();
+  const botId = crypto.randomUUID();
+  const date = new Date(Date.now() - 60_000).toISOString();
+  const syncedAt = new Date().toISOString();
+  const row = (id: string) => ({ id, botId, title: null, createdAt: date, updatedAt: date, archivedAt: null, unread: false });
+  const changed = { ...row(threadId), title: "Changed", updatedAt: syncedAt };
+  const threads = hasWatermark ? [changed, { ...row(archiveId), archivedAt: syncedAt }] : [changed];
+  const request = vi.fn(async (_path: string | Request | URL) => Response.json({ threads, nextCursor: null, syncedAt }));
+  const api = configureApiClient({ fetch: request });
+  const key = queryKeys.chatList;
+  client.setQueryData(key, { pages: [
+    { threads: [row(archiveId)], nextCursor: archiveId, syncedAt: hasWatermark ? date : undefined },
+    { threads: [row(keepId)], nextCursor: keepId },
+    { threads: [row(threadId)], nextCursor: null },
+  ], pageParams: [undefined, archiveId, keepId] });
+  const observer = new InfiniteQueryObserver(client, {
+    queryKey: key, queryFn: ({ pageParam }) => listChats(pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor ?? undefined, staleTime: Infinity,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    if (topic === "ready") source.dispatchEvent(new Event("ready"));
+    else for (let i = 0; i < 5; i++) {
+      source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic, id: threadId }) }));
+    }
+    await vi.advanceTimersByTimeAsync(topic === "ready" ? 2_500 : 250);
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0]).toBe(hasWatermark ? `/api/threads?changedSince=${encodeURIComponent(date)}` : "/api/threads");
+    const result = observer.getCurrentResult().data;
+    expect(result?.pages).toHaveLength(hasWatermark ? 3 : 1);
+    expect(result?.pages.flatMap((page) => page.threads.map((thread) => thread.id))).toEqual(hasWatermark ? [threadId, keepId] : [threadId]);
+    expect(result?.pages[0]).toMatchObject({ syncedAt, threads: [changed] });
+  } finally {
+    unsubscribe();
+    close?.();
+    configureApiClient(api);
+    random.mockRestore();
+  }
+});
+
+test("a delta with more rows than fit on one page reloads the first page and drops old cursors", async () => {
+  vi.useFakeTimers();
+  const { client, source, close } = connect();
+  const since = new Date(Date.now() - 60_000).toISOString();
+  const syncedAt = new Date().toISOString();
+  const cursor = crypto.randomUUID();
+  const request = vi.fn(async (path: string | Request | URL) =>
+    Response.json({ threads: [], syncedAt, nextCursor: String(path).includes("changedSince=") ? cursor : null }));
+  const api = configureApiClient({ fetch: request });
+  const key = queryKeys.chatList;
+  client.setQueryData(key, { pages: [{ threads: [], nextCursor: cursor, syncedAt: since },
+    { threads: [], nextCursor: null }], pageParams: [undefined, cursor] });
+  const observer = new InfiniteQueryObserver(client, {
+    queryKey: key, queryFn: ({ pageParam }) => listChats(pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor ?? undefined, staleTime: Infinity,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "thread", id: crypto.randomUUID() }) }));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(request.mock.calls.map(([path]) => path)).toEqual([
+      `/api/threads?changedSince=${encodeURIComponent(since)}`, "/api/threads",
+    ]);
+    expect(observer.getCurrentResult().data).toEqual({
+      pages: [{ threads: [], syncedAt, nextCursor: null }], pageParams: [undefined],
+    });
+  } finally {
+    unsubscribe();
+    close?.();
+    configureApiClient(api);
+  }
 });

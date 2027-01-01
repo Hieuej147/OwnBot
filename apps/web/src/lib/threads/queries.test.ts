@@ -5,21 +5,34 @@ import { useChatHistory, type ThreadMessagesResponse } from "./queries";
 const { useQuery } = vi.hoisted(() => ({ useQuery: vi.fn<(options: UseQueryOptions<ThreadMessagesResponse>) => void>() }));
 vi.mock("@tanstack/react-query", () => ({ useQuery }));
 
-test("history polls every 30 seconds during an active run and every 60 seconds otherwise", () => {
-  useChatHistory(crypto.randomUUID(), true);
-  const interval = useQuery.mock.lastCall?.[0].refetchInterval;
-  expect(interval).toBeTypeOf("function");
-  if (typeof interval !== "function") return;
-  const query = (data?: Pick<ThreadMessagesResponse, "activeRun">) => ({ state: { data } }) as Query<ThreadMessagesResponse>;
+const context = vi.hoisted(() => ({ ready: false, activeRun: undefined as string | undefined }));
+vi.mock("react", async (importOriginal) => ({
+  ...await importOriginal<typeof import("react")>(),
+  useContext: () => context.ready,
+  useState: () => [0.5],
+  useSyncExternalStore: () => context.activeRun,
+}));
 
-  expect(interval(query({ activeRun: { runId: crypto.randomUUID(), startSeq: 1 } }))).toBe(30_000);
-  expect(interval(query({ activeRun: null }))).toBe(60_000);
-  expect(interval(query())).toBe(60_000);
+test("history polls during an outage or when an active run has no live stream", () => {
+  const threadId = crypto.randomUUID();
+  const runId = crypto.randomUUID();
+  const query = (activeRun: ThreadMessagesResponse["activeRun"]) =>
+    ({ state: { data: { activeRun } } }) as Query<ThreadMessagesResponse>;
+  const interval = () => {
+    useChatHistory(threadId, true);
+    const option = useQuery.mock.lastCall?.[0].refetchInterval;
+    if (typeof option !== "function") throw new Error("Expected a dynamic history interval");
+    return option;
+  };
+  expect(interval()(query(null))).toBe(60_000);
+  context.ready = true;
+  expect(interval()(query(null))).toBe(false);
+  expect(interval()(query({ runId, startSeq: 1 }))).toBe(30_000);
+  context.activeRun = runId;
+  expect(interval()(query({ runId, startSeq: 1 }))).toBe(false);
 });
 
-test("history polling remains opt-in and requires a thread", () => {
-  useChatHistory(crypto.randomUUID());
-  expect(useQuery.mock.lastCall?.[0]).toMatchObject({ enabled: true, refetchInterval: false });
+test("history polling requires a thread", () => {
   useChatHistory(undefined, true);
   expect(useQuery.mock.lastCall?.[0].enabled).toBe(false);
 });

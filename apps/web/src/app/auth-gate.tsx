@@ -11,7 +11,8 @@ import { acceptInvitation, ApiError, getAuthConfig, getMe, onUnauthorized, start
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { AuthScreen } from "./auth-screen";
-import { ChangeFeedReady, useChangeEvents } from "../lib/use-change-events";
+import { ChangeFeedReady } from "../lib/feed-query";
+import { useChangeEvents } from "../lib/use-change-events";
 import { AttachmentDraftsProvider } from "../lib/chat/attachment-drafts";
 import { browserPath, invitationCode, mobileSignInFlow, navigateAway, paths, reloadPage, replaceBrowserLocation, signInLocation, subscribeToInvitationLocation } from "./routes";
 
