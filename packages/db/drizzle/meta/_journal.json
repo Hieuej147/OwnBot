@@ -1597,6 +1597,13 @@
       "when": 1798727793989,
       "tag": "0227_owner_grant_model",
       "breakpoints": true
+    },
+    {
+      "idx": 228,
+      "version": "7",
+      "when": 1798800782749,
+      "tag": "0228_events_thread_custom_name_idx",
+      "breakpoints": true
     }
   ]
 }

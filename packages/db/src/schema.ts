@@ -744,6 +744,10 @@ export const events = pgTable(
     uniqueIndex("events_thread_id_seq_unique").on(table.threadId, table.seq),
     // A run's rows for replay, recovery, and projection catch-up (logRunEvents).
     index("events_thread_id_run_id_idx").on(table.threadId, table.runId),
+    // Opening a chat reads its named custom events (compaction markers, task reports, routine and
+    // memory changes). Without this, a long chat scans its whole event log on every open.
+    index("events_thread_custom_name_idx").on(table.threadId, sql`(${table.payload} ->> 'name')`, table.seq)
+      .where(sql`${table.type} = 'CUSTOM'`),
   ],
 );
 
