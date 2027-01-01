@@ -744,6 +744,10 @@ export const events = pgTable(
     uniqueIndex("events_thread_id_seq_unique").on(table.threadId, table.seq),
     // A run's rows for replay, recovery, and projection catch-up (logRunEvents).
     index("events_thread_id_run_id_idx").on(table.threadId, table.runId),
+    // Opening a chat reads its named custom events (compaction markers, task reports, routine and
+    // memory changes). Without this, a long chat scans its whole event log on every open.
+    index("events_thread_custom_name_idx").on(table.threadId, sql`(${table.payload} ->> 'name')`, table.seq)
+      .where(sql`${table.type} = 'CUSTOM'`),
   ],
 );
 
@@ -810,7 +814,10 @@ export const runs = pgTable(
   (table) => [
     primaryKey({ columns: [table.threadId, table.id] }),
     foreignKey({ name: "runs_task_thread_fk", columns: [table.taskId, table.threadId], foreignColumns: [routineTasks.id, routineTasks.threadId] }).onDelete("cascade"),
-    index("runs_thread_id_idx").on(table.threadId),
+    // Opening or streaming a chat reads its open run and its latest run. Both stay one index probe
+    // however many runs the chat has had.
+    index("runs_thread_id_created_at_idx").on(table.threadId, table.createdAt, table.id),
+    index("runs_thread_id_status_idx").on(table.threadId, table.status),
     // At most one running run per thread: a second run on a busy thread fails its
     // insert with 23505 on this index (createRun -> ThreadBusyError).
     uniqueIndex(RUNS_ONE_RUNNING_PER_THREAD)
