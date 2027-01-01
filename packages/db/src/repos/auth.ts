@@ -9,7 +9,7 @@ import { activeBotAccessCondition } from "./host-access.ts";
 import { ACTOR_REVOKED_CHANNEL, actorAccessCondition, lockActorRevocation } from "./actor-access.ts";
 import { disconnectGatewayAccountsForRevocation } from "./gateway-provider-accounts.ts";
 import { cleanUpActorAccess } from "./offboarding.ts";
-import { publishThreadChangesWhere } from "./thread-changes.ts";
+import { publishThreadVisibilityChanges } from "./thread-changes.ts";
 import { cancelTaskContinuations } from "./task-continuations.ts";
 
 /** One spelling of an address for every comparison (revoked list, configured admins). */
@@ -105,7 +105,7 @@ export async function changePersonRole(db: Db, input: { actorId: string; personI
       ))`, input.actorId, "access_revoked");
     await recordAuthEvent(tx, { type: "person.role_changed", userId: input.actorId, personId: input.personId, role: input.role });
     await publishChanges(tx, [{ userIds: [input.personId], change: { topic: "bots" } }]);
-    if (previous !== input.role) await publishThreadChangesWhere(tx, eq(threads.userId, input.personId));
+    if (previous !== input.role) await publishThreadVisibilityChanges(tx, eq(threads.userId, input.personId));
     return true;
   });
 }

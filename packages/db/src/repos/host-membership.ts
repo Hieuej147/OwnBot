@@ -1,5 +1,5 @@
 import { recordUserComputerRevocation } from "./user-computers.ts";
-import { publishBotChanges } from "./host-access.ts";
+import { publishBotChanges, publishManagerChange } from "./host-access.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, exists, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
@@ -12,7 +12,7 @@ import { getHostOwnerId, getUserRole, isCurrentBrowserSession, isEmailRevoked, n
 import { pauseRoutines } from "./routine-pauses.ts";
 import { cancelTaskContinuations } from "./task-continuations.ts";
 import { invalidateBotComputers } from "./bot-computers.ts";
-import { publishThreadChangesWhere } from "./thread-changes.ts";
+import { publishThreadVisibilityChanges } from "./thread-changes.ts";
 
 const INVITATION_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const DEVICE_LIFETIME_MS = 90 * INVITATION_LIFETIME_MS;
@@ -59,6 +59,7 @@ export async function createHostInvitation(db: Db, input: { actorId: string; rol
       type: "person.invitation_created", userId: input.actorId, role: input.role,
       target: { invitationId: invitation!.id },
     });
+    await publishManagerChange(tx, { topic: "invitations" });
     return { ...invitation!, code };
   });
 }
@@ -74,6 +75,7 @@ export async function revokeHostInvitation(db: Db, input: { actorId: string; id:
     if (!mayManageInvitation(actor?.role, row.role)) return "forbidden";
     await tx.update(hostInvitations).set({ revokedAt: now }).where(eq(hostInvitations.id, row.id));
     await recordAuthEvent(tx, { type: "person.invitation_revoked", userId: input.actorId, target: { invitationId: row.id } });
+    await publishManagerChange(tx, { topic: "invitations" });
     return "revoked";
   });
 }
@@ -102,6 +104,7 @@ export async function acceptHostInvitation(db: Db, input: { userId: string; sess
       type: "person.invitation_accepted", userId: input.userId, personId: input.userId, role: invite.role,
       target: { invitationId: invite.id },
     });
+    await publishManagerChange(tx, { topic: "invitations" });
     return true;
   });
 }
@@ -150,7 +153,7 @@ export async function updateHostAccess(db: Db, input: HostAccessChange & { actor
       }
       await publishBotChanges(tx, [bot.id], input.level === "none" ? { also: [person.userId] } : undefined);
       if (targetRole === "member") {
-        await publishThreadChangesWhere(tx, sql`${threads.botId} = ${bot.id} and ${threads.userId} = ${person.userId}`);
+        await publishThreadVisibilityChanges(tx, sql`${threads.botId} = ${bot.id} and ${threads.userId} = ${person.userId}`);
       }
       target = { botId: bot.id, outcome: input.level };
     } else {

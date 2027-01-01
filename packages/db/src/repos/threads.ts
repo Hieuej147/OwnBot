@@ -1,11 +1,11 @@
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
-import type { Db, DbTransaction } from "../client.ts";
+import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { botAccessCondition, getAccessibleBot } from "./host-access.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { stageRemoteConversationDeletion } from "./remote-conversations.ts";
 import { IsolationError } from "../scope.ts";
 import { botInboxes, bots, channelBotThreads, schedules, tasks, threads, type NewThread, type Thread } from "../schema.ts";
-import { publishThreadChanges } from "./thread-changes.ts";
+import { publishThreadChanges, threadChange } from "./thread-changes.ts";
 import { publishTasksChange, taskThreadScope } from "./task-activity.ts";
 
 export interface CreateThreadInput {
@@ -27,8 +27,11 @@ export async function createThread(db: Db | DbTransaction, input: CreateThreadIn
     titleSource: title === null ? null : input.autoTitle ? "first_message" : "user",
   };
   if (input.id !== undefined) values.id = input.id;
-  const [thread] = await db.insert(threads).values(values).returning();
-  return thread!;
+  return db.transaction(async (tx) => {
+    const [thread] = await tx.insert(threads).values(values).returning();
+    await publishChanges(tx, [threadChange(thread!)]);
+    return thread!;
+  });
 }
 
 /**
@@ -105,12 +108,13 @@ export async function getThreadForUser(
  * One page of the user's non-archived threads across every non-archived bot of theirs, most recently
  * active first (updated_at, then id, descending). `cursor` is the id of the last thread of the previous
  * page and is resolved within the user's own threads only; nextCursor is null on the last page.
- * Incremental pages include archived chats still accessible to the actor.
+ * Incremental pages (changedSince) walk changed_at instead: they include archived chats, and list chats the
+ * actor can no longer see (archived bot, lost access) only by id, in `removed`, so clients drop them.
  */
 export async function listThreadsForUser(
   db: Db,
   input: { userId: string; limit: number; cursor?: string; changedSince?: string },
-): Promise<{ threads: Thread[]; nextCursor: string | null; syncedAt: string }> {
+): Promise<{ threads: Thread[]; removed: string[]; nextCursor: string | null; syncedAt: string }> {
   // Take the watermark before reading rows. Keep database precision in the wire cursor. It trails the
   // clock so a transaction that started earlier and commits after this read is still returned next time;
   // the overlap only repeats a few rows, which clients merge by id.
@@ -118,28 +122,32 @@ export async function listThreadsForUser(
     select to_char((clock_timestamp() - interval '30 seconds') at time zone 'UTC',
       'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as synced_at
   `);
+  const delta = input.changedSince !== undefined;
+  const order = delta ? threads.changedAt : threads.updatedAt;
+  const visible = and(isNull(bots.archivedAt), botAccessCondition(input.userId))!;
   const rows = await db
-    .select({ thread: threads })
+    .select({ thread: threads, visible: delta ? sql<boolean>`${visible}` : sql<boolean>`true` })
     .from(threads)
     .innerJoin(bots, eq(bots.id, threads.botId))
     .where(
       and(
         eq(threads.userId, input.userId),
-        input.changedSince === undefined
-          ? isNull(threads.archivedAt)
-          : sql`${threads.updatedAt} > ${input.changedSince}::timestamptz`,
-        isNull(bots.archivedAt),
-        botAccessCondition(input.userId),
+        delta ? sql`${threads.changedAt} > ${input.changedSince}::timestamptz` : and(isNull(threads.archivedAt), visible),
         channelThreadGuard(),
         input.cursor === undefined
           ? undefined
-          : sql`(${threads.updatedAt}, ${threads.id}) < (select updated_at, id from ${threads} where id = ${input.cursor} and user_id = ${input.userId})`,
+          : sql`(${order}, ${threads.id}) < (select ${sql.raw(delta ? "changed_at" : "updated_at")}, id from ${threads} where id = ${input.cursor} and user_id = ${input.userId})`,
       ),
     )
-    .orderBy(desc(threads.updatedAt), desc(threads.id))
+    .orderBy(desc(order), desc(threads.id))
     .limit(input.limit + 1);
-  const page = rows.slice(0, input.limit).map((row) => row.thread);
-  return { threads: page, nextCursor: rows.length > input.limit ? page[page.length - 1]!.id : null, syncedAt: clock!.synced_at };
+  const page = rows.slice(0, input.limit);
+  return {
+    threads: page.filter((row) => row.visible).map((row) => row.thread),
+    removed: page.filter((row) => !row.visible).map((row) => row.thread.id),
+    nextCursor: rows.length > input.limit ? page[page.length - 1]!.thread.id : null,
+    syncedAt: clock!.synced_at,
+  };
 }
 
 /**
@@ -161,7 +169,10 @@ export async function renameThread(
         input.fromBot ? sql`not exists (select 1 from ${tasks} where ${taskThreadScope(input)})` : undefined,
       ))
       .returning();
-    if (thread) await syncTaskTitle(tx, input);
+    if (thread) {
+      await syncTaskTitle(tx, input);
+      await publishChanges(tx, [threadChange(thread)]);
+    }
     return thread;
   });
 }
@@ -171,22 +182,25 @@ export async function renameThread(
  * False when it already had one (or is archived, or not the user's). Not activity: updated_at stays.
  */
 export async function setFirstMessageTitle(
-  db: Db,
+  db: Db | DbTransaction,
   input: { threadId: string; userId: string; title: string },
 ): Promise<boolean> {
-  const rows = await db
-    .update(threads)
-    .set({ title: input.title, titleSource: "first_message" })
-    .where(
-      and(
-        eq(threads.id, input.threadId),
-        eq(threads.userId, input.userId),
-        isNull(threads.title),
-        isNull(threads.archivedAt),
-      ),
-    )
-    .returning({ id: threads.id });
-  return rows.length > 0;
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .update(threads)
+      .set({ title: input.title, titleSource: "first_message" })
+      .where(
+        and(
+          eq(threads.id, input.threadId),
+          eq(threads.userId, input.userId),
+          isNull(threads.title),
+          isNull(threads.archivedAt),
+        ),
+      )
+      .returning({ id: threads.id });
+    await publishChanges(tx, rows.map(({ id }) => threadChange({ id, userId: input.userId })));
+    return rows.length > 0;
+  });
 }
 
 /**
@@ -210,7 +224,10 @@ export async function setGeneratedTitle(
         sql`not exists (select 1 from ${tasks} where ${taskThreadScope(input)} and ${tasks.archivedAt} is not null)`,
       ))
       .returning({ id: threads.id });
-    if (rows.length) await syncTaskTitle(tx, input);
+    if (rows.length) {
+      await syncTaskTitle(tx, input);
+      await publishChanges(tx, [threadChange({ id: input.threadId, userId: input.userId })]);
+    }
     return rows.length > 0;
   });
 }

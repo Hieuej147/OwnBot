@@ -1,7 +1,7 @@
 import { botAccessCondition, publishThreadBotChange } from "./host-access.ts";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type { ConfirmBlock, InterruptDecision, InterruptKind, InterruptOriginKind, InterruptQuestionAnswer, InterruptQuestions, ProtectedSecretPrompt, SkillApprovalPreview } from "@ownbot/contracts";
-import type { Db, DbTransaction } from "../client.ts";
+import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { type RunInterrupt, auditEvents, bots, externalEffects, runInterrupts, runs, threads, messages } from "../schema.ts";
 import { stageMobilePush } from "./mobile-push.ts";
 import { recordThreadReply } from "./thread-read-state.ts";
@@ -64,6 +64,11 @@ export function insertInterrupt(db: Db, input: InsertInterruptInput): Promise<Ru
   return db.transaction((tx) => insertInterruptInTransaction(tx, input));
 }
 
+/** A secret request opened or settled: the requesting user's Vault request list changed. */
+async function publishVaultRequestChange(tx: DbTransaction, interrupt: Pick<RunInterrupt, "userId" | "secretPrompt">) {
+  if (interrupt.secretPrompt) await publishChanges(tx, [{ userIds: [interrupt.userId], change: { topic: "vault-requests" } }]);
+}
+
 export async function insertInterruptInTransaction(tx: DbTransaction, input: InsertInterruptInput): Promise<RunInterrupt> {
   await requireMembership(tx, input);
   await lockThreadForWrite(tx, input);
@@ -93,6 +98,7 @@ export async function insertInterruptInTransaction(tx: DbTransaction, input: Ins
   await recordThreadReply(tx, input, { kind: "interrupt", id: row!.id });
   await recordTaskNeedsInput(tx, input);
   await publishThreadBotChange(tx, row!);
+  await publishVaultRequestChange(tx, row!);
   await stageMobilePush(tx, { userId: input.userId, threadId: input.threadId, subjectId: row!.id, kind: "waiting" });
   return row!;
 }
@@ -231,6 +237,7 @@ export async function settleInterruptInTransaction(
   if (interrupt) {
     if (await getThreadTask(tx, input)) await publishTasksChange(tx, input.userId);
     await publishThreadBotChange(tx, interrupt);
+    await publishVaultRequestChange(tx, interrupt);
     return { ok: true, interrupt };
   }
   const [current] = await tx.select().from(runInterrupts).where(scope).limit(1);

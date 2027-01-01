@@ -129,6 +129,7 @@ async function botRunActivity(
       run: open(row) ? { queued: row.queued, retry: row.retry, hasParts: row.hasParts, handoff: row.handoff, ...(source ? { source } : {}) } : null,
       waiting: row.paused || waitingThreads.has(row.threadId),
       failure: row.failure,
+      failedAt: row.failedAt?.toISOString() ?? null,
       completedAt: row.completedAt?.toISOString() ?? null,
     };
   }));
@@ -179,7 +180,12 @@ export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins
       const runActivityByBot = await botRunActivity(db, userId, runActivity, new Set(pending.map(({ threadId }) => threadId)));
       // Includes questions and confirmation cards as well as permission approvals.
       const pendingByBot = new Map<string, number>();
-      for (const interrupt of pending) pendingByBot.set(interrupt.botId, (pendingByBot.get(interrupt.botId) ?? 0) + 1);
+      const nextExpiryByBot = new Map<string, Date>();
+      for (const interrupt of pending) {
+        pendingByBot.set(interrupt.botId, (pendingByBot.get(interrupt.botId) ?? 0) + 1);
+        const next = nextExpiryByBot.get(interrupt.botId);
+        if (!next || interrupt.expiresAt < next) nextExpiryByBot.set(interrupt.botId, interrupt.expiresAt);
+      }
       return {
         bots: rows.map((bot) => {
           const latest = activityByBot.get(bot.id);
@@ -188,6 +194,7 @@ export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins
             lastActivityAt: latest?.lastMessageAt?.toISOString() ?? null,
             lastMessagePreview: botPreview(latest?.lastMessageText ?? null),
             pendingApprovals: pendingByBot.get(bot.id) ?? 0,
+            pendingApprovalsExpireAt: nextExpiryByBot.get(bot.id)?.toISOString() ?? null,
             unreadChats: latest?.unreadChats ?? 0,
             activity: runActivityByBot.get(bot.id) ?? { running: null, lastFailure: null, chats: [] },
           };

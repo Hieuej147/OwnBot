@@ -289,7 +289,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
     /** One page of the actor's chats across all their non-archived bots, newest activity first. */
     async list(userId: string, query: ThreadListQuery): Promise<ThreadPage> {
       const page = await listThreadsForUser(db, { ...query, userId, cursor: query.cursor?.toLowerCase() });
-      return { threads: page.threads.map(threadResponse), nextCursor: page.nextCursor, syncedAt: page.syncedAt };
+      return { threads: page.threads.map(threadResponse), nextCursor: page.nextCursor, syncedAt: page.syncedAt, ...(query.changedSince === undefined ? {} : { removed: page.removed }) };
     },
     async get(userId: string, threadId: string): Promise<{ thread: ThreadRecord }> {
       return { thread: threadResponse(await ownedThread(userId, threadId)) };

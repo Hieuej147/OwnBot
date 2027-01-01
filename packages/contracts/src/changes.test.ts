@@ -20,3 +20,10 @@ test("read changes carry only the new read position", () => {
     expect(ChangeEventSchema.safeParse(change).success).toBe(false);
   }
 });
+
+test("invitation, vault request and user computer changes carry no fields", () => {
+  for (const topic of ["invitations", "vault-requests", "user-computers"] as const) {
+    expect(ChangeEventSchema.parse({ topic })).toEqual({ topic });
+    expect(ChangeEventSchema.safeParse({ topic, id: crypto.randomUUID() }).success).toBe(false);
+  }
+});
