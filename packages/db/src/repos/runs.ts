@@ -28,6 +28,14 @@ export class ThreadBusyError extends Error {
   }
 }
 
+/** The thread already has a run with this id: nothing was written. */
+export class RunIdTakenError extends Error {
+  constructor(readonly threadId: string, readonly runId: string) {
+    super(`thread ${threadId} already has run ${runId}`);
+    this.name = "RunIdTakenError";
+  }
+}
+
 /** Whether `error` is Postgres unique_violation (23505) on the index or constraint `name`. */
 function isUniqueViolation(error: unknown, name: string): boolean {
   const cause = error instanceof DrizzleQueryError ? error.cause : error;
@@ -59,6 +67,7 @@ export async function createRun(
     return run!;
   } catch (error) {
     if (isUniqueViolation(error, RUNS_ONE_RUNNING_PER_THREAD)) throw new ThreadBusyError(input.threadId);
+    if (input.id !== undefined && isUniqueViolation(error, "runs_thread_id_id_pk")) throw new RunIdTakenError(input.threadId, input.id);
     throw error;
   }
 }
