@@ -4,16 +4,24 @@ import { afterEach, expect, test, vi } from "vitest";
 import { subscribeToChanges } from "./use-change-events";
 
 class TestEventSource extends EventTarget {
+  static readonly CONNECTING = 0;
+  static readonly CLOSED = 2;
   static current: TestEventSource;
-  readonly close = vi.fn();
+  static opened = 0;
+  readyState = 0;
+  readonly close = vi.fn(() => { this.readyState = TestEventSource.CLOSED; });
 
   constructor(readonly url: string, readonly options: EventSourceInit) {
     super();
     TestEventSource.current = this;
+    TestEventSource.opened += 1;
   }
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 function connect(onReady?: (ready: boolean) => void) {
   vi.stubGlobal("EventSource", TestEventSource);
@@ -60,6 +68,71 @@ test("bot, channel and computer activity events invalidate the matching queries"
   ]);
   close?.();
   expect(source.close).toHaveBeenCalledOnce();
+});
+
+test("a feed the browser gave up on (an HTTP error such as a proxy 502) is opened again, backing off", () => {
+  vi.useFakeTimers();
+  const ready = vi.fn<(ready: boolean) => void>();
+  const { close } = connect(ready);
+  const first = TestEventSource.current;
+  const opened = TestEventSource.opened;
+
+  // The browser retries a dropped connection itself while the source stays CONNECTING.
+  first.dispatchEvent(new Event("error"));
+  vi.advanceTimersByTime(30_000);
+  expect(TestEventSource.opened).toBe(opened);
+
+  first.readyState = TestEventSource.CLOSED;
+  first.dispatchEvent(new Event("error"));
+  vi.advanceTimersByTime(999);
+  expect(TestEventSource.opened).toBe(opened);
+  vi.advanceTimersByTime(1);
+  expect(TestEventSource.opened).toBe(opened + 1);
+  const second = TestEventSource.current;
+  expect(second.url).toBe("/api/events");
+
+  // It fails again: the wait doubles.
+  second.readyState = TestEventSource.CLOSED;
+  second.dispatchEvent(new Event("error"));
+  vi.advanceTimersByTime(1_999);
+  expect(TestEventSource.opened).toBe(opened + 1);
+  vi.advanceTimersByTime(1);
+  expect(TestEventSource.opened).toBe(opened + 2);
+
+  // The new feed is the live one: its ready reports readiness, and a later close cancels a pending reopen.
+  const third = TestEventSource.current;
+  third.dispatchEvent(new Event("ready"));
+  expect(ready).toHaveBeenLastCalledWith(true);
+  third.readyState = TestEventSource.CLOSED;
+  third.dispatchEvent(new Event("error"));
+  close?.();
+  vi.advanceTimersByTime(60_000);
+  expect(TestEventSource.opened).toBe(opened + 2);
+  expect(third.close).toHaveBeenCalled();
+});
+
+test("a feed that goes silent (a socket left half open by sleep or a network switch) is opened again", () => {
+  vi.useFakeTimers();
+  const ready = vi.fn<(ready: boolean) => void>();
+  const { close } = connect(ready);
+  const first = TestEventSource.current;
+  const opened = TestEventSource.opened;
+  first.dispatchEvent(new Event("ready"));
+
+  // The server pings every 15 s: a live feed is kept.
+  for (let i = 0; i < 4; i++) {
+    vi.advanceTimersByTime(15_000);
+    first.dispatchEvent(new MessageEvent("ping", { data: "" }));
+  }
+  expect(TestEventSource.opened).toBe(opened);
+
+  // Three pings missed: the browser sees no error, so the feed is closed and opened anew.
+  vi.advanceTimersByTime(45_000);
+  expect(first.close).toHaveBeenCalled();
+  expect(ready).toHaveBeenLastCalledWith(false);
+  vi.advanceTimersByTime(1_000);
+  expect(TestEventSource.opened).toBe(opened + 1);
+  close?.();
 });
 
 test("every ready frame refreshes all mapped topics", () => {
