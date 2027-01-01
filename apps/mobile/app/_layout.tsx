@@ -11,9 +11,9 @@ import { hideNativeSplash } from "../lib/appearance/native-splash";
 import { useTheme } from "../lib/appearance/theme";
 import { useReducedMotion } from "../lib/avatar/use-reduced-motion";
 import { pendingChatLink } from "../lib/inbox/chat-link";
-import { openNotificationTarget, type NotificationTarget } from "../lib/notifications/link";
+import { openNotificationTarget, shownTargetChange, type NotificationTarget } from "../lib/notifications/link";
 import { MobilePushProvider } from "../lib/notifications/push";
-import { SessionRoot, useAuth } from "../lib/session/session-root";
+import { SessionRoot, useAuth, useSessionServices } from "../lib/session/session-root";
 
 export const unstable_settings = { anchor: "index" };
 
@@ -38,6 +38,7 @@ function Routes() {
   const navigation = useNavigationContainerRef();
   const path = usePathname();
   const openTarget = useMemo(() => openNotificationTarget(path), [path]);
+  const services = useSessionServices();
   const [notification, setNotification] = useState<NotificationTarget>();
   const pending = useSyncExternalStore(pendingChatLink.subscribe, pendingChatLink.current);
   const signedIn = state.status === "signed-in";
@@ -58,13 +59,16 @@ function Routes() {
     function open() {
       if (!navigation.isReady()) return;
       setNotification(undefined);
+      // The screen already shown stays put, so it refreshes instead of waiting for the change feed.
+      const shown = shownTargetChange(target, openTarget);
+      if (shown) { services?.changes.publish(shown); return; }
       if ("groupId" in target) router.navigate({ pathname: "/group/[groupId]", params: target }, { withAnchor: true });
       else if ("taskId" in target) router.navigate({ pathname: "/tasks/[taskId]", params: target }, { withAnchor: true });
       else router.navigate({ pathname: "/chat/[threadId]", params: target }, { withAnchor: true });
     }
     if (navigation.isReady()) open();
     else return navigation.addListener("state", open);
-  }, [navigation, notification, router, signedIn]);
+  }, [navigation, notification, openTarget, router, services, signedIn]);
 
   return (
     <MobilePushProvider session={signedIn ? state.session : undefined} signedOut={state.status === "signed-out"} openTarget={openTarget} onOpen={setNotification}>
