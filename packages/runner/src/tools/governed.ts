@@ -394,10 +394,25 @@ export function safeCliJson(value: unknown): string {
 
 /** JSON text at most doubles when the provider relay encodes it again as an MCP string. */
 const PROVIDER_TEXT_MAX_BYTES = Math.floor((AGENT_RELAY_RESPONSE_MAX_BYTES - 2048) / 2);
-const TRUNCATED_SUFFIX = "\n[Output truncated]";
+const truncatedMarker = (omitted: number) => `\n[Output truncated: ${omitted} bytes omitted]\n`;
 
-function visibleHead(content: string, maxBytes: number): string {
-  return Buffer.byteLength(content) <= maxBytes ? content : truncateUtf8(content, maxBytes - Buffer.byteLength(TRUNCATED_SUFFIX)) + TRUNCATED_SUFFIX;
+/** The last `maxBytes` or fewer of `text` in UTF-8, starting at a code point boundary. */
+function tailUtf8(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text, "utf8");
+  let start = Math.max(0, bytes.length - maxBytes);
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+  return bytes.subarray(start).toString("utf8");
+}
+
+/** `content` within `maxBytes`: its head and its tail, where errors usually are, around a marker (as Codex does). */
+function visibleExcerpt(content: string, maxBytes: number): string {
+  const total = Buffer.byteLength(content);
+  if (total <= maxBytes) return content;
+  // The marker for `total` is at least as long as the one for the bytes actually omitted.
+  const room = Math.max(0, maxBytes - Buffer.byteLength(truncatedMarker(total)));
+  const head = truncateUtf8(content, Math.ceil(room / 2));
+  const tail = tailUtf8(content, Math.floor(room / 2));
+  return head + truncatedMarker(total - Buffer.byteLength(head) - Buffer.byteLength(tail)) + tail;
 }
 
 /** Keeps an oversized result for read_tool_result; returns the notice that leads its shortened copies. */
@@ -411,8 +426,8 @@ function cliJsonOutcome(result: unknown, error?: ToolCallErrorCode, keep?: KeepS
   // each shortened copy with the notice, so the agent can read the rest page by page.
   const notice = keep?.(content);
   const head = (maxBytes: number) => Buffer.byteLength(content) <= maxBytes || !notice
-    ? visibleHead(content, maxBytes)
-    : `${notice}\n${visibleHead(content, maxBytes - Buffer.byteLength(notice) - 1)}`;
+    ? visibleExcerpt(content, maxBytes)
+    : `${notice}\n${visibleExcerpt(content, maxBytes - Buffer.byteLength(notice) - 1)}`;
   return {
     content: head(TOOL_RESULT_MAX_BYTES),
     providerText: head(PROVIDER_TEXT_MAX_BYTES),

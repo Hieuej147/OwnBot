@@ -1256,7 +1256,11 @@ describe("read_tool_result", () => {
     const outcome = set.toolResult("get_current_time", await tool("get_current_time").execute({}, { toolCallId: "big" }));
     expect(outcome.error).toBe("truncated");
     expect(Buffer.byteLength(outcome.content)).toBeLessThanOrEqual(TOOL_RESULT_MAX_BYTES);
-    expect(outcome.content.endsWith("\n[Output truncated]")).toBe(true);
+    // Like Codex: the visible copy keeps the head and the tail, where errors usually are.
+    const whole = safeCliJson(big);
+    expect(outcome.content).toMatch(/\n\[Output truncated: \d+ bytes omitted\]\n/);
+    expect(outcome.content.endsWith(whole.slice(-200))).toBe(true);
+    expect(outcome.providerText!.endsWith(whole.slice(-200)) || outcome.providerText === whole).toBe(true);
     const id = idOf(outcome.content)!;
     let offset: number | undefined = 0;
     let joined = "";

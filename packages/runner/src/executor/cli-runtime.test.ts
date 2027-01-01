@@ -330,7 +330,7 @@ test.each(["claude", "codex", "antigravity", "pi", "muse"] as const)(
   },
 );
 
-test("CLI hands an oversized tool result to the provider whole and keeps a visible head in chat", async () => {
+test("CLI hands an oversized tool result to the provider whole and keeps a visible head and tail in chat", async () => {
   const text = "📝\"".repeat(21_849);
   const { result, frame } = await cliResult(async () => ({ text }));
   // The provider's own harness bounds or saves large results; OwnBot must not drop the data.
@@ -339,7 +339,8 @@ test("CLI hands an oversized tool result to the provider whole and keeps a visib
   const content = (frame as unknown as { content: string }).content;
   expect(Buffer.byteLength(content)).toBeLessThanOrEqual(TOOL_RESULT_MAX_BYTES);
   expect(content.startsWith('{"text":"📝\\"')).toBe(true);
-  expect(content.endsWith("\n[Output truncated]")).toBe(true);
+  expect(content).toMatch(/\n\[Output truncated: \d+ bytes omitted\]\n/);
+  expect(content.endsWith("📝\\\"\"}")).toBe(true);
   expect(frame).toMatchObject({ metadata: { ownbot: { error: "truncated" } } });
 });
 
