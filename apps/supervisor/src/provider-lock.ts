@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { ownerProviderHomeLabels, ownerProviderHomeName } from "./provider-home-store.ts";
-import { ACP_PROVIDER_ARGS, CODEX_CONFIG_FLAGS, OwnerGatewayProviderSchema, type ProviderId } from "../../../packages/contracts/src/providers.ts";
+import { ACP_PROVIDER_ARGS, CODEX_CONFIG_FLAGS, OPENAI_GATEWAY_ORIGIN, OwnerGatewayProviderSchema, PI_GATEWAY_UPSTREAMS, type ProviderId } from "../../../packages/contracts/src/providers.ts";
 import { AGENT_NAMED_KEY, OPENCODE_GO_KEY } from "../../../packages/contracts/src/sandbox.ts";
 import { HERMES_WHEELS } from "./hermes-wheels.ts";
 import { compareProviderVersions } from "./provider-versions.ts";
@@ -62,7 +62,12 @@ export interface ProviderRelease {
   skipVersionCheck?: true;
   /** Usable without signing in (OpenCode's free models): ready once installed, nothing to connect. */
   signInOptional?: true;
+  /** All hosts needed by a direct session or sign-in. */
   hosts: readonly string[];
+  /** Provider model, sign-in and credential endpoints. */
+  credentialHosts: readonly string[];
+  /** Non-credential hosts used by native tools or public provider services. */
+  publicHosts: readonly string[];
   nativeWebSearch: NativeWebSearch;
   home: readonly string[];
   key?: string;
@@ -98,6 +103,8 @@ const OPENCODE_CONFIG = "/opt/ownbot/opencode-config";
 const ANTIGRAVITY_ARGS = ACP_PROVIDER_ARGS.antigravity;
 const acpCatalog = (id: keyof typeof ACP_PROVIDER_ARGS) => ({ protocol: "acp" as const, args: ACP_PROVIDER_ARGS[id] });
 
+type ProviderReleaseDefinition = Omit<ProviderRelease, "hosts" | "publicHosts"> & { publicHosts?: readonly string[] };
+
 // Each release lists its publisher URL and the SHA-256 of the published artifact.
 // Keep each retained version available to resolve installed runtime volumes.
 export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
@@ -115,7 +122,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
     ] },
     login: [...claudeConfigFlags, "auth", "login"],
     status: [...claudeConfigFlags, "auth", "status"],
-    hosts: ["api.anthropic.com", "claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com"],
+    credentialHosts: ["api.anthropic.com", "claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com"],
     // The account files sit directly in the mounted home. With HOME alone the CLI looks in ~/.claude and
     // reports a signed-in account as signed out. OwnBot supplies the bot's saved memory.
     home: [`CLAUDE_CONFIG_DIR=${PROVIDER_HOME}`, "DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"],
@@ -141,7 +148,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
       { targets: [`${PROVIDER_HOME}/rules`, "/workspace/.codex"] },
     ] },
     login: [...codexFlags, "login", "--device-auth"], status: [...codexFlags, "login", "status"],
-    hosts: ["auth.openai.com", "chatgpt.com", "api.openai.com"],
+    credentialHosts: ["auth.openai.com", "chatgpt.com", "api.openai.com"],
     home: [`CODEX_HOME=${PROVIDER_HOME}`],
     // With the key, Codex uses CODEX_KEY_FLAGS: an OpenAI provider that reads OPENAI_API_KEY.
     key: "OPENAI_API_KEY",
@@ -164,7 +171,8 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
     login: ["auth", "login", "opencode", "--standalone", "--method", "device"], loginEnv: ["BROWSER=true"], loginFlow: "device",
     statusJson: ["auth", "list", "--standalone", "--format", "json"],
     // OpenCode 2 loads its model catalog from models.opencode.ai at start; blocked, the run never reached the model.
-    hosts: ["opencode.ai", "api.opencode.ai", "auth.opencode.ai", "models.opencode.ai"],
+    credentialHosts: ["opencode.ai", "api.opencode.ai", "auth.opencode.ai"],
+    publicHosts: ["models.opencode.ai"],
     nativeWebSearch: {
       mode: "config",
       // The CLI calls Exa directly, so restricted Web access needs this exact MCP host.
@@ -196,7 +204,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
     login: ["login"], loginEnv: ["NO_OPEN_BROWSER=1"], loginFlow: "link",
     // `status` exits 0 when signed out, and the CLI writes other files at every start.
     signedInFile: `${PROVIDER_HOME}/.config/cursor/auth.json`,
-    hosts: ["cursor.com", "api2.cursor.sh", "api3.cursor.sh"],
+    credentialHosts: ["cursor.com", "api2.cursor.sh", "api3.cursor.sh"],
     home: [],
     key: "CURSOR_API_KEY",
   },
@@ -211,7 +219,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
     },
     // Without a provider `auth` opens a setup menu. WorkOS issues the device code.
     login: ["auth", "-p", "cline"], loginEnv: ["BROWSER=true"], loginFlow: "device",
-    hosts: ["authkit.cline.bot", "app.cline.bot", "api.cline.bot", "api.workos.com"],
+    credentialHosts: ["authkit.cline.bot", "app.cline.bot", "api.cline.bot", "api.workos.com"],
     home: ["CLINE_SESSION_BACKEND_MODE=local", "CLINE_NO_AUTO_UPDATE=1", "DO_NOT_TRACK=1"],
   },
   {
@@ -228,7 +236,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
     login: ["login", "--json"], loginEnv: ["BROWSER=true"], loginFlow: "device",
     // Kimi creates other state on startup, so readiness checks its credential file.
     signedInFile: `${PROVIDER_HOME}/.kimi/credentials/kimi-code.json`,
-    hosts: ["www.kimi.com", "auth.kimi.com", "api.kimi.com", "api.moonshot.ai", "api.moonshot.cn"],
+    credentialHosts: ["www.kimi.com", "auth.kimi.com", "api.kimi.com", "api.moonshot.ai", "api.moonshot.cn"],
     home: ["KIMI_CLI_NO_AUTO_UPDATE=1", "KIMI_DISABLE_TELEMETRY=1"],
   },
   {
@@ -241,7 +249,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
       arm64: { url: "https://static.devin.ai/cli/3000.14.30821/devin-3000.14.30821-aarch64-unknown-linux.tar.gz", sha256: "3deb8af6b026060e975ed371936e139818020e5dc5abbcba07cde039f473a5a5" },
     },
     acpSignIn: { methodId: "devin-browser", args: ACP_PROVIDER_ARGS.devin },
-    hosts: ["devin.ai", "app.devin.ai", "api.devin.ai"],
+    credentialHosts: ["devin.ai", "app.devin.ai", "api.devin.ai"],
     home: [],
   },
   {
@@ -256,7 +264,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
       arm64: { url: "https://github.com/github/copilot-cli/releases/download/v1.0.105/copilot-linux-arm64.tar.gz", sha256: "e7b488cc04ac3e2ed800e1bf0aace33ada42dcf167529b3d2f48a61e1535a847" },
     },
     login: ["login", "--device-code"], loginFlow: "device",
-    hosts: ["github.com", "api.github.com", "api.githubcopilot.com", "api.individual.githubcopilot.com"],
+    credentialHosts: ["github.com", "api.github.com", "api.githubcopilot.com", "api.individual.githubcopilot.com"],
     home: ["COPILOT_AUTO_UPDATE=false"],
     key: "COPILOT_GITHUB_TOKEN",
   },
@@ -271,7 +279,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
     },
     acpSignIn: { methodId: "browser-auth", args: ACP_PROVIDER_ARGS.mistral },
     loginEnv: ["VIBE_CLI_OIDC_ENABLED=0"],
-    hosts: ["api.mistral.ai", "console.mistral.ai"],
+    credentialHosts: ["api.mistral.ai", "console.mistral.ai"],
     home: [`VIBE_HOME=${PROVIDER_HOME}/.vibe`, "VIBE_ENABLE_TELEMETRY=0"],
     key: "MISTRAL_API_KEY",
   },
@@ -285,7 +293,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
       arm64: { url: "https://x.ai/cli/grok-1.0.22-linux-aarch64", sha256: "85ca59e425db9040451ff37b89c865772be2ccf949638702c3c0d1c2210e0963" },
     },
     login: ["--no-auto-update", "login", "--device-auth"], loginFlow: "device",
-    hosts: ["accounts.x.ai", "auth.x.ai", "api.x.ai", "grok.com", "cli-chat-proxy.grok.com"],
+    credentialHosts: ["accounts.x.ai", "auth.x.ai", "api.x.ai", "grok.com", "cli-chat-proxy.grok.com"],
     home: [`GROK_HOME=${PROVIDER_HOME}`, "GROK_DISABLE_AUTOUPDATER=1", "GROK_TELEMETRY_ENABLED=false"],
     key: "XAI_API_KEY",
   },
@@ -305,7 +313,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
     // The 1.5 CLI keeps its Google sign-in in its app-data folder; its other files appear at any start.
     signedInFile: `${PROVIDER_HOME}/antigravity-acp/antigravity-oauth-token`,
     // Antigravity 1.5.4 loads its plan and models from daily-cloudcode-pa (its logs: "Request rejected by proxy").
-    hosts: ["accounts.google.com", "oauth2.googleapis.com", "www.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com"],
+    credentialHosts: ["accounts.google.com", "oauth2.googleapis.com", "www.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com"],
     home: [`GEMINI_HOME=${PROVIDER_HOME}`, "WSL_DISTRO_NAME=OwnBot", "AGY_CLI_DISABLE_AUTO_UPDATE=true"],
     key: "GEMINI_API_KEY",
   },
@@ -315,7 +323,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
     id: "pi", ...PI_RUNTIME,
     nativeWebSearch: { mode: "none" },
     isolation: { mounts: [] },
-    hosts: [
+    credentialHosts: [
       "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "api.deepseek.com", "api.mistral.ai",
       "api.groq.com", "api.cerebras.ai", "api.x.ai", "openrouter.ai", "ai-gateway.vercel.sh", "api.z.ai", "opencode.ai",
       "router.huggingface.co", "api.fireworks.ai", "api.together.xyz", "api.kimi.com", "api.minimax.io", "api.moonshot.ai",
@@ -325,11 +333,11 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
     key: AGENT_NAMED_KEY,
   },
   { id: "inception", ...PI_RUNTIME, nativeWebSearch: { mode: "none" }, isolation: { mounts: [] },
-    hosts: ["api.inceptionlabs.ai"], home: [...PI_ENV, "OWNBOT_PI_PROVIDER=inception"], key: "OWNBOT_PI_KEY" },
+    credentialHosts: ["api.inceptionlabs.ai"], home: [...PI_ENV, "OWNBOT_PI_PROVIDER=inception"], key: "OWNBOT_PI_KEY" },
   { id: "deepseek", ...PI_RUNTIME, nativeWebSearch: { mode: "none" }, isolation: { mounts: [] },
-    hosts: ["api.deepseek.com"], home: [...PI_ENV, "OWNBOT_PI_PROVIDER=deepseek"], key: "OWNBOT_PI_KEY" },
+    credentialHosts: ["api.deepseek.com"], home: [...PI_ENV, "OWNBOT_PI_PROVIDER=deepseek"], key: "OWNBOT_PI_KEY" },
   { id: "openrouter", ...PI_RUNTIME, nativeWebSearch: { mode: "none" }, isolation: { mounts: [] },
-    hosts: ["openrouter.ai"], home: [...PI_ENV, "OWNBOT_PI_PROVIDER=openrouter"], key: "OWNBOT_PI_KEY" },
+    credentialHosts: ["openrouter.ai"], home: [...PI_ENV, "OWNBOT_PI_PROVIDER=openrouter"], key: "OWNBOT_PI_KEY" },
   // Hermes Agent 0.23.2 (owner-approved 2026-11-21 though under 14 days old: it fixes GHSA-p22p-9ph6-gmrh;
   // every other input is older). No official Linux bundle exists: CPython from python-build-standalone,
   // the tagged source and the wheels its uv.lock pins (hermes-wheels.ts). Nous sign-in by device code.
@@ -348,7 +356,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
     },
     login: ["auth", "add", "nous", "--type", "oauth", "--no-browser"], loginFlow: "device",
     signedInFile: `${PROVIDER_HOME}/.hermes/auth.json`,
-    hosts: ["portal.nousresearch.com", "inference-api.nousresearch.com"],
+    credentialHosts: ["portal.nousresearch.com", "inference-api.nousresearch.com"],
     home: [`HERMES_HOME=${PROVIDER_HOME}/.hermes`, "HERMES_SKIP_NODE_BOOTSTRAP=1", "HERMES_DISABLE_LAZY_INSTALLS=1"],
   },
   // Muse is a standalone executable from Meta that speaks the Muse Session Protocol. The host
@@ -363,14 +371,25 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = ([
       arm64: { url: "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.4-R5419.1&file=muse-aarch64-linux", sha256: "bc1196793927baaf07535e9199d053ea3754b3bc658da1fec13d37f089cccd11" },
     },
     mspSignIn: true,
-    hosts: ["api.meta.ai", "auth.meta.com", "www.meta.ai", "meta.ai", "graph.meta.ai", "www.facebook.com", "graph.facebook.com"],
+    credentialHosts: ["api.meta.ai", "auth.meta.com", "www.meta.ai", "meta.ai", "graph.meta.ai", "www.facebook.com", "graph.facebook.com"],
     home: ["MUSE_NO_AUTO_UPDATE=1"],
     key: "META_API_KEY",
   },
-] satisfies ProviderRelease[]).map((release) => {
+] satisfies ProviderReleaseDefinition[]).map(({ publicHosts = [], ...release }: ProviderReleaseDefinition) => {
   const search = release.nativeWebSearch;
-  return search.mode === "config" ? { ...release, home: [...release.home, ...search.env], hosts: [...release.hosts, ...search.hosts] } : release;
+  const hosts = search.mode === "config" ? [...publicHosts, ...search.hosts] : publicHosts;
+  return {
+    ...release, publicHosts: hosts, hosts: [...release.credentialHosts, ...hosts],
+    home: search.mode === "config" ? [...release.home, ...search.env] : release.home,
+  };
 });
+
+/** Include relay endpoints that differ from the CLI's direct endpoints. */
+export function modelGatewayDeniedHosts(release: ProviderRelease): string[] {
+  const upstreams = release.id === "copilot" ? [OPENAI_GATEWAY_ORIGIN]
+    : release.id === "pi" ? Object.values(PI_GATEWAY_UPSTREAMS) : [];
+  return [...new Set([...release.credentialHosts, ...upstreams.map((url) => new URL(url).hostname)])].sort();
+}
 
 export function providerReleases(id: string, releases: readonly ProviderRelease[] = PROVIDER_RELEASES): ProviderRelease[] {
   return releases.filter((release) => release.id === id).sort((a, b) => compareProviderVersions(b.version, a.version));
@@ -397,8 +416,8 @@ export function supportsModelGatewayComputer(release: ProviderRelease, owner = f
   if (pinned) return true;
   const template = owner && inspectProviderRelease(release.id);
   if (!template) return false;
-  const launchShape = ({ entry, home, key, isolation, catalog, teamKeyOnly, nativeWebSearch, hosts }: ProviderRelease) =>
-    ({ entry, home, key, isolation, catalog, teamKeyOnly, nativeWebSearch, hosts });
+  const launchShape = ({ entry, home, key, isolation, catalog, teamKeyOnly, nativeWebSearch, hosts, credentialHosts, publicHosts }: ProviderRelease) =>
+    ({ entry, home, key, isolation, catalog, teamKeyOnly, nativeWebSearch, hosts, credentialHosts, publicHosts });
   return isDeepStrictEqual(launchShape(release), launchShape(template));
 }
 

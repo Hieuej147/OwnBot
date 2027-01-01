@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net"
+	"slices"
 	"strings"
 )
 
@@ -76,14 +77,15 @@ type lookup interface {
 // attacker controls. Open mode classifies IPv4 literals directly. Smokescreen still classifies the address it
 // dials (the second layer).
 type GuardResolver struct {
-	Next lookup
-	Open bool
-	Deny []*net.IPNet
+	Next        lookup
+	Open        bool
+	Deny        []*net.IPNet
+	DeniedHosts []string
 }
 
 // refusal is a resolution failure: Smokescreen answers 502 and dials nothing.
 func refusal(host string) error {
-	return &net.DNSError{Err: "refused: a resolved address is not allowed", Name: host, IsNotFound: true}
+	return &net.DNSError{Err: "refused: destination is not allowed", Name: host, IsNotFound: true}
 }
 
 func (r GuardResolver) denies(ip net.IP) bool {
@@ -109,7 +111,7 @@ func (r GuardResolver) LookupIP(ctx context.Context, network, host string) ([]ne
 		}
 		return nil, refusal(host)
 	}
-	if HostProblem(host) != "" {
+	if HostProblem(host) != "" || slices.Contains(r.DeniedHosts, host) {
 		return nil, refusal(host)
 	}
 	// IPv4 only, whatever network the caller asked for.

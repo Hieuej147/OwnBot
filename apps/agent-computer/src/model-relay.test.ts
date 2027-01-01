@@ -53,6 +53,8 @@ test.each(["owner_subscription", "personal_gateway"] as const)("Codex %s uses pl
     // Subscription mode makes the CLI read the plan usage headers and report its session and weekly limits.
     expect(claude.env).toMatchObject({ ANTHROPIC_BASE_URL: "http://127.0.0.1:1/n", CLAUDE_CODE_OAUTH_TOKEN: "n" });
     expect(claude.env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+    // The proxy denies Anthropic hosts to gateway computers, so WebFetch must not look domains up there first.
+    expect(claude.args).toEqual(["--settings", JSON.stringify({ skipWebFetchPreflight: true })]);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
