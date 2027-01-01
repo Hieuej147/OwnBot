@@ -1,6 +1,7 @@
 import { A2UI_PREVIEW_ACTIVITY, PROVIDER_RETRY_EVENT } from "@ownbot/contracts";
 import { foregroundRequest, type HostRequest } from "../api/host";
 import { readSse, type SseFrame } from "../api/sse";
+import type { LiveRunLog } from "./live-run";
 
 const MAX_RECONNECTS = 6;
 const reconnectDelay = (attempt: number) => Math.min(500 * 2 ** (attempt - 1), 8_000);
@@ -20,7 +21,7 @@ function pause(ms: number, signal: AbortSignal): Promise<boolean> {
 }
 
 /** Keep the event reducer attached while the foreground connection is paused or dropped. */
-export function createRunTransport(request: HostRequest, threadId: string) {
+export function createRunTransport(request: HostRequest, threadId: string, log?: LiveRunLog) {
   let foreground: AbortSignal | undefined;
   const waiting = new Set<() => void>();
 
@@ -44,14 +45,15 @@ export function createRunTransport(request: HostRequest, threadId: string) {
     });
   }
 
-  async function* frames(response: Response, scope: AbortSignal, runId: string, cursor: number,
+  /** Without a response, the reply starts from `cursor` on the host, after frames the caller already has. */
+  async function* frames(response: Response | undefined, scope: AbortSignal, runId: string, cursor: number,
     signal: AbortSignal, flush: () => void, completed: () => boolean): AsyncGenerator<SseFrame> {
     let canResume = true;
     // Reconnects in a row without a new event; a dropped connection retries like rakazo's live stream.
     let attempts = 0;
     let lastError: unknown = new Error("Network connection closed before the run finished.");
     while (!signal.aborted) {
-      try {
+      if (response) try {
         for await (const frame of readSse(response, AbortSignal.any([scope, signal]))) {
           if (frame.seq !== undefined && frame.seq <= cursor) continue;
           if (canResume && frame.seq === undefined) {
@@ -59,7 +61,9 @@ export function createRunTransport(request: HostRequest, threadId: string) {
             // Previews and provider retry notices replace UI state. Unsequenced
             // output from in-process hosts cannot be deduplicated on reconnect.
             canResume = event?.activityType === A2UI_PREVIEW_ACTIVITY || event?.name === PROVIDER_RETRY_EVENT;
+            if (!canResume) log?.drop(runId);
           }
+          if (canResume) log?.append(runId, frame);
           yield frame;
           attempts = 0;
           if (frame.seq !== undefined) cursor = frame.seq;
@@ -89,7 +93,10 @@ export function createRunTransport(request: HostRequest, threadId: string) {
           continue;
         }
         // The host no longer has the run after this cursor: the caller replays it from history.
-        if (response.status >= 400 && response.status < 500) throw new HostRefusedRun(response.status);
+        if (response.status >= 400 && response.status < 500) {
+          log?.drop(runId);
+          throw new HostRefusedRun(response.status);
+        }
         break;
       }
     }

@@ -8,6 +8,7 @@ import { createHostRequest, foregroundRequest, type HostRequest } from "../api/h
 import type { ScheduleFrame } from "./run-stream";
 import { ThreadAgent } from "./thread-agent";
 import { createRunTransport } from "./run-transport";
+import { createLiveRunLog, type LiveRun } from "./live-run";
 
 interface Controller {
   __internal_load(): Promise<unknown>;
@@ -386,6 +387,129 @@ describe("a reply joined while it runs", () => {
     await expect(resumed).resolves.toBeUndefined();
     expect(errors).not.toHaveBeenCalledWith("Agent execution failed:", expect.anything());
     errors.mockRestore();
+  });
+});
+
+test("a text send cut off before the host answers is reported and resent with the same run id", async () => {
+  const stream = runStream();
+  const bodies: string[] = [];
+  let cut = true;
+  const request = vi.fn<HostRequest>(async (_path, init) => {
+    bodies.push(String(init?.body));
+    if (cut) throw new TypeError("Network request failed");
+    return stream.response;
+  });
+  const createRunId = vi.fn(() => crypto.randomUUID());
+  const agent = new ThreadAgent(thread, request, createRunId, vi.fn(), (flush) => { flush(); return () => undefined; });
+  const sends = { cutOff: vi.fn(), answered: vi.fn() };
+  agent.sends = sends;
+  const controller = controllerFor(agent, history(user, storedReply));
+  await controller.__internal_load();
+  const message = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }], attachments: [],
+    parentId: storedReply.id, sourceId: null, runConfig: {}, createdAt: new Date(0), metadata: { custom: {} } });
+  const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  await controller.append(message("Xin chào 🌱")).catch(() => undefined);
+  await vi.waitFor(() => expect(controller.isRunning()).toBe(false));
+  errors.mockRestore();
+  const firstRunId = (JSON.parse(bodies[0]!) as { runId: string }).runId;
+  expect(sends.cutOff).toHaveBeenCalledExactlyOnceWith(firstRunId, "Xin chào 🌱");
+  expect(sends.answered).not.toHaveBeenCalled();
+
+  cut = false;
+  agent.resendRunId = firstRunId;
+  const sent = controller.append(message("Xin chào 🌱"));
+  const received = waitForReply(controller, "Chào 🌱");
+  replayPrefix(stream);
+  await received;
+  stream.write({ type: "TEXT_MESSAGE_END", messageId: replyId }, { type: "RUN_FINISHED", threadId: thread.id, runId: firstRunId });
+  stream.close();
+  await sent;
+  expect((JSON.parse(bodies[1]!) as { runId: string }).runId).toBe(firstRunId);
+  expect(createRunId).toHaveBeenCalledOnce();
+  expect(sends.answered).toHaveBeenCalledExactlyOnceWith(firstRunId);
+});
+
+describe("a reply resumed from its stored start", () => {
+  const now: ScheduleFrame = (flush) => { flush(); return () => undefined; };
+  const stored = (seq: number, event: object) => ({ event: "message", seq, data: JSON.stringify(event) });
+  const replyText = (controller: Controller) => controller.getMessages().find((message) => message.id === replyId)
+    ?.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
+
+  test("draws the stored reply before the host answers, then follows the host from the stored cursor", async () => {
+    const stream = runStream();
+    const answered = Promise.withResolvers<Response>();
+    const fetcher = vi.fn<HostRequest>(() => answered.promise);
+    const request = createHostRequest(host, key, fetcher);
+    const foreground = new AbortController();
+    const saved: { run?: LiveRun } = {};
+    const log = createLiveRunLog({
+      peek: () => saved.run, write: (_id, run) => { saved.run = run; }, remove: () => { delete saved.run; },
+    }, thread.id);
+    saved.run = { runId, startSeq: 5, headId: user.id, frames: [
+      stored(5, { type: "RUN_STARTED", threadId: thread.id, runId }),
+      stored(6, { type: "TEXT_MESSAGE_START", messageId: replyId, role: "assistant" }),
+      stored(7, { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "Chào " }),
+    ] };
+    const transport = createRunTransport(request, thread.id, log);
+    transport.setForeground(foreground.signal);
+    const agent = new ThreadAgent(thread, foregroundRequest(request, foreground.signal), () => runId, vi.fn(), now,
+      undefined, undefined, undefined, transport);
+    agent.replay = { runId, startSeq: 5 };
+    agent.replayFrames = saved.run.frames;
+    const controller = controllerFor(agent, history(user));
+    await controller.__internal_load();
+    const drawn = waitForReply(controller, "Chào ");
+    const resumed = controller.resume({ parentId: user.id });
+    await drawn;
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    const [url, init] = fetcher.mock.calls[0]!;
+    expect(url).toBe(`${host}/api/threads/${thread.id}/events?runId=${runId}`);
+    expect(new Headers(init?.headers).get("Last-Event-ID")).toBe("7");
+    answered.resolve(stream.response);
+    stream.writeAt(8, { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "🌱" });
+    stream.writeAt(9, { type: "TEXT_MESSAGE_END", messageId: replyId });
+    stream.writeAt(10, { type: "RUN_FINISHED", threadId: thread.id, runId });
+    stream.close();
+    await resumed;
+    expect(replyText(controller)).toBe("Chào 🌱");
+    expect(agent.completed).toBe(true);
+    // The finished run is not stored any more.
+    expect(saved.run).toBeUndefined();
+  });
+
+  test("a replay from the host keeps the reply's frames for the next screen", async () => {
+    const stream = runStream();
+    const request = createHostRequest(host, key, async () => stream.response);
+    const foreground = new AbortController();
+    const saved: { run?: LiveRun } = {};
+    const log = createLiveRunLog({
+      peek: () => saved.run, write: (_id, run) => { saved.run = run; }, remove: () => { delete saved.run; },
+    }, thread.id);
+    const transport = createRunTransport(request, thread.id, log);
+    transport.setForeground(foreground.signal);
+    const agent = new ThreadAgent(thread, foregroundRequest(request, foreground.signal), () => runId, vi.fn(), now,
+      undefined, undefined, undefined, transport);
+    agent.replay = { runId, startSeq: 5 };
+    const controller = controllerFor(agent, history(user));
+    await controller.__internal_load();
+    const drawn = waitForReply(controller, "Chào 🌱");
+    const resumed = controller.resume({ parentId: user.id });
+    stream.writeAt(5, { type: "RUN_STARTED", threadId: thread.id, runId });
+    stream.writeAt(6, { type: "TEXT_MESSAGE_START", messageId: replyId, role: "assistant" });
+    stream.writeAt(7, { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "Chào " });
+    stream.writeAt(8, { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "🌱" });
+    await drawn;
+    log.flush();
+    expect(saved.run).toEqual({ runId, startSeq: 5, frames: [
+      stored(5, { type: "RUN_STARTED", threadId: thread.id, runId }),
+      stored(6, { type: "TEXT_MESSAGE_START", messageId: replyId, role: "assistant" }),
+      stored(8, { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "Chào 🌱" }),
+    ] });
+    stream.writeAt(9, { type: "TEXT_MESSAGE_END", messageId: replyId });
+    stream.writeAt(10, { type: "RUN_FINISHED", threadId: thread.id, runId });
+    stream.close();
+    await resumed;
+    expect(saved.run).toBeUndefined();
   });
 });
 

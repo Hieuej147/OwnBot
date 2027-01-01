@@ -13,7 +13,8 @@ import {
   scriptedRuntime,
   seedActor,
 } from "./index.ts";
-import { askBefore, asUser } from "./harness.ts";
+import { askBefore, asUser, sseEvents } from "./harness.ts";
+import { createApp } from "@ownbot/server";
 
 /**
  * GET /api/threads/:id/events connects to a thread — the history before
@@ -265,6 +266,63 @@ describe.skipIf(!enabled)("connect to a thread (Postgres)", () => {
       release();
       await posted;
     }
+  });
+
+  test("in-process: a resent run request follows the run its run id started and stores nothing twice", async () => {
+    const userId = await makeActor();
+    const threadId = crypto.randomUUID();
+    const runId = crypto.randomUUID();
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    heldReplies.push(() => release());
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    scripted.next(async ({ threadId, runId }, emit) => {
+      const messageId = crypto.randomUUID();
+      await emit({ type: "thread.message.created", payload: { threadId, runId, messageId, role: "assistant" } });
+      await emit({ type: "thread.progress", payload: { threadId, runId, messageId, delta: "Xin" } });
+      entered();
+      await held;
+      await emit({ type: "thread.progress", payload: { threadId, runId, messageId, delta: " chào" } });
+      await emit({ type: "thread.message.ended", payload: { threadId, runId, messageId } });
+      await emit({ type: "run.completed", payload: { threadId, runId } });
+    });
+    const first = say(harness.app, userId, threadId, "xin chào", runId).then(framesOf);
+    await started;
+    const resent = await say(harness.app, userId, threadId, "xin chào", runId);
+    expect(resent.status).toBe(200);
+    const joined = framesOf(resent);
+    release();
+    const [original, followed] = await Promise.all([first, joined]);
+    await harness.runs.drain();
+    expect(textOf(original)).toBe("Xin chào");
+    expect(textOf(followed)).toBe("Xin chào");
+    expect(followed.filter(({ event }) => event.type === "RUN_FINISHED" || event.type === "RUN_ERROR")).toHaveLength(1);
+    // After the run ends, a late resend still follows it instead of failing on the taken id.
+    expect(textOf(await framesOf(await say(harness.app, userId, threadId, "xin chào", runId)))).toBe("Xin chào");
+    const history = await (await getMessages(harness.app, { userId, threadId })).json() as { messages: Array<{ role: string }> };
+    expect(history.messages.filter(({ role }) => role === "user")).toHaveLength(1);
+    expect((await loadThreadEvents(harness.db, { userId, threadId })).filter((row) => row.type === "RUN_STARTED")).toHaveLength(1);
+  });
+
+  test("durable: a resent run request follows the queued run instead of admitting a second one", async () => {
+    const userId = await makeActor();
+    const threadId = crypto.randomUUID();
+    const runId = crypto.randomUUID();
+    // No worker: the admitted run stays queued, as it does while the worker is busy.
+    const app = createApp({ db: harness.db, durable: true, listen: harness.handle.listen });
+    const firstEvent = async (response: Response) => {
+      expect(response.status).toBe(200);
+      for await (const event of sseEvents(response)) return event;
+    };
+    expect(await firstEvent(await say(app, userId, threadId, "xin chào", runId))).toMatchObject({ type: "RUN_STARTED", runId });
+    expect(await firstEvent(await say(app, userId, threadId, "xin chào", runId))).toMatchObject({ type: "RUN_STARTED", runId });
+    expect((await loadThreadEvents(harness.db, { userId, threadId })).filter((row) => row.type === "RUN_STARTED")).toHaveLength(1);
+    const history = await (await getMessages(app, { userId, threadId })).json() as { messages: Array<{ role: string }>; activeRun: { runId: string } | null };
+    expect(history.messages.filter(({ role }) => role === "user")).toHaveLength(1);
+    expect(history.activeRun?.runId).toBe(runId);
+    const stopped = await app.request(`/api/threads/${threadId}/runs/${runId}/stop`, { method: "POST", headers: asUser(userId) });
+    expect(stopped.status).toBe(202);
   });
 
   test("a run that ended between GET /messages and connect: `after` still gives it whole, terminal included", async () => {

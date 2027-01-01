@@ -14,7 +14,7 @@ import { PolicyRuleError } from "../services/policy-rules.ts";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { SecretStoreError, VoiceProviderError, type SecretStoreErrorCode } from "@ownbot/adapters";
-import { ArtifactError, IsolationError, ThreadBusyError } from "@ownbot/db";
+import { ArtifactError, IsolationError, RunIdTakenError, ThreadBusyError } from "@ownbot/db";
 import { RunInputError } from "@ownbot/runner/agui/run-input.ts";
 import { RunRefusedError, ThreadArchivedError, ThreadBotMismatchError } from "@ownbot/runner/executor/run-executor.ts";
 import { ConnectionError, type ConnectionErrorCode } from "../services/connections.ts";
@@ -247,7 +247,7 @@ export function mapHttpError(error: unknown): MappedHttpError | null {
   if (error instanceof RunInputError) return json(400, { error: error.message });
   if (error instanceof ThreadArchivedError) return json(409, { error: "thread_archived" });
   if (error instanceof ThreadBotMismatchError) return json(409, { error: "thread_bot_mismatch" });
-  if (error instanceof ThreadBusyError) return json(409, { error: "thread_busy" });
+  if (error instanceof ThreadBusyError || error instanceof RunIdTakenError) return json(409, { error: "thread_busy" });
   // An unknown id never tells whether it exists elsewhere; the others are this thread's state.
   if (error instanceof RunRefusedError) {
     if (error.reason === "not_found") return json(404, { error: "not_found" });
