@@ -4,7 +4,7 @@ import { expect, test, vi } from "vitest";
 import { createChangeFeed } from "../api/changes";
 import type { HostRequest } from "../api/host";
 import { createSavedChats } from "../saved/saved-chats";
-import { catchUpChats, mergeChatPages, startChatCatchup } from "./chat-catchup";
+import { CATCHUP_HISTORIES, catchUpChats, copyChangedHistories, mergeChatPages, startChatCatchup } from "./chat-catchup";
 import { mobileChatsKey } from "./inbox";
 
 const since = "2026-12-22T12:00:00.123456Z";
@@ -102,4 +102,26 @@ test("abort discards an in-flight delta without a full refresh", async () => {
   await catchUpChats(request, foreground.signal, since, apply, fallback, now);
   expect(apply).not.toHaveBeenCalled();
   expect(fallback).not.toHaveBeenCalled();
+});
+
+test("copies the most recently changed saved chats first, a few at a time", async () => {
+  const rows = new Map(Array.from({ length: CATCHUP_HISTORIES + 5 }, (_, index) => {
+    const row = { ...thread(index + 1), updatedAt: new Date(now - index * 1000).toISOString() };
+    return [row.id, row] as const;
+  }));
+  const archived = { ...thread(99, next) };
+  rows.set(archived.id, archived);
+  const local = new Set([...rows.keys()]);
+  let running = 0;
+  let most = 0;
+  const copied: string[] = [];
+  await copyChangedHistories(rows, local, new AbortController().signal, async (row) => {
+    running += 1;
+    most = Math.max(most, running);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    copied.push(row.id);
+    running -= 1;
+  });
+  expect(most).toBe(3);
+  expect(copied.sort()).toEqual([...rows.values()].slice(0, CATCHUP_HISTORIES).map((row) => row.id).sort());
 });

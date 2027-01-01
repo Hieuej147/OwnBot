@@ -57,6 +57,29 @@ export async function catchUpChats(request: HostRequest, signal: AbortSignal, si
   if (!signal.aborted) await fallback();
 }
 
+/** How many changed saved chats get their history copied in one catch-up. Older ones refresh when opened. */
+export const CATCHUP_HISTORIES = 20;
+const CATCHUP_PARALLEL = 3;
+
+/**
+ * Copies the history of the changed chats that have a saved copy, most recently updated first, a few at a
+ * time, so the chat list is not held up behind a long queue. The first failure stops further copies.
+ */
+export async function copyChangedHistories(rows: ReadonlyMap<string, ThreadRecord>, local: ReadonlySet<string>, signal: AbortSignal,
+  copy: (thread: ThreadRecord) => Promise<void>) {
+  const targets = [...rows.values()].filter((thread) => local.has(thread.id) && !thread.archivedAt)
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, CATCHUP_HISTORIES);
+  let next = 0;
+  let failed = false;
+  async function worker() {
+    while (next < targets.length && !failed && !signal.aborted) {
+      const thread = targets[next++]!;
+      try { await copy(thread); } catch (error) { failed = true; throw error; }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CATCHUP_PARALLEL, targets.length) }, worker));
+}
+
 export function mergeChatPages(data: ChatPages, rows: ReadonlyMap<string, ThreadRecord>, syncedAt: string): ChatPages {
   const additions = Array.from(rows.values()).filter((thread) => !thread.archivedAt);
   return { ...data, pages: data.pages.map((page, index) => {
@@ -115,22 +138,21 @@ export function startChatCatchup(client: QueryClient, saved: SavedChats, changes
     const local = new Set(await saved.chatIds());
     for (const [id, thread] of rows) {
       if (signal.aborted) return;
-      if (!local.has(id)) continue;
-      if (thread.archivedAt) {
-        await saved.removeChat(id, signal);
-        continue;
-      }
+      if (local.has(id) && thread.archivedAt) await saved.removeChat(id, signal);
+    }
+    await copyChangedHistories(rows, local, signal, async (thread) => {
       try {
-        const snapshot = await readChatHistory(request, id, signal);
+        const snapshot = await readChatHistory(request, thread.id, signal);
         if (signal.aborted) return;
         await saveChatHistory(saved, thread, snapshot, signal);
-        copied.set(id, snapshot);
+        copied.set(thread.id, snapshot);
       } catch (error) {
         if (signal.aborted) return;
-        if (error instanceof HostResponseError && (error.status === 403 || error.status === 404)) await saved.removeChat(id, signal);
+        if (error instanceof HostResponseError && (error.status === 403 || error.status === 404)) await saved.removeChat(thread.id, signal);
         throw error;
       }
-    }
+    });
+    if (signal.aborted) return;
     // Let an already requested inbox page finish before merging so it cannot overwrite the delta.
     await client.getQueryCache().find({ queryKey: mobileChatsKey, exact: true })?.promise?.catch(() => undefined);
     if (signal.aborted) return;
