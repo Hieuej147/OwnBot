@@ -41,6 +41,8 @@ pub(crate) struct Config {
     /// The person allowed bots to use this computer and has not turned it off since.
     pub share_computer: bool,
     pub read_app_controls: bool,
+    /// Informational notifications (bot replies, finished routines, updates). Activity on this computer always shows.
+    pub show_notifications: bool,
     pub screen_restore_token: Option<String>,
     /// The connector name, such as `DP-1`, of the monitor the person last let bots use.
     pub screen_monitor: Option<String>,
@@ -56,6 +58,7 @@ impl Default for Config {
             autostart: false,
             share_computer: false,
             read_app_controls: false,
+            show_notifications: true,
             screen_restore_token: None,
             screen_monitor: None,
         }
@@ -165,10 +168,13 @@ mod tests {
         assert_eq!(config.get().shortcut, DEFAULT_SHORTCUT);
         assert!(!config.get().update_checks);
         assert!(!config.get().read_app_controls);
+        // A config saved before the notification setting existed keeps notifications on.
+        assert!(config.get().show_notifications);
         config
             .change(|value| {
                 value.server_origin = Some("https://EXAMPLE.test:443/".into());
                 value.read_app_controls = true;
+                value.show_notifications = false;
             })
             .unwrap();
         let restored = ConfigFile::load(path).get();
@@ -177,6 +183,7 @@ mod tests {
             Some("https://example.test")
         );
         assert!(restored.read_app_controls);
+        assert!(!restored.show_notifications);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }

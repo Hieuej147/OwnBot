@@ -1,6 +1,6 @@
 # OwnBot Desktop for Linux
 
-OwnBot Desktop opens a self-hosted OwnBot deployment in one window. The tray keeps the app running when the window closes and offers Quick ask, Sign out, Start at login, update checks, and Quit. A signed-in device can show desktop alerts for replies, approvals, tasks, and failed runs.
+OwnBot Desktop opens a self-hosted OwnBot deployment in one window. The tray keeps the app running when the window closes and offers Quick ask, Sign out, Start at login, Show notifications, update checks, and Quit. A signed-in device can show desktop alerts for replies, approvals, tasks, and failed runs.
 
 ## Install on Linux
 
