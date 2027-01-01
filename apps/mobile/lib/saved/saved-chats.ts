@@ -1,6 +1,8 @@
 import { ThreadHistoryResponseSchema, type ThreadHistoryMessage, type ThreadHistoryResponse, type ThreadRecord } from "@ownbot/contracts";
 import { contextMarkersByMessage } from "@ownbot/client-core";
 import { z } from "zod";
+import { liveRunSchema } from "../chat/live-run";
+import { pendingSendSchema } from "../chat/pending-send";
 import { inboxSchema, inboxThreadSchema, type Inbox } from "../inbox/inbox";
 
 const MAX_CHATS = 40;
@@ -21,6 +23,10 @@ const savedHistorySchema = ThreadHistoryResponseSchema.pick({ messages: true, he
   if (headId !== (messages.at(-1)?.id ?? null)) ctx.addIssue({ code: "custom", message: "Invalid saved chat head." });
 });
 const savedChatSchema = z.object({ thread: inboxThreadSchema, history: savedHistorySchema, observedAt: z.number().optional() });
+/** Small per-chat records that must outlive the process: a running reply and a send cut off mid-request. */
+const recordSchemas = { run: liveRunSchema, send: pendingSendSchema };
+type RecordKind = keyof typeof recordSchemas;
+type RecordOf<Kind extends RecordKind> = z.infer<(typeof recordSchemas)[Kind]>;
 const inboxSyncSchema = z.object({
   since: inboxSchema.shape.syncedAt.unwrap(), syncedAt: inboxSchema.shape.syncedAt.unwrap(),
 });
@@ -86,6 +92,9 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
   let clock = 0;
   // The copies this session read or wrote, so a chat opened again draws at once.
   const recent = new Map<string, SavedChat>();
+  // Chat records by file key, read from disk at most once per session; null when there is none.
+  const records = new Map<string, unknown>();
+  const recordKey = (kind: RecordKind, id: string) => `${kind}-${inboxThreadSchema.shape.id.parse(id)}`;
 
   function remember(id: string, chat: SavedChat) {
     recent.delete(id);
@@ -117,7 +126,7 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
 
   function entries() {
     return files.list().flatMap((file) => {
-      const match = /^(inbox|inbox-sync|chat-[0-9a-f-]{36})\.(\d+)\.json$/i.exec(file.name);
+      const match = /^(inbox|inbox-sync|(?:chat|run|send)-[0-9a-f-]{36})\.(\d+)\.json$/i.exec(file.name);
       return match ? [{ ...file, key: match[1]!, used: Number(match[2]) }] : [];
     }).sort((left, right) => right.used - left.used);
   }
@@ -171,6 +180,23 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
         if (chat) chats++;
       }
     }
+  }
+
+  function peekRecord<Kind extends RecordKind>(kind: Kind, id: string): RecordOf<Kind> | undefined {
+    if (signal.aborted) return;
+    const key = recordKey(kind, id);
+    const known = records.get(key);
+    if (known !== undefined) return (known ?? undefined) as RecordOf<Kind> | undefined;
+    let value: RecordOf<Kind> | undefined;
+    const [entry] = entries().filter((file) => file.key === key);
+    if (entry && files.readSync && entry.size <= MAX_BYTES) {
+      try {
+        const parsed = recordSchemas[kind].safeParse(JSON.parse(files.readSync(entry.name)));
+        if (parsed.success) value = parsed.data as RecordOf<Kind>;
+      } catch { /* Moved by a write, or evicted. */ }
+    }
+    records.set(key, value ?? null);
+    return value;
   }
 
   function updateUnread(id: string, unread: boolean, foreground?: AbortSignal) {
@@ -255,8 +281,27 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
     removeChat: (id: string, active = signal) => enqueue(() => {
       if (signal.aborted || active.aborted) return;
       recent.delete(id);
-      entries().filter((entry) => entry.key === `chat-${id}`).forEach((entry) => files.remove(entry.name));
+      const keys = [`chat-${id}`, ...(Object.keys(recordSchemas) as RecordKind[]).map((kind) => recordKey(kind, id))];
+      keys.slice(1).forEach((key) => records.set(key, null));
+      entries().filter((entry) => keys.includes(entry.key)).forEach((entry) => files.remove(entry.name));
     }),
+    peekRecord,
+    /** Keeps only the newest copy: a write that a later write or removal replaced is skipped. */
+    writeRecord: <Kind extends RecordKind>(kind: Kind, id: string, value: RecordOf<Kind>) => {
+      const key = recordKey(kind, id);
+      records.set(key, value);
+      return enqueue(async () => {
+        if (records.get(key) === value) await persist(key, value);
+      });
+    },
+    removeRecord: (kind: RecordKind, id: string) => {
+      const key = recordKey(kind, id);
+      records.set(key, null);
+      return enqueue(() => {
+        if (signal.aborted || records.get(key) !== null) return;
+        entries().filter((entry) => entry.key === key).forEach((entry) => files.remove(entry.name));
+      });
+    },
   };
 }
 

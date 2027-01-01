@@ -11,6 +11,8 @@ import type { createMobileAttachmentDrafts } from "../files/chat-upload-store";
 import type { ReactionMap } from "./reactions";
 import { readChatHistory, saveChatHistory, type ChatHistorySnapshot } from "./chat-history";
 import { chatReady, createHistoryImport } from "./history-state";
+import { createLiveRunLog } from "./live-run";
+import { sendAdmitted } from "./pending-send";
 import { createRunTransport } from "./run-transport";
 import { ThreadAgent } from "./thread-agent";
 import { startThreadSync } from "./thread-sync";
@@ -39,18 +41,32 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   const needsHistory = useRef(false);
   const runningWhenPaused = useRef(false);
   const [importHistory] = useState(createHistoryImport);
-  const [transport] = useState(() => createRunTransport(request, thread.id));
+  const savedHead = useRef<string | null | undefined>(undefined);
+  const [liveRun] = useState(() => createLiveRunLog({
+    peek: (id) => saved.peekRecord("run", id),
+    write: (id, run) => void saved.writeRecord("run", id, run),
+    remove: (id) => void saved.removeRecord("run", id),
+  }, thread.id));
+  const [transport] = useState(() => createRunTransport(request, thread.id, liveRun));
   const latestThread = useRef(thread);
   latestThread.current = thread;
   const [showingSaved, setShowingSaved] = useState(false);
   const [missing, setMissing] = useState(false);
 
-  const [agent] = useState(() => new ThreadAgent(thread, async (path, init) => {
-    const signal = scope.current;
-    if (!signal || signal.aborted) throw new DOMException("Chat is in the background.", "AbortError");
-    return foregroundRequest(request, signal)(path, init);
-  }, uuid.v4, setRunId, undefined, (id, ids) => attachmentDrafts.sending(thread.id, id, ids),
-  (id) => attachmentDrafts.admitted(thread.id, id), (id) => attachmentDrafts.missing(thread.id, id), transport));
+  const [agent] = useState(() => {
+    const created = new ThreadAgent(thread, async (path, init) => {
+      const signal = scope.current;
+      if (!signal || signal.aborted) throw new DOMException("Chat is in the background.", "AbortError");
+      return foregroundRequest(request, signal)(path, init);
+    }, uuid.v4, setRunId, undefined, (id, ids) => attachmentDrafts.sending(thread.id, id, ids),
+    (id) => attachmentDrafts.admitted(thread.id, id), (id) => attachmentDrafts.missing(thread.id, id), transport);
+    // A send cut off before the host answered is kept until the next history load resends it.
+    created.sends = {
+      cutOff: (runId, text) => void saved.writeRecord("send", thread.id, { runId, text }),
+      answered: (runId) => { if (saved.peekRecord("send", thread.id)?.runId === runId) void saved.removeRecord("send", thread.id); },
+    };
+    return created;
+  });
 
   const ready = chatReady(foreground, loaded, missing);
   const runtime = useAgUiRuntime({
@@ -72,14 +88,16 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
       runtime.thread.import(repository);
       importedHead.current = repository.headId ?? null;
     });
+    savedHead.current = initial.headId;
     setHistory(initial);
     setShowingSaved(true);
   }, [importHistory, initial, runtime]);
 
   useEffect(() => () => {
     agent.abortRun();
+    liveRun.flush();
     clearLiveReasoning(thread.id);
-  }, [agent, thread.id]);
+  }, [agent, liveRun, thread.id]);
 
   useLayoutEffect(() => {
     if (!foreground || foreground.aborted) return;
@@ -131,11 +149,22 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
           void saved.updateUnread(thread.id, unread, foreground);
         }
         if (busy()) {
+          if (history.activeRun) {
+            liveRun.setHead(history.activeRun.runId, history.headId);
+            // The saved copy is then the history the stored reply continues; the next start draws both.
+            if (!hasPrefetch && !latestThread.current.archivedAt) void saveChatHistory(saved, latestThread.current, snapshot, signal);
+          }
           setReadView((previous) => ({ ...view, headId: previous?.headId ?? null }));
           sync.refresh();
           return;
         }
-        const unsent = checkUnsent.current ? unsentText(threadRuntime.getState().messages, history.messages) : undefined;
+        const pending = saved.peekRecord("send", thread.id);
+        const admitted = pending !== undefined && sendAdmitted(history, pending.runId);
+        if (admitted) void saved.removeRecord("send", thread.id);
+        // A send cut off before the host answered goes again with its run id. If the host took it
+        // after all, the resend follows that run. It waits while another run is playing.
+        const resend = pending && !admitted && !history.activeRun ? pending : undefined;
+        const unsent = checkUnsent.current && !resend ? unsentText(threadRuntime.getState().messages, history.messages) : undefined;
         checkUnsent.current = false;
         hasServerHistory.current = true;
         const imported = importHistory(history, () => {
@@ -163,7 +192,16 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         // A failed send leaves no trace on the host, so its error stays until the next send.
         if (!sendFailed.current) setError(history.lastRunError ? describeRunError(history.lastRunError.message) : undefined);
         agent.replay = history.activeRun ?? null;
-        if (agent.replay) {
+        const live = liveRun.peek();
+        if (!history.activeRun) liveRun.drop();
+        else {
+          liveRun.setHead(history.activeRun.runId, history.headId);
+          agent.replayFrames = live?.runId === history.activeRun.runId && live.startSeq === history.activeRun.startSeq ? live.frames : undefined;
+        }
+        if (resend) {
+          agent.resendRunId = resend.runId;
+          void Promise.resolve(threadRuntime.append({ role: "user", content: [{ type: "text", text: resend.text }] })).catch(() => undefined);
+        } else if (agent.replay) {
           // The host already knows the run, so Stop works before the replay connects.
           setRunId(agent.replay.runId);
           // Typed as void, but it returns a promise that rejects after onError has already reported the failure.
@@ -206,6 +244,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     });
 
     const disconnect = () => {
+      liveRun.flush();
       unsubscribe();
       unsubscribeChanges();
       if (scope.current === signal) scope.current = undefined;
@@ -214,6 +253,16 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
       setStopping(false);
     };
     signal.addEventListener("abort", disconnect, { once: true });
+    const head = savedHead.current;
+    savedHead.current = undefined;
+    const live = head === undefined || hasServerHistory.current || busy() ? undefined : liveRun.peek();
+    if (live && live.headId === head) {
+      // The saved copy is the history this reply continues: draw both now, then follow the host from the stored cursor.
+      agent.replay = { runId: live.runId, startSeq: live.startSeq };
+      agent.replayFrames = live.frames;
+      setRunId(live.runId);
+      void Promise.resolve(threadRuntime.resumeRun({ parentId: importedHead.current })).catch(() => undefined);
+    }
     if (runningWhenPaused.current && !busy()) {
       setRunId(undefined);
       checkUnsent.current = !agent.completed;
@@ -221,7 +270,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
       sync.refresh();
     } else if (!hasServerHistory.current || needsHistory.current) sync.refresh();
     return () => closed.abort();
-  }, [agent, attachmentDrafts, changes, foreground, importHistory, request, runtime.thread, saved, thread.id, transport]);
+  }, [agent, attachmentDrafts, changes, foreground, importHistory, liveRun, request, runtime.thread, saved, thread.id, transport]);
 
   async function stop() {
     const signal = scope.current;
