@@ -1,7 +1,7 @@
 import { recordTaskThreadActivity } from "./task-activity.ts";
 import { actorAccessCondition } from "./actor-access.ts";
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from "drizzle-orm";
-import { SHARED_CLI_PROVIDERS, supportsSharedProvider, type BotAccessLevel, type ProviderId } from "@ownbot/contracts";
+import { SHARED_CLI_PROVIDERS, supportsSharedProvider, type BotAccessLevel, type ChangeEvent, type ProviderId } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { bots, hostBotGrants, hostMcpGrants, hostMemberProviders, mcpServers, revokedAccess, threads, userRoles, users } from "../schema.ts";
 import { threadChange } from "./thread-changes.ts";
@@ -25,6 +25,14 @@ function hasRole(userId: string | SQLWrapper, manage: boolean) {
       ${manage ? sql`and ${isManagerRole()}` : sql``}
       and ${hostRoleNotRevoked()}
   )`;
+}
+
+/** Tell the host's owner and admins about a change that only managers see, such as invitations. */
+export async function publishManagerChange(tx: DbTransaction, change: ChangeEvent): Promise<void> {
+  const managers = await tx.select({ userId: userRoles.userId }).from(userRoles)
+    .innerJoin(users, eq(users.id, userRoles.userId))
+    .where(and(isManagerRole(), hostRoleNotRevoked()));
+  if (managers.length) await publishChanges(tx, [{ userIds: managers.map(({ userId }) => userId), change }]);
 }
 
 export function hostManagerCondition(userId: string | SQLWrapper) {

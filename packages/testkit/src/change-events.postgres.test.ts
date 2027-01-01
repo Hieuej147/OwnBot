@@ -4,11 +4,12 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { ChangeEventSchema, ChangeNotificationSchema, ChannelHistorySchema, ChannelRecordSchema, CONTEXT_COMPACTED_EVENT, type ChangeEvent } from "@ownbot/contracts";
 import {
-  appendChannelMessage, appendMessages, appendRunBatch, beginRun, botAccessCondition, bots, CHANGE_CHANNEL, changePersonRole, claimRunLease,
-  clearThreadContext, createBot, createDb, createRun, createThread, enqueueChatMessage, ensureLocalBotInbox, finishRun, hostBotGrants, loadThreadEvents,
-  publishBotChanges, publishChanges, queueBotDelivery, recordEffect, revokedAccess, revokeUserAccess, updateHostAccess, users, type DatabaseHandle,
+  acceptHostInvitation, appendChannelMessage, appendMessages, appendRunBatch, beginRun, botAccessCondition, bots, CHANGE_CHANNEL, changePersonRole, claimRunLease,
+  clearThreadContext, clearUserComputerPresence, createBot, createHostInvitation, createDb, createRun, createThread, enqueueChatMessage, ensureLocalBotInbox, finishRun, hostBotGrants, hostDeviceKeys, pairUserComputer, loadThreadEvents,
+  publishBotChanges, publishChanges, queueBotDelivery, recordEffect, removeUserComputer, revokedAccess, revokeHostInvitation, revokeUserAccess, sessions, setUserComputerState, updateHostAccess, users, type DatabaseHandle,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
+import { seedDevUser } from "@ownbot/db/test-seed";
 import { createApp } from "@ownbot/server";
 import { asUser, seedActor, signInAs } from "./harness.ts";
 
@@ -187,6 +188,69 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     await done;
     expect(told).toContain(hostOwner);
     expect(told).not.toContain(member);
+  });
+
+  /** The recipients of every change with `topic` that `act` commits, observed up to a later marker. */
+  async function recipientsOf(topic: ChangeEvent["topic"], act: () => Promise<unknown>) {
+    const marker = { topic: "channel" as const, id: crypto.randomUUID() };
+    const told: string[] = [];
+    let markerReceived!: () => void;
+    const done = new Promise<void>((resolve) => { markerReceived = resolve; });
+    const subscription = await api.listen(CHANGE_CHANNEL, (payload) => {
+      const { change, userIds } = ChangeNotificationSchema.parse(JSON.parse(payload));
+      if (change.topic === topic) told.push(...userIds);
+      if (change.topic === "channel" && change.id === marker.id) markerReceived();
+    });
+    try {
+      await act();
+      await scratch.handle.db.transaction((tx) => publishChanges(tx, [{ userIds: [hostOwner], change: marker }]));
+      await done;
+      return told.sort();
+    } finally {
+      await subscription.unlisten();
+    }
+  }
+
+  test("invitation changes reach the host's managers only", async () => {
+    const db = scratch.handle.db;
+    const admin = await seedActor(db);
+    await signInAs(db, admin, "admin");
+    const member = await seedActor(db);
+    await signInAs(db, member, "member");
+    // Admins from earlier tests in this database are managers too; the member never is.
+    const managersOnly = (told: string[]) => {
+      expect(told).toEqual(expect.arrayContaining([hostOwner, admin]));
+      expect(told).not.toContain(member);
+    };
+    let invitation: Awaited<ReturnType<typeof createHostInvitation>>;
+    managersOnly(await recipientsOf("invitations", async () => {
+      invitation = await createHostInvitation(db, { actorId: hostOwner, role: "member", email: `${crypto.randomUUID()}@example.com` });
+    }));
+    managersOnly(await recipientsOf("invitations", () => revokeHostInvitation(db, { actorId: admin, id: invitation!.id })));
+    const invitee = crypto.randomUUID();
+    await seedDevUser(db, { id: invitee, email: `invitee-${invitee}@example.com` });
+    const [person] = await db.select({ email: users.email }).from(users).where(eq(users.id, invitee));
+    const accepted = await createHostInvitation(db, { actorId: hostOwner, role: "member", email: person!.email });
+    const sessionId = crypto.randomUUID();
+    await db.insert(sessions).values({ id: sessionId, userId: invitee, token: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000) });
+    managersOnly(await recipientsOf("invitations", async () => {
+      expect(await acceptHostInvitation(db, { userId: invitee, sessionId, email: person!.email, code: accepted!.code })).toBe(true);
+    }));
+  });
+
+  test("user computer changes reach only the computer's owner", async () => {
+    const db = scratch.handle.db;
+    const owner = await seedActor(db);
+    const other = await seedActor(db);
+    const [device] = await db.insert(hostDeviceKeys).values({ userId: owner, name: "Laptop", keyHash: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000) }).returning();
+    const socket = { userId: owner, deviceId: device!.id, apiInstanceId: crypto.randomUUID(), connectionId: crypto.randomUUID() };
+    const hello = { type: "hello" as const, name: "Laptop", platform: "linux" as const, appVersion: "0.1.0", enabled: true };
+    let computerId: string | undefined;
+    expect(await recipientsOf("user-computers", async () => { computerId = await pairUserComputer(db, socket, hello); })).toEqual([owner]);
+    expect(await recipientsOf("user-computers", () => setUserComputerState(db, socket, false))).toEqual([owner]);
+    expect(await recipientsOf("user-computers", () => clearUserComputerPresence(db, socket))).toEqual([owner]);
+    expect(await recipientsOf("user-computers", () => removeUserComputer(db, owner, computerId!))).toEqual([owner]);
+    expect(other).not.toBe(owner);
   });
 
   test("one LISTEN delivers thread changes only to the thread owner and bot changes to the bot audience", async () => {
