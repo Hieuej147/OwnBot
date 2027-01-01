@@ -115,7 +115,7 @@ describe.skipIf(!enabled)("bots API", () => {
       const run_ = await botDb.createRun(db, { threadId: thread.id, initiator: "routine" });
       const scope = { userId, threadId: thread.id, runId: run_.id };
       const idle = { running: null, lastFailure: null, chats: [] };
-      const chat = (run: object | null, waiting = false) => ({ threadId: thread.id, runId: run_.id, run, waiting, failure: null, completedAt: null });
+      const chat = (run: object | null, waiting = false) => ({ threadId: thread.id, runId: run_.id, run, waiting, failure: null, failedAt: null, completedAt: null });
       const routine = { queued: false, retry: false, hasParts: false, handoff: false, source: "routine" };
       expect((await overview(userId)).activity).toEqual({ running: null, lastFailure: null, chats: [chat({ ...routine, queued: true })] });
       const lease = await botDb.claimRunLease(db, { ...scope, owner: crypto.randomUUID(), durationMs: 60_000 });
@@ -139,18 +139,21 @@ describe.skipIf(!enabled)("bots API", () => {
       await botDb.appendMessages(db, { ...scope, parentId: null, createdAt: new Date(), messages: [
         { id: anchorMessageId, role: "assistant", content: { text: "I need your input." } },
       ] });
-      for (const prompt of [
-        { question: [{ id: "topic", question: "Which topic?" }] },
+      const soonest = new Date(Date.now() + 60_000);
+      for (const [index, prompt] of [
         { confirmBlock: { type: "confirm" as const, title: "Publish?", actions: [{ id: "publish", label: "Publish" }] } },
-      ]) {
+        { question: [{ id: "topic", question: "Which topic?" }] },
+      ].entries()) {
         await db.transaction((tx) => botDb.createCliQuestion(tx, {
           ...scope, ...prompt, botId: sender.id, anchorMessageId,
-          toolCallId: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+          toolCallId: crypto.randomUUID(), expiresAt: new Date(soonest.getTime() + index * 60_000),
         }));
       }
       expect((await overview(userId)).pendingApprovals).toBe(2);
+      // Expiry writes nothing, so the overview names the next deadline for clients to refresh at.
+      expect((await overview(userId)).pendingApprovalsExpireAt).toBe(soonest.toISOString());
       expect((await overview(userId)).activity.chats).toEqual([chat({ ...routine, handoff: true }, true)]);
-      expect(await overview(member)).toMatchObject({ activity: idle, pendingApprovals: 0 });
+      expect(await overview(member)).toMatchObject({ activity: idle, pendingApprovals: 0, pendingApprovalsExpireAt: null });
 
       await db.update(botDb.runs).set({ leaseUntil: sql`now() - interval '1 second'` }).where(and(
         eq(botDb.runs.id, scope.runId), eq(botDb.runs.threadId, scope.threadId),
@@ -175,7 +178,7 @@ describe.skipIf(!enabled)("bots API", () => {
       return BotsResponseSchema.parse(await response.json()).bots.find(({ id }) => id === bot.id)?.activity;
     };
 
-    const chat = { threadId: thread.id, runId: run.id, waiting: false, completedAt: null };
+    const chat = { threadId: thread.id, runId: run.id, waiting: false, failedAt: null, completedAt: null };
     expect(await activity()).toEqual({ running: "working", lastFailure: null, chats: [
       { ...chat, run: { queued: false, retry: false, hasParts: false, handoff: false }, failure: null },
     ] });
@@ -183,7 +186,9 @@ describe.skipIf(!enabled)("bots API", () => {
       ...scope, from: ["running"], to: "failed", finishedAt: new Date(),
       events: [{ runId: run.id, type: "RUN_ERROR", payload: { message: PROVIDER_RUN_ERROR_MESSAGES.rateLimit, code: "provider" } }],
     })).toMatchObject({ ok: true });
-    expect(await activity()).toEqual({ running: null, lastFailure: "rate-limit", chats: [{ ...chat, run: null, failure: "rate-limit" }] });
+    // The failure time lets a client drop the failure exactly a minute later, without polling.
+    const [finished] = await db.select({ at: botDb.runs.finishedAt }).from(botDb.runs).where(eq(botDb.runs.id, run.id));
+    expect(await activity()).toEqual({ running: null, lastFailure: "rate-limit", chats: [{ ...chat, run: null, failure: "rate-limit", failedAt: finished!.at!.toISOString() }] });
     const next = await botDb.createRun(db, { threadId: thread.id });
     expect(await activity()).toEqual({ running: null, lastFailure: null, chats: [
       { ...chat, runId: next.id, run: { queued: true, retry: false, hasParts: false, handoff: false }, failure: null },
@@ -226,8 +231,8 @@ describe.skipIf(!enabled)("bots API", () => {
       userId, threadId: stopped.id, runId: cancelled.id, from: ["running"], to: "cancelled", finishedAt: new Date(), events: [],
     })).toMatchObject({ ok: true });
     const [latest, done] = await chats();
-    expect(latest).toEqual({ threadId: stopped.id, runId: cancelled.id, run: null, waiting: false, failure: null, completedAt: null });
-    expect(done).toMatchObject({ threadId: busy.id, runId: run.id, run: null, waiting: false, failure: null, completedAt: expect.any(String) });
+    expect(latest).toEqual({ threadId: stopped.id, runId: cancelled.id, run: null, waiting: false, failure: null, failedAt: null, completedAt: null });
+    expect(done).toMatchObject({ threadId: busy.id, runId: run.id, run: null, waiting: false, failure: null, failedAt: null, completedAt: expect.any(String) });
   });
 
   test("enables selected skills at creation and rolls back if a selected skill belongs to another actor", async () => {

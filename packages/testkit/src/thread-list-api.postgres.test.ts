@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { BotsResponseSchema, ThreadHistoryResponseSchema, ThreadPageSchema, ThreadReadPositionSchema, ThreadResponseSchema, ThreadsResponseSchema } from "@ownbot/contracts";
-import { appendMessages, deleteUsersByIds, threads } from "@ownbot/db";
+import { appendMessages, createThread, deleteUsersByIds, setFirstMessageTitle, setGeneratedTitle, threads } from "@ownbot/db";
 import { type AgentHarness, asUser, createAgentHarness, seedActor } from "@ownbot/testkit";
 
 const enabled = process.env.VERIFY_DATABASE === "1";
@@ -43,13 +43,20 @@ describe.skipIf(!enabled)("GET /api/threads and GET /api/threads/:id", () => {
     return ((await response.json()) as { bot: { id: string } }).bot.id;
   }
 
-  /** A titled thread whose last activity is `minutesAgo` minutes back (set directly, so the order is exact). */
+  /** A titled thread whose last activity and change are `minutesAgo` minutes back (set directly, so the order is exact). */
   async function thread(userId: string, botId: string, title: string, minutesAgo: number): Promise<string> {
     const response = await api(userId, "POST", `/api/bots/${botId}/threads`, { title });
     expect(response.status).toBe(201);
     const id = ThreadResponseSchema.parse(await response.json()).thread.id;
-    await harness.db.update(threads).set({ updatedAt: new Date(Date.UTC(2030, 0, 1) - minutesAgo * 60_000) }).where(eq(threads.id, id));
+    await setTimes(id, minutesAgo);
     return id;
+  }
+
+  /** The trigger moves changed_at on every activity write, so the fixture sets it in a second write. */
+  async function setTimes(id: string, minutesAgo: number) {
+    const at = new Date(Date.UTC(2030, 0, 1) - minutesAgo * 60_000);
+    await harness.db.update(threads).set({ updatedAt: at }).where(eq(threads.id, id));
+    await harness.db.update(threads).set({ changedAt: at }).where(eq(threads.id, id));
   }
 
   async function page(userId: string, query = ""): Promise<{ titles: string[]; nextCursor: string | null; ids: string[] }> {
@@ -120,6 +127,7 @@ describe.skipIf(!enabled)("GET /api/threads and GET /api/threads/:id", () => {
     const changed = await thread(owner, botId, "Newer", 0);
     const archived = await thread(owner, botId, "Archived", 1);
     await harness.db.update(threads).set({ archivedAt: new Date() }).where(eq(threads.id, archived));
+    await setTimes(archived, 1);
     await thread(other, await bot(other, "Foreign"), "Foreign newer", 0);
 
     const query = `?changedSince=${encodeURIComponent(changedSince)}&limit=1`;
@@ -134,6 +142,43 @@ describe.skipIf(!enabled)("GET /api/threads and GET /api/threads/:id", () => {
     expect(ThreadPageSchema.parse(await second.json())).toMatchObject({
       threads: [{ id: archived, archivedAt: expect.any(String) }], nextCursor: null,
     });
+  });
+
+  /** The database clock, as a sync watermark: rows written before this call are not newer than it. */
+  async function dbNow(): Promise<string> {
+    const [row] = await harness.db.execute<{ now: string }>(sql`select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as now`);
+    return row!.now;
+  }
+
+  async function delta(userId: string, since: string) {
+    const response = await api(userId, "GET", `/api/threads?changedSince=${encodeURIComponent(since)}&limit=100`);
+    expect(response.status).toBe(200);
+    return ThreadPageSchema.parse(await response.json());
+  }
+
+  test("a first-message or generated title reaches the delta without moving the chat", async () => {
+    const owner = await makeActor();
+    const botId = await bot(owner, "Titles");
+    const chat = await createThread(harness.db, { userId: owner, botId });
+    await harness.db.update(threads).set({ updatedAt: new Date("2026-01-01T00:00:00Z") }).where(eq(threads.id, chat.id));
+    let since = await dbNow();
+    expect((await delta(owner, since)).threads).toEqual([]);
+    expect(await setFirstMessageTitle(harness.db, { threadId: chat.id, userId: owner, title: "Xin chào" })).toBe(true);
+    expect((await delta(owner, since)).threads).toMatchObject([{ id: chat.id, title: "Xin chào", updatedAt: "2026-01-01T00:00:00.000Z" }]);
+    since = await dbNow();
+    expect(await setGeneratedTitle(harness.db, { threadId: chat.id, userId: owner, title: "Greeting" })).toBe(true);
+    expect((await delta(owner, since)).threads).toMatchObject([{ id: chat.id, title: "Greeting", updatedAt: "2026-01-01T00:00:00.000Z" }]);
+  });
+
+  test("a chat hidden by archiving its bot comes back from the delta as removed, without its record", async () => {
+    const owner = await makeActor();
+    const kept = await bot(owner, "Kept");
+    const gone = await bot(owner, "Archived later");
+    await createThread(harness.db, { userId: owner, botId: kept });
+    const hidden = await createThread(harness.db, { userId: owner, botId: gone });
+    const since = await dbNow();
+    expect((await api(owner, "DELETE", `/api/bots/${gone}`)).status).toBe(204);
+    expect(await delta(owner, since)).toMatchObject({ threads: [], removed: [hidden.id] });
   });
 
   test("another user's cursor gives that user nothing of the owner's", async () => {

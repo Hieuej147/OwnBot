@@ -184,6 +184,8 @@ export const ThreadRunActivitySchema = z.object({
   waiting: z.boolean(),
   /** The run failed in the last minute; a user stop is no failure. */
   failure: z.enum(["rate-limit", "failed"]).nullable(),
+  /** When that failed run ended, so a client drops the failure a minute later. Null without a failure; absent from older hosts. */
+  failedAt: z.string().datetime().nullable().optional(),
   /** The run completed in the last minute. */
   completedAt: z.string().datetime().nullable(),
 });
@@ -203,6 +205,8 @@ export const BotOverviewSchema = BotRecordSchema.extend({
   lastActivityAt: z.string().nullable(), lastMessagePreview: z.string().nullable(),
   /** Open, unexpired interrupts, including approvals and questions. */
   pendingApprovals: z.number(),
+  /** The earliest deadline among those interrupts: expiry writes nothing, so refresh at this time. */
+  pendingApprovalsExpireAt: z.string().datetime().nullable().optional(),
   unreadChats: z.number().int().nonnegative().default(0),
   activity: BotRunActivitySchema,
 });

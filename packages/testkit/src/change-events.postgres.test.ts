@@ -1,12 +1,12 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { ChangeEventSchema, ChangeNotificationSchema, ChannelHistorySchema, ChannelRecordSchema, CONTEXT_COMPACTED_EVENT, type ChangeEvent } from "@ownbot/contracts";
 import {
   acceptHostInvitation, appendChannelMessage, appendMessages, appendRunBatch, beginRun, botAccessCondition, bots, CHANGE_CHANNEL, changePersonRole, claimRunLease,
-  clearThreadContext, clearUserComputerPresence, createBot, createHostInvitation, createDb, createRun, createThread, enqueueChatMessage, ensureLocalBotInbox, finishRun, hostBotGrants, hostDeviceKeys, insertInterrupt, pairUserComputer, settleInterrupt, transitionRun, loadThreadEvents,
-  publishBotChanges, publishChanges, queueBotDelivery, recordEffect, removeUserComputer, revokedAccess, revokeHostInvitation, revokeUserAccess, sessions, setUserComputerState, updateHostAccess, users, type DatabaseHandle,
+  clearThreadContext, clearUserComputerPresence, createBot, createHostInvitation, createDb, createRun, createThread, enqueueChatMessage, ensureLocalBotInbox, finishRun, hostBotGrants, hostDeviceKeys, insertInterrupt, listThreadsForUser, pairUserComputer, renameThread, setFirstMessageTitle, setGeneratedTitle, settleInterrupt, transitionRun, loadThreadEvents,
+  publishBotChanges, publishChanges, queueBotDelivery, recordEffect, removeUserComputer, revokedAccess, revokeHostInvitation, revokeUserAccess, sessions, setUserComputerState, updateHostAccess, updateThreadReadState, users, type DatabaseHandle,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { seedDevUser } from "@ownbot/db/test-seed";
@@ -263,6 +263,50 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     expect(await recipientsOf("vault-requests", () => settleInterrupt(db, { ...scope, interruptId: question.id, to: "cancelled", resolvedByRunId: null }))).toEqual([]);
   });
 
+  test("creating and titling a chat hints its owner only", async () => {
+    const db = scratch.handle.db;
+    const owner = await seedActor(db);
+    const bot = await createBot(db, { userId: owner, name: "Titled" });
+    let chat!: Awaited<ReturnType<typeof createThread>>;
+    expect(await recipientsOf("thread", async () => { chat = await createThread(db, { userId: owner, botId: bot.id }); })).toEqual([owner]);
+    const scope = { threadId: chat.id, userId: owner };
+    expect(await recipientsOf("thread", () => setFirstMessageTitle(db, { ...scope, title: "Xin chào" }))).toEqual([owner]);
+    expect(await recipientsOf("thread", () => setGeneratedTitle(db, { ...scope, title: "Greeting" }))).toEqual([owner]);
+    expect(await recipientsOf("thread", () => renameThread(db, { ...scope, title: "Renamed" }))).toEqual([owner]);
+  });
+
+  test("a member's chat with a bot they lose comes back from the delta as removed, and returns with access", async () => {
+    const db = scratch.handle.db;
+    const member = await seedActor(db);
+    const bot = await createBot(db, { userId: hostOwner, name: "Lent" });
+    const access = { actorId: hostOwner, personId: member, resourceId: bot.id, kind: "bot" as const, termsAccepted: true };
+    expect(await updateHostAccess(db, { ...access, level: "chat" })).toBe("changed");
+    const chat = await createThread(db, { userId: member, botId: bot.id });
+    const now = async () => (await db.execute<{ now: string }>(sql`select clock_timestamp()::text as now`))[0]!.now;
+    let since = await now();
+    expect(await updateHostAccess(db, { ...access, level: "none" })).toBe("changed");
+    expect(await listThreadsForUser(db, { userId: member, limit: 30, changedSince: since })).toMatchObject({ threads: [], removed: [chat.id] });
+    since = await now();
+    expect(await updateHostAccess(db, { ...access, level: "chat" })).toBe("changed");
+    expect(await listThreadsForUser(db, { userId: member, limit: 30, changedSince: since })).toMatchObject({ threads: [{ id: chat.id }], removed: [] });
+  });
+
+  test("a read-state change that flips a chat's unread state also tells its owner's bot list", async () => {
+    const db = scratch.handle.db;
+    const owner = await seedActor(db);
+    const bot = await createBot(db, { userId: owner, name: "Unread" });
+    const chat = await createThread(db, { userId: owner, botId: bot.id });
+    const scope = { userId: owner, threadId: chat.id };
+    let marked!: Awaited<ReturnType<typeof updateThreadReadState>>;
+    expect(await recipientsOf("bots", async () => { marked = await updateThreadReadState(db, scope, { action: "unread" }); })).toEqual([owner]);
+    if (!marked || marked === "past_end") throw new Error("Expected a read position");
+    const { seq } = marked;
+    expect(marked).toMatchObject({ unread: true });
+    expect(await recipientsOf("bots", () => updateThreadReadState(db, scope, { action: "read", seq }))).toEqual([owner]);
+    // Already read: nothing changes, so nothing is told.
+    expect(await recipientsOf("bots", () => updateThreadReadState(db, scope, { action: "read", seq }))).toEqual([]);
+  });
+
   test("user computer changes reach only the computer's owner", async () => {
     const db = scratch.handle.db;
     const owner = await seedActor(db);
@@ -384,12 +428,13 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     expect(await clearThreadContext(db, scope)).toMatchObject({ status: "cleared" });
     await expectThreadChange();
 
-    // A read reaches only the reader, as a read change with its position and no content change.
+    // A read reaches only the reader, as a read change with its position and no content change. It flips the
+    // chat to unread, so the reader's bot list (unread counts) is told too.
     const marked = await app.request(`/api/threads/${thread.id}/read-state`, {
       method: "POST", headers: { ...asUser(owner), "content-type": "application/json" }, body: JSON.stringify({ action: "unread" }),
     });
     expect(marked.status).toBe(200);
-    await expectChanges(owner, ownerNext, [{ topic: "thread-read", id: thread.id, position: await marked.json() }]);
+    await expectChanges(owner, ownerNext, [{ topic: "thread-read", id: thread.id, position: await marked.json() }, { topic: "bots" }]);
     await expectChanges(hostOwner, managerNext, []);
     await expectChanges(member, memberNext, []);
     await expectChanges(outsider, outsiderNext, []);

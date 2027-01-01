@@ -9,7 +9,7 @@ import { hasBotMemoryEmbeddings, stageBotMemorySync } from "./bot-memory-embeddi
 import { insertAuditEvent } from "./audit.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { cancelTaskContinuations } from "./task-continuations.ts";
-import { publishThreadChangesWhere } from "./thread-changes.ts";
+import { publishThreadChangesWhere, publishThreadVisibilityChanges } from "./thread-changes.ts";
 import { archiveBotApiKeys } from "./api-keys.ts";
 import { getHostOwnerId } from "./auth.ts";
 import { unreadThread } from "./thread-read-state.ts";
@@ -148,6 +148,7 @@ export interface ThreadRunActivityRow {
   /** The motion older clients read (BotRunActivity.running). */
   legacyRunning: BotRunActivity["running"];
   failure: BotRunActivity["lastFailure"];
+  failedAt: Date | null;
   completedAt: Date | null;
 }
 
@@ -219,6 +220,9 @@ export async function listThreadRunActivity(db: Db, { userId }: { userId: string
       or (${progress.type} = 'CUSTOM' and ${progress.payload} ->> 'name' = ${PROVIDER_RETRY_EVENT}))`))
     .orderBy(desc(progress.seq)).limit(1);
 
+  // A failure shows for a minute, unless the chat was cleared after the error.
+  const failedRecently = sql`(${selectedRun.status} = 'failed' and ${selectedRun.finishedAt} > ${recent}
+    and coalesce(${error.seq} > ${selectedRun.resetSeq}, ${selectedRun.resetSeq} = 0))`;
   return db.select({
     botId: selectedRun.botId,
     threadId: selectedRun.threadId,
@@ -236,10 +240,10 @@ export async function listThreadRunActivity(db: Db, { userId }: { userId: string
       when ${selectedRun.initiator} = 'routine' or ${selectedRun.taskId} is not null then 'routine'
       else 'working' end end`,
     failure: sql<BotRunActivity["lastFailure"]>`case
-      when ${selectedRun.status} = 'failed' and ${selectedRun.finishedAt} > ${recent}
-        and coalesce(${error.seq} > ${selectedRun.resetSeq}, ${selectedRun.resetSeq} = 0)
+      when ${failedRecently}
       then case when ${error.message} in (${PROVIDER_RUN_ERROR_MESSAGES.rateLimit}, ${PROVIDER_RUN_ERROR_MESSAGES.limit}, ${REMOTE_MODEL_ERROR_MESSAGES.model_rate_limited})
         then 'rate-limit' else 'failed' end end`,
+    failedAt: sql<Date | null>`case when ${failedRecently} then ${selectedRun.finishedAt} end`.mapWith((value: string | Date) => new Date(value)),
     completedAt: sql<Date | null>`case when ${selectedRun.status} = 'completed' and ${selectedRun.finishedAt} > ${recent}
       then ${selectedRun.finishedAt} end`.mapWith((value: string | Date) => new Date(value)),
   }).from(selectedRun)
@@ -303,6 +307,7 @@ export async function updateBot(
       ...(input.memberActorId ? { memberEdited: true } : {}),
     }).where(and(scope, input.memberActorId ? botAccessCondition(input.memberActorId, "manage") : undefined)).returning();
     if (bot || revokedUsers.length) await publishBotChanges(tx, [input.botId], { also: revokedUsers });
+    if (revokedUsers.length) await publishThreadVisibilityChanges(tx, and(eq(threads.botId, input.botId), inArray(threads.userId, revokedUsers))!);
     if (bot && (input.fields.provider !== undefined || input.fields.modelId !== undefined || input.fields.runtimeKind !== undefined)) {
       await publishThreadChangesWhere(tx, eq(threads.botId, bot.id));
     }
@@ -361,7 +366,7 @@ export async function archiveBot(
       await archiveBotApiKeys(tx, input);
       await cancelTaskContinuations(tx, eq(tasks.botId, bot.id));
       await publishBotChanges(tx, [bot.id], { includeArchived: true });
-      await publishThreadChangesWhere(tx, eq(threads.botId, bot.id));
+      await publishThreadVisibilityChanges(tx, eq(threads.botId, bot.id));
       await pauseRoutines(tx, and(eq(schedules.botId, bot.id), eq(schedules.enabled, true))!, input.actorId ?? input.userId, "bot_archived");
       if (input.semanticMemoryEnabled || await hasBotMemoryEmbeddings(tx, input)) await stageBotMemorySync(tx, input);
     }

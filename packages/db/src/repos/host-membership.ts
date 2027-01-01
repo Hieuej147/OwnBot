@@ -12,7 +12,7 @@ import { getHostOwnerId, getUserRole, isCurrentBrowserSession, isEmailRevoked, n
 import { pauseRoutines } from "./routine-pauses.ts";
 import { cancelTaskContinuations } from "./task-continuations.ts";
 import { invalidateBotComputers } from "./bot-computers.ts";
-import { publishThreadChangesWhere } from "./thread-changes.ts";
+import { publishThreadVisibilityChanges } from "./thread-changes.ts";
 
 const INVITATION_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const DEVICE_LIFETIME_MS = 90 * INVITATION_LIFETIME_MS;
@@ -153,7 +153,7 @@ export async function updateHostAccess(db: Db, input: HostAccessChange & { actor
       }
       await publishBotChanges(tx, [bot.id], input.level === "none" ? { also: [person.userId] } : undefined);
       if (targetRole === "member") {
-        await publishThreadChangesWhere(tx, sql`${threads.botId} = ${bot.id} and ${threads.userId} = ${person.userId}`);
+        await publishThreadVisibilityChanges(tx, sql`${threads.botId} = ${bot.id} and ${threads.userId} = ${person.userId}`);
       }
       target = { botId: bot.id, outcome: input.level };
     } else {

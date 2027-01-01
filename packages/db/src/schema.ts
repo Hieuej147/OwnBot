@@ -569,6 +569,10 @@ export const threads = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    // When the chat last changed for the chat list: its record (title, activity, archive, read state) or whether
+    // the actor may see it. The threads_changed_at trigger keeps it for the record; access changes set it.
+    // Incremental sync reads it, so a change that is not activity never reorders chats by updated_at.
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index("threads_user_id_idx").on(table.userId),
@@ -576,8 +580,8 @@ export const threads = pgTable(
     // The chat sidebar (listThreadsForUser): one user's non-archived chats, newest activity first, keyset by
     // (updated_at, id). NULLS FIRST matches the query's ORDER BY ... DESC; drizzle's default NULLS LAST is not used.
     index("threads_user_id_updated_at_idx").on(table.userId, table.updatedAt.desc().nullsFirst(), table.id.desc().nullsFirst()).where(sql`${table.archivedAt} is null`),
-    // Incremental inbox sync also returns archive records so clients can remove cached rows.
-    index("threads_user_id_sync_idx").on(table.userId, table.updatedAt.desc().nullsFirst(), table.id.desc().nullsFirst()),
+    // Incremental inbox sync, keyset by (changed_at, id); it also returns archived and hidden chats so clients remove them.
+    index("threads_user_id_sync_idx").on(table.userId, table.changedAt.desc().nullsFirst(), table.id.desc().nullsFirst()),
     index("threads_user_bot_unread_idx").on(table.userId, table.botId).where(sql`${table.archivedAt} is null
       and greatest(${table.replySeq}, ${table.manualUnreadSeq}) > greatest(${table.readSeq}, ${table.resetSeq})`),
     unique("threads_id_user_bot_unique").on(table.id, table.userId, table.botId),

@@ -84,11 +84,14 @@ export async function applyMigrationsThrough(handle: DatabaseHandle, count: numb
   const [recorded] = await db.execute<{ n: number }>(sql`select count(*)::int as n from drizzle.__drizzle_migrations`);
   const before = readMigrationFiles({ migrationsFolder }).slice(recorded?.n ?? 0, count);
   for (const migration of before) {
-    for (const statement of migration.sql) {
-      await db.execute(sql.raw(statement));
-    }
-    await db.execute(
-      sql`insert into drizzle.__drizzle_migrations (hash, created_at) values (${migration.hash}, ${migration.folderMillis})`,
-    );
+    // One transaction per migration, as drizzle's migrator runs them: ON COMMIT DROP temp tables live through it.
+    await db.transaction(async (tx) => {
+      for (const statement of migration.sql) {
+        await tx.execute(sql.raw(statement));
+      }
+      await tx.execute(
+        sql`insert into drizzle.__drizzle_migrations (hash, created_at) values (${migration.hash}, ${migration.folderMillis})`,
+      );
+    });
   }
 }

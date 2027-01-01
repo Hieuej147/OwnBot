@@ -81,7 +81,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("sidebar thread index", () 
       const deltaPlan = await client.unsafe(`EXPLAIN (FORMAT JSON) ${deltaQuery.query}`, deltaQuery.params as Array<number | string>);
       const deltaPlanText = JSON.stringify(deltaPlan);
       expect(deltaPlanText).toContain("threads_user_id_sync_idx");
-      expect(deltaPlanText).toContain("updated_at >");
+      expect(deltaPlanText).toContain("changed_at >");
       expect(await listBotActivity(db, { userId })).toEqual([expect.objectContaining({ unreadChats: 10 })]);
       const count = queries.at(-1)!;
       const plan = await client.unsafe(`EXPLAIN (FORMAT JSON) ${count.query}`, count.params as Array<number | string>);
