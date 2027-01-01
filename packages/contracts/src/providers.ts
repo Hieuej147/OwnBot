@@ -8,9 +8,8 @@ export type ProviderId = z.infer<typeof ProviderIdSchema>;
 export const ProviderNativeToolModeSchema = z.enum(["ownbot_only", "native_on"]);
 export type ProviderNativeToolMode = z.infer<typeof ProviderNativeToolModeSchema>;
 
-export function defaultProviderNativeToolMode(provider: ProviderId): ProviderNativeToolMode {
-  return provider === "claude" ? "native_on" : "ownbot_only";
-}
+/** Members get the provider's own tools until the owner turns them off; their computer is a sandbox. */
+export const DEFAULT_PROVIDER_NATIVE_TOOL_MODE: ProviderNativeToolMode = "native_on";
 
 // Pins with an isolated native-off configuration that retains the OwnBot bridge.
 export function supportsOwnBotOnly(provider: ProviderId): boolean {
