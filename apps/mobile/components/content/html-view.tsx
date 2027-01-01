@@ -3,7 +3,8 @@ import { RichUiLinkUrlSchema, type A2uiActionValue, type HtmlPagePreview } from 
 import { useAui } from "@assistant-ui/react-native";
 import { uuid } from "expo";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Text, useColorScheme, View } from "react-native";
+import { Platform, useColorScheme, View } from "react-native";
+import { Text } from "../shared/text";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { usePageTheme } from "../../lib/appearance/theme";
 import { useBotRecords } from "../../lib/bots/queries";

@@ -1,7 +1,8 @@
 import { groupReplyMotion, liveDraftTargets, pausedGroups, taskStatusText, workingBots, workingSentence, type PickedMention } from "@ownbot/client-core";
 import { CHANNEL_ASSIGNMENT_LIMIT, plainMentionText, type ChannelTask } from "@ownbot/contracts";
 import { useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { useGroupLiveReplies } from "../../lib/groups/live-draft";
 import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";

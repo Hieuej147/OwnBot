@@ -1,5 +1,6 @@
 import { PRESET_FREQS, WEEKDAY_NAMES, defaultPreset, type CronPreset, type IntervalUnit, type PresetFreq } from "@ownbot/client-core";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { IconButton } from "../inbox/screen-header";
 import { SelectField, TextField } from "../shared/form";
 import { TimeField } from "../shared/time-field";

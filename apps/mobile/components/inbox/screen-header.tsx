@@ -1,4 +1,5 @@
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "../shared/icon";
 

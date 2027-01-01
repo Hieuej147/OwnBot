@@ -1,4 +1,5 @@
-import { Pressable, Text } from "react-native";
+import { Pressable } from "react-native";
+import { Text } from "./text";
 
 export function Button({ label, accessibilityLabel = label, testID, onPress, disabled, secondary }: {
   label: string;

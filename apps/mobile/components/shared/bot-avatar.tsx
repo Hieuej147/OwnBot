@@ -1,6 +1,7 @@
 import { resolveAvatar, type BotRecord } from "@ownbot/contracts";
 import { memo, useLayoutEffect, useMemo, useState } from "react";
-import { Animated, Easing, StyleSheet, Text, View, type ViewStyle } from "react-native";
+import { Animated, Easing, StyleSheet, View, type ViewStyle } from "react-native";
+import { Text } from "./text";
 import Svg, { Circle, Ellipse, G, Path } from "react-native-svg";
 import { useTheme } from "../../lib/appearance/theme";
 import { eyesFor } from "../../lib/avatar/faces";

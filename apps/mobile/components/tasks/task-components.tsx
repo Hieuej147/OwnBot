@@ -1,5 +1,6 @@
 import { useEffect, useState, type ComponentProps } from "react";
-import { Animated, Pressable, Text, TextInput, View } from "react-native";
+import { Animated, Pressable, View } from "react-native";
+import { Text, TextInput } from "../shared/text";
 import { taskContinuation, taskHasNewActivity, taskStatusLabels } from "@ownbot/client-core";
 import { CreateTaskInputSchema, TASK_TEXT_LIMIT, type CreateTaskInput, type Task, type TaskActionInput } from "@ownbot/contracts";
 import type { Inbox } from "../../lib/inbox/inbox";

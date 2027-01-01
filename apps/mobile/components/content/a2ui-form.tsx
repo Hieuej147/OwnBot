@@ -7,7 +7,8 @@ import {
 import { uuid } from "expo";
 import * as SecureStore from "expo-secure-store";
 import { createContext, useContext, useLayoutEffect, useMemo, useReducer, useState, type ReactNode } from "react";
-import { Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
+import { Text, TextInput } from "../shared/text";
 import { useTheme } from "../../lib/appearance/theme";
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { Button } from "../shared/button";

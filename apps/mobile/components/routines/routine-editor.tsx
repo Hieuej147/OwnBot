@@ -1,7 +1,8 @@
 import { defaultPreset, localTimezone } from "@ownbot/client-core";
 import { TASK_CHECK_IN_PROMPT, ThinkingLevelSchema, type Schedule } from "@ownbot/contracts";
 import { useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { createRoutine, routineFailure, updateRoutine } from "../../lib/routines/api";
 import { createRoutineBody, fixedTiming, routineForm, routineFormProblem, routinePatch, type RoutineForm } from "../../lib/routines/form";
 import { useAccountTimezone, useRoutinesChanged } from "../../lib/routines/queries";

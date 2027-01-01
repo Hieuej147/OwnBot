@@ -1,7 +1,8 @@
 import { taskContinuation } from "@ownbot/client-core";
 import { Link } from "expo-router";
 import type { TaskReport } from "@ownbot/contracts";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { HostResponseError } from "../../lib/api/json";
 import { Button } from "../shared/button";
 import { TaskStatus } from "./task-components";

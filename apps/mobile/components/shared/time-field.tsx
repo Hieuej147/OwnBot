@@ -1,6 +1,7 @@
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { useState } from "react";
-import { Platform, Pressable, Text } from "react-native";
+import { Platform, Pressable } from "react-native";
+import { Text } from "./text";
 import { Button } from "./button";
 import { Field } from "./form";
 import { Icon } from "./icon";

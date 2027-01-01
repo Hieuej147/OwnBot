@@ -1,7 +1,8 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
-import { RefreshControl, ScrollView, Text } from "react-native";
+import { RefreshControl, ScrollView } from "react-native";
+import { Text } from "./text";
 import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { ScreenHeader } from "../inbox/screen-header";
 import { Button } from "./button";

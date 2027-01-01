@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { openInbox, type Inbox } from "../../lib/inbox/inbox";
 import { useSession } from "../../lib/session/session";
 import { BotAvatar } from "../shared/bot-avatar";

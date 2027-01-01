@@ -1,6 +1,7 @@
 import { groupReplyStatus, type GroupLiveReply } from "@ownbot/client-core";
 import type { BotRecord } from "@ownbot/contracts";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { PlanCard } from "../chat/plan-card";
 import { RunElapsed } from "../chat/run-status-line";
 import { BotMarkdown } from "../content/markdown";

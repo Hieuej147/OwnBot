@@ -1,4 +1,5 @@
-import { RefreshControl, ScrollView, Text, View } from "react-native";
+import { RefreshControl, ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { useComputerActivity } from "../../lib/computer/queries";
 import { Skeleton } from "../shared/skeleton";

@@ -1,7 +1,8 @@
 import { BOT_DESCRIPTION_MAX_LENGTH, BOT_INSTRUCTIONS_MAX_LENGTH, BOT_NAME_MAX_LENGTH, BOT_TITLE_MAX_LENGTH, BusyMessageModeSchema, CLI_APPROVAL_LIMIT,
   PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, type ProviderId } from "@ownbot/contracts";
 import { useState } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { testRemoteAgent } from "../../lib/bots/api";
 import { agentProblem, botProviderOptions, type AgentTest, type BotForm } from "../../lib/bots/form";
 import { useBotProviders, useMember, useModels, useOwnerModel, useRefreshModels } from "../../lib/bots/queries";

@@ -1,6 +1,7 @@
 import { CONNECTOR_NAMES, type BeginConnectBody, type Connection } from "@ownbot/contracts";
 import { useState } from "react";
-import { Alert, Text, View } from "react-native";
+import { Alert, View } from "react-native";
+import { Text } from "../shared/text";
 import { useAction } from "../../lib/api/use-action";
 import { useSession } from "../../lib/session/session";
 import { beginConnect, checkConnect, removeConnection } from "../../lib/settings/api";

@@ -1,6 +1,7 @@
 import type { BotOverview } from "@ownbot/contracts";
 import { useRouter } from "expo-router";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { useAction } from "../../lib/api/use-action";
 import { useSession } from "../../lib/session/session";
 import { grantAllTools, removeGrant } from "../../lib/settings/api";

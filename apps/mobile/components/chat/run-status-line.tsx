@@ -1,7 +1,8 @@
 // Thinking adapted from OpenBot chat-transcript.tsx (MIT, Copyright (c) 2026 CopilotKit).
 import { avatarMotion, createRunElapsed, type AvatarMotionState, type RunStatus } from "@ownbot/client-core";
 import { useMemo, useSyncExternalStore, type ComponentProps } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { BotAvatar } from "../shared/bot-avatar";
 import { ShimmerText } from "./tool-line";
 

@@ -1,7 +1,8 @@
 import { ratingMarks } from "@ownbot/client-core";
 import { a2uiMediaSource, type A2uiRenderComponent } from "@ownbot/contracts";
 import { useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text, TextInput } from "../shared/text";
 import { useTheme } from "../../lib/appearance/theme";
 import { Icon } from "../shared/icon";
 import { ArtifactImage } from "./a2ui-blocks";

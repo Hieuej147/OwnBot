@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
-import { BackHandler, FlatList, Pressable, RefreshControl, Text, TextInput, View, type ListRenderItem } from "react-native";
+import { BackHandler, FlatList, Pressable, RefreshControl, View, type ListRenderItem } from "react-native";
+import { Text, TextInput } from "../shared/text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useGroups } from "../../lib/groups/queries";
 import { chatRows, inboxRows } from "../../lib/inbox/inbox";

@@ -2,7 +2,8 @@ import { chatBranch, toThreadMessages } from "@ownbot/client-core";
 import type { ContextCompactionMarker, ThreadContextReset, ThreadHistoryResponse } from "@ownbot/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import { foregroundRequest, type HostRequest } from "../../lib/api/host";
 import { earlierChatHistory } from "../../lib/chat/context";
 

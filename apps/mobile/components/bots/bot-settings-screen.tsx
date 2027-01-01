@@ -1,7 +1,8 @@
 import { PROVIDER_NAMES, type BotOverview, type SandboxEgress } from "@ownbot/contracts";
 import { useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { Alert, ScrollView, Text, View } from "react-native";
+import { Alert, ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { archiveBot, getSandboxEgress, setSandboxWebAccess, updateBot } from "../../lib/bots/api";
 import { useBotsChanged, useMember, useModels, useOwnerModel } from "../../lib/bots/queries";
 import { HostResponseError } from "../../lib/api/json";

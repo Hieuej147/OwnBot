@@ -1,7 +1,8 @@
 import * as Clipboard from "expo-clipboard";
 import { RichUiLinkUrlSchema } from "@ownbot/contracts";
 import { useState, type ReactNode } from "react";
-import { Linking, Pressable, ScrollView, Text, View } from "react-native";
+import { Linking, Pressable, ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { Icon } from "../shared/icon";
 
 export function copyText(text: string) {

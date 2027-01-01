@@ -1,6 +1,7 @@
 import Constants from "expo-constants";
 import { useRouter } from "expo-router";
-import { Alert, ScrollView, Text, View } from "react-native";
+import { Alert, ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { useAuth } from "../../lib/session/session-root";
 import { useHostManager } from "../../lib/settings/queries";
 import { ScreenHeader } from "../inbox/screen-header";

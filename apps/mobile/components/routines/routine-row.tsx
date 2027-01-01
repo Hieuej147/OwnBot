@@ -1,7 +1,8 @@
 import { routinePauseText, routineSummary } from "@ownbot/client-core";
 import type { Schedule } from "@ownbot/contracts";
 import { useState } from "react";
-import { Pressable, Switch, Text, View } from "react-native";
+import { Pressable, Switch, View } from "react-native";
+import { Text } from "../shared/text";
 import { enableRoutine, routineFailure } from "../../lib/routines/api";
 import { useRoutinesChanged } from "../../lib/routines/queries";
 import { useSession } from "../../lib/session/session";

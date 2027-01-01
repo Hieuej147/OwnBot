@@ -3,7 +3,8 @@ import { ARTIFACT_INLINE_MAX_BYTES, a2uiMediaSource, comparisonColumns, isArtifa
 import { avatarInitials, avatarSizes, countdownText, layoutFlow, ringSizes, textOnHex, visualPage, watchCountdown } from "@ownbot/client-core";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
-import { Image, Pressable, ScrollView, Text, View, type ImageStyle } from "react-native";
+import { Image, Pressable, ScrollView, View, type ImageStyle } from "react-native";
+import { Text } from "../shared/text";
 import Svg, { Circle, Path } from "react-native-svg";
 import { foregroundRequest } from "../../lib/api/host";
 import { useTheme } from "../../lib/appearance/theme";

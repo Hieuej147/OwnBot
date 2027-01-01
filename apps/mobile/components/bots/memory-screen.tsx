@@ -2,7 +2,8 @@ import { memoryOriginText, memoryProblem, sortMemories } from "@ownbot/client-co
 import { BOT_MEMORY_LIMIT_DEFAULT, BOT_MEMORY_MAX_CHARACTERS, DEFAULT_MEMORY_REVIEW_INTERVAL, MEMORY_REVIEW_INTERVALS, type BotMemory, type BotMemoryInclusion, type BotMemoryList, type BotOverview, type MemoryReviewInterval } from "@ownbot/contracts";
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, Pressable, Text, View } from "react-native";
+import { Alert, Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import { HostResponseError } from "../../lib/api/json";
 import { useAction } from "../../lib/api/use-action";
 import { updateBot } from "../../lib/bots/api";

@@ -1,7 +1,8 @@
 import { uuid } from "expo";
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { createBot } from "../../lib/bots/api";
 import { botBody, botForm, formProblem, keepsKey, saveProblem, testedAgentForm, type AgentTest, type BotForm } from "../../lib/bots/form";
 import { useBotProviders, useBotsChanged } from "../../lib/bots/queries";

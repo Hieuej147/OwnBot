@@ -1,7 +1,8 @@
 import { PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
 import { ownerUsageText, personalProviderRow } from "@ownbot/client-core";
 import { useEffect, useState } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { useAction } from "../../lib/api/use-action";
 import { useSession } from "../../lib/session/session";
 import { answerPersonalProvider, cancelPersonalProvider, disconnectPersonalProvider, pollPersonalProvider, startPersonalProvider } from "../../lib/settings/api";

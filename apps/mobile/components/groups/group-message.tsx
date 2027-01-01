@@ -1,7 +1,8 @@
 import { isOpenTask, mentionParts, routingText, taskStatusText } from "@ownbot/client-core";
 import { plainMentionText, type ChannelMessage, type ChannelTask } from "@ownbot/contracts";
 import { memo } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import type { Inbox } from "../../lib/inbox/inbox";
 import { Attachments } from "../chat/attachments";
 import { BotMarkdown } from "../content/markdown";

@@ -1,7 +1,8 @@
 import { isConnected, managedProviders, providerStatus } from "@ownbot/client-core";
 import { CLI_APPROVAL_LIMIT, defaultProviderNativeToolMode, NATIVE_TOOL_APPROVAL_NOTICE, OWNBOT_ONLY_UNAVAILABLE_NOTICE, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, supportsOwnBotOnly, type ProviderNativeToolMode, type ProviderCommand, type ProviderSetting } from "@ownbot/contracts";
 import { useLocalSearchParams } from "expo-router";
-import { Alert, Switch, Text, View } from "react-native";
+import { Alert, Switch, View } from "react-native";
+import { Text } from "../shared/text";
 import { useAction } from "../../lib/api/use-action";
 import { useSession } from "../../lib/session/session";
 import { commandProvider, setProviderNativeTools } from "../../lib/settings/api";

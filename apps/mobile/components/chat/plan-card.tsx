@@ -1,5 +1,6 @@
 import { memo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import { planProgress } from "@ownbot/client-core";
 import type { PlanActivity, PlanStepStatus } from "@ownbot/contracts";
 import { Icon, type IconName } from "../shared/icon";

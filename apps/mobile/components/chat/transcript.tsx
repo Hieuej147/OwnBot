@@ -8,7 +8,8 @@ import {
 } from "@ownbot/client-core";
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type ComponentProps, type ReactNode, type Ref } from "react";
-import { AccessibilityInfo, FlatList, Platform, Text, View, type FlatListProps, type LayoutRectangle, type ListRenderItem, type ListViewToken } from "react-native";
+import { AccessibilityInfo, FlatList, Platform, View, type FlatListProps, type LayoutRectangle, type ListRenderItem, type ListViewToken } from "react-native";
+import { Text } from "../shared/text";
 import type { HostRequest } from "../../lib/api/host";
 import { useReducedMotion } from "../../lib/avatar/use-reduced-motion";
 import { createMessageJump } from "../../lib/chat/message-jump";

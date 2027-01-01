@@ -1,7 +1,8 @@
 import { videoEmbedUrl } from "@ownbot/client-core";
 import { a2uiMediaSource, type A2uiRenderNode } from "@ownbot/contracts";
 import { useRef, useState, type ComponentRef } from "react";
-import { Modal, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
+import { Modal, Pressable, ScrollView, View, useWindowDimensions } from "react-native";
+import { Text } from "../shared/text";
 import { Icon } from "../shared/icon";
 import { AvatarView, CatalogBlock, CountdownView, ImageGallery, Media, MediaPlaceholder, PageControls, ProgressRingView, useVisualPages } from "./a2ui-blocks";
 import { ActionButton, FormField, useBoundText, useCustomValue, useSurfaceEvent } from "./a2ui-form";

@@ -1,7 +1,8 @@
 import { isArtifactImage, type Attachment } from "@ownbot/contracts";
 import { shareAsync } from "expo-sharing";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Image, Modal, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Image, Modal, Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import { downloadAttachment } from "../../lib/files/downloads";
 import { useSession } from "../../lib/session/session";
 import { useSessionServices } from "../../lib/session/session-root";

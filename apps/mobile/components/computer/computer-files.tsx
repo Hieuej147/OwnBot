@@ -1,7 +1,8 @@
 import { MOBILE_WORKSPACE_DOWNLOAD_MAX_BYTES, type BotOverview } from "@ownbot/contracts";
 import { shareAsync } from "expo-sharing";
 import { useState } from "react";
-import { RefreshControl, ScrollView, Text } from "react-native";
+import { RefreshControl, ScrollView } from "react-native";
+import { Text } from "../shared/text";
 import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { workspaceFilePath } from "../../lib/computer/api";
 import { useWorkspace } from "../../lib/computer/queries";

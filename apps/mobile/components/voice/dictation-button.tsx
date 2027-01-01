@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import type { useDictation } from "../../lib/voice/use-voice";
 import { Icon } from "../shared/icon";
 

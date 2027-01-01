@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { BarChart, BubbleChart, LineChart, PieChart, type DataSet } from "react-native-gifted-charts";
 import Svg, { Polyline } from "react-native-svg";
 import { useTheme } from "../../lib/appearance/theme";

@@ -1,7 +1,8 @@
 import type { BotOverview } from "@ownbot/contracts";
 import { Redirect, useRouter } from "expo-router";
 import { useEffect, useRef, useState, type ComponentRef } from "react";
-import { AccessibilityInfo, Alert, Platform, Pressable, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Platform, Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import { useLoadingStatus } from "../../lib/appearance/use-loading-status";
 import { useComputer } from "../../lib/computer/queries";
 import { BotScreen } from "../bots/bot-screen";

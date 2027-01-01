@@ -1,6 +1,7 @@
 import type { SecretRequestCard as Request } from "@ownbot/contracts";
 import { useEffect, useRef, useState } from "react";
-import { Text, View, type TextInputInstance } from "react-native";
+import { View, type TextInputInstance } from "react-native";
+import { Text } from "../shared/text";
 import { queryKeys } from "@ownbot/client-core";
 import { useQueryClient } from "@tanstack/react-query";
 import { foregroundRequest } from "../../lib/api/host";

@@ -1,4 +1,5 @@
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import { isExpired } from "../../lib/approvals/answers";
 import { useApprovalInbox, useExpiryClock, useRoutineCompletions, useSecretRequests } from "../../lib/approvals/queries";
 import { Button } from "../shared/button";

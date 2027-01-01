@@ -1,7 +1,8 @@
 import { useAuiState } from "@assistant-ui/react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { latestTaskPlan, taskContinuation, taskHasNewActivity } from "@ownbot/client-core";
 import { TASK_TITLE_LIMIT, ThreadIdSchema, type Task, type TaskActionInput, type TaskDetail } from "@ownbot/contracts";
 import { foregroundRequest } from "../../lib/api/host";

@@ -6,7 +6,8 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuiState } from "@assistant-ui/react-native";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { foregroundRequest } from "../../lib/api/host";
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { readSurface, sendSurfaceAction } from "../../lib/content/surface-api";

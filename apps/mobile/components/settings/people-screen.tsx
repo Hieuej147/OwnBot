@@ -1,6 +1,7 @@
 import { OWNER_PROVIDER_TERMS_VERSION, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, OwnerSubscriptionProviderSchema, type MemberWebVisit, ownerProviderTerms, PROVIDER_NAMES, mayManageHostRole, type OwnerGatewayProvider, type OwnerProviderMode, type OwnerProviderUsage, type Person } from "@ownbot/contracts";
 import { useEffect, useState } from "react";
-import { Alert, Share, Text, View } from "react-native";
+import { Alert, Share, View } from "react-native";
+import { Text } from "../shared/text";
 import { useAction } from "../../lib/api/use-action";
 import { useSession } from "../../lib/session/session";
 import { useAuth } from "../../lib/session/session-root";

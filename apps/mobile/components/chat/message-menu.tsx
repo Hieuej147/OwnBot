@@ -1,6 +1,7 @@
 import { REACTION_EMOJIS, type Reaction, type ReactionEmoji } from "@ownbot/contracts";
 import { createContext, useCallback, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Alert, Pressable, Text, View } from "react-native";
+import { Alert, Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import { setReaction, type ReactionMap } from "../../lib/chat/reactions";
 import { useSession } from "../../lib/session/session";
 import { useReader, useVoiceStatus } from "../../lib/voice/use-voice";

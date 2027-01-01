@@ -1,6 +1,7 @@
 import { taskStatusLabels } from "@ownbot/client-core";
 import type { Task } from "@ownbot/contracts";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 
 export function TaskWaitingStatus({ status, waiting, note, compact }: {
   status: Task["status"];

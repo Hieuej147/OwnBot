@@ -9,7 +9,8 @@ import {
   USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_UI_TREE_TOOL, USER_COMPUTER_WINDOWS_TOOL, UserComputerUiNodesSchema,
 } from "@ownbot/contracts";
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import type { TranscriptViewport } from "../../lib/chat/viewport";
 import { ToolAppCatalog } from "../../lib/chat/tool-app-catalog";
 import { linkedInterrupt, pendingApproval, projectTranscript, type SurfacePart, type TranscriptPart, type TranscriptRow } from "../../lib/chat/transcript-parts";
