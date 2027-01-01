@@ -13,6 +13,8 @@ export const ChangeEventSchema = z.discriminatedUnion("topic", [
   z.object({ topic: z.literal("channel-read"), id: ChannelIdSchema, position: ChannelReadPositionSchema }).strict(),
   // Host invitations were created, revoked or accepted. Sent to the owner and admins.
   z.object({ topic: z.literal("invitations") }).strict(),
+  // A secret request of the actor was opened, answered, cancelled or expired.
+  z.object({ topic: z.literal("vault-requests") }).strict(),
   // The actor's own desktop computers paired, connected, changed state, disconnected or were removed.
   z.object({ topic: z.literal("user-computers") }).strict(),
 ]);

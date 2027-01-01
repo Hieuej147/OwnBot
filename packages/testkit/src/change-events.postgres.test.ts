@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from 
 import { ChangeEventSchema, ChangeNotificationSchema, ChannelHistorySchema, ChannelRecordSchema, CONTEXT_COMPACTED_EVENT, type ChangeEvent } from "@ownbot/contracts";
 import {
   acceptHostInvitation, appendChannelMessage, appendMessages, appendRunBatch, beginRun, botAccessCondition, bots, CHANGE_CHANNEL, changePersonRole, claimRunLease,
-  clearThreadContext, clearUserComputerPresence, createBot, createHostInvitation, createDb, createRun, createThread, enqueueChatMessage, ensureLocalBotInbox, finishRun, hostBotGrants, hostDeviceKeys, pairUserComputer, loadThreadEvents,
+  clearThreadContext, clearUserComputerPresence, createBot, createHostInvitation, createDb, createRun, createThread, enqueueChatMessage, ensureLocalBotInbox, finishRun, hostBotGrants, hostDeviceKeys, insertInterrupt, pairUserComputer, settleInterrupt, transitionRun, loadThreadEvents,
   publishBotChanges, publishChanges, queueBotDelivery, recordEffect, removeUserComputer, revokedAccess, revokeHostInvitation, revokeUserAccess, sessions, setUserComputerState, updateHostAccess, users, type DatabaseHandle,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
@@ -236,6 +236,31 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     managersOnly(await recipientsOf("invitations", async () => {
       expect(await acceptHostInvitation(db, { userId: invitee, sessionId, email: person!.email, code: accepted!.code })).toBe(true);
     }));
+  });
+
+  test("secret requests tell only the requesting user, and plain questions never do", async () => {
+    const db = scratch.handle.db;
+    const owner = await seedActor(db);
+    const bot = await createBot(db, { userId: owner, name: "Vault bot" });
+    const thread = await createThread(db, { userId: owner, botId: bot.id });
+    const scope = { userId: owner, botId: bot.id, threadId: thread.id };
+    const ask = async (secret: boolean) => {
+      const run = await createRun(db, { threadId: thread.id, status: "running" });
+      const anchor = crypto.randomUUID();
+      await appendMessages(db, { userId: owner, threadId: thread.id, parentId: null, createdAt: new Date(), messages: [{ id: anchor, role: "assistant", content: { text: "Waiting" } }] });
+      await transitionRun(db, { threadId: thread.id, runId: run.id, from: ["running"], to: "waiting_input" });
+      return insertInterrupt(db, {
+        ...scope, runId: run.id, kind: "question", reason: "question", toolCallId: null, anchorMessageId: anchor, effectId: null,
+        expiresAt: new Date(Date.now() + 60_000),
+        ...(secret ? { secretPrompt: { name: "sample_key", label: "Sample key", origin: "https://api.example.com", auth: { type: "bearer" as const } } } : {}),
+      });
+    };
+    let request!: Awaited<ReturnType<typeof insertInterrupt>>;
+    expect(await recipientsOf("vault-requests", async () => { request = await ask(true); })).toEqual([owner]);
+    expect(await recipientsOf("vault-requests", () => settleInterrupt(db, { ...scope, interruptId: request.id, to: "cancelled", resolvedByRunId: null }))).toEqual([owner]);
+    let question!: Awaited<ReturnType<typeof insertInterrupt>>;
+    expect(await recipientsOf("vault-requests", async () => { question = await ask(false); })).toEqual([]);
+    expect(await recipientsOf("vault-requests", () => settleInterrupt(db, { ...scope, interruptId: question.id, to: "cancelled", resolvedByRunId: null }))).toEqual([]);
   });
 
   test("user computer changes reach only the computer's owner", async () => {
