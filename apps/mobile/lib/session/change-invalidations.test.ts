@@ -19,6 +19,12 @@ test("chat, group and recovery changes still refetch approvals and vault request
   expect(keys({ topic: "bots" })).toEqual([mobileChatsKey, mobileBotsKey]);
 });
 
+test("a new change feed reads the bots again: their counts may have moved, and a failed read while the host was away clears", () => {
+  expect(keys({ topic: "ready" })).toEqual(expect.arrayContaining([mobileBotsKey]));
+  // Chat catch-up merges the chat list itself on ready.
+  expect(keys({ topic: "ready" })).not.toEqual(expect.arrayContaining([mobileChatsKey]));
+});
+
 test("the safety tick refreshes lists only while the change feed is down", () => {
   expect(keys({ topic: "safety", connected: true })).toEqual([]);
   expect(keys({ topic: "safety", connected: false })).toEqual(expect.arrayContaining([mobileChatsKey, mobileBotsKey, taskKeys.all, ...approvals]));

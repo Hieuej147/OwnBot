@@ -20,7 +20,7 @@ export function changeInvalidations(change: Change): Invalidation[] {
   const keys: Invalidation[] = [];
   if (change.topic === "thread" || change.topic === "ready") keys.push({ queryKey: queryKeys.routineCompletions });
   if (change.topic === "thread" || change.topic === "bots" || change.topic === "safety") keys.push({ queryKey: mobileChatsKey, keepRunning: true });
-  if (change.topic === "bots" || recovery) keys.push({ queryKey: mobileBotsKey, keepRunning: true });
+  if (change.topic === "bots" || change.topic === "ready" || recovery) keys.push({ queryKey: mobileBotsKey, keepRunning: true });
   if (change.topic === "tasks" || recovery) keys.push({ queryKey: taskKeys.all });
   if (change.topic === "channel") keys.push({ queryKey: queryKeys.channels, exact: true }, { queryKey: queryKeys.channel(change.id) });
   else if (change.topic === "ready") keys.push({ queryKey: queryKeys.channels });
