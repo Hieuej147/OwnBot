@@ -154,7 +154,8 @@ export async function providerGatewayLaunch(
   const subscription = mode === "owner_subscription" || mode === "personal_gateway";
   const noProxy = { NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" };
   if (profile === "claude") {
-    return { args: [], env: {
+    // The proxy denies Anthropic hosts here, so WebFetch skips its domain lookup on api.anthropic.com.
+    return { args: ["--settings", JSON.stringify({ skipWebFetchPreflight: true })], env: {
       // A subscription placeholder makes the CLI read the plan usage headers and report its session and
       // weekly limits; with ANTHROPIC_AUTH_TOKEN it treats the account as an API key and ignores them.
       ...noProxy, ANTHROPIC_BASE_URL: relay.url,

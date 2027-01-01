@@ -143,6 +143,22 @@ export function piGatewayBackend(name: string): PiGatewayBackend | undefined {
   return Object.hasOwn(PI_GATEWAY_BACKENDS, name) ? PI_GATEWAY_BACKENDS[name as keyof typeof PI_GATEWAY_BACKENDS] : undefined;
 }
 
+// Fixed relay destinations also inform the supervisor's proxy policy.
+export const ANTHROPIC_GATEWAY_ORIGIN = "https://api.anthropic.com";
+export const OPENAI_GATEWAY_ORIGIN = "https://api.openai.com";
+export const PI_GATEWAY_UPSTREAMS = {
+  anthropic: ANTHROPIC_GATEWAY_ORIGIN,
+  openai: OPENAI_GATEWAY_ORIGIN + "/v1",
+  deepseek: "https://api.deepseek.com/v1",
+  openrouter: "https://openrouter.ai/api/v1",
+  mistral: "https://api.mistral.ai/v1",
+  groq: "https://api.groq.com/openai/v1",
+  cerebras: "https://api.cerebras.ai/v1",
+  xai: "https://api.x.ai/v1",
+  together: "https://api.together.ai/v1",
+  fireworks: "https://api.fireworks.ai/inference/v1",
+} satisfies Record<PiGatewayBackend, string>;
+
 const inceptionModel = (id: string, name: string, contextWindow: number, maxTokens: number) => ({
   id, name, reasoning: true, input: ["text"], contextWindow, maxTokens,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

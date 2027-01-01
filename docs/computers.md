@@ -107,7 +107,7 @@ Linux 5.10 added `nosymfollow`, which blocks traversal through all symlinks on a
 | **Web access** off for a computer outside model gateway mode | The computer uses an internal network and a proxy. Provider hosts required for its session are allowed. Extra hosts must be in both the bot’s allowlist and the operator’s `SANDBOX_EGRESS_ALLOWED_HOSTS` ceiling. |
 | **Web access** on for an owner bot outside model gateway mode | The computer uses a routed bridge for public destinations. The supervisor checks the host firewall before starting it. |
 | **Web access** on for a member’s private bot | The computer stays on its internal bridge. Its proxy reaches public HTTP on port 80 and HTTPS via CONNECT on port 443 through a routed bridge protected by the same host firewall. |
-| Owner bot in model gateway mode | The computer stays on its internal bridge. With **Web access** on, its proxy reaches public HTTP and HTTPS through a firewalled routed bridge. With **Web access** off, that route is available only when the bot has an effective host allowlist, and the proxy enforces that list. |
+| Computer in model gateway mode | The computer stays on its internal bridge. Its proxy uses a firewalled routed bridge for public HTTP and HTTPS when **Web access** is on, or for the bot’s allowlist and public native-tool hosts when it’s off. The proxy denies provider model and sign-in hosts in both modes. An empty effective allowlist leaves the proxy on the internal bridge. |
 
 Owner bots default to Web access on. Private member bots default to off. In **People**, the owner can use **Members may turn on Web access** to apply a default to all members, or open **Access and sessions** to set one member’s permission. Applying the all-members setting replaces individual permissions. A member with permission can use **Web access** in their own bot settings. Revoking permission resets the affected bots to off and stops their running computers.
 
@@ -138,7 +138,7 @@ sudo bash apps/supervisor/scripts/restrict-computer-egress.sh --install
 
 The first command prints the rules. The second applies them and enables the systemd unit for Docker restarts. On a host without systemd, `--apply` applies the rules for the current session. Arrange to reapply them after Docker or firewall restarts. Reapply the rules after upgrades that change bridge names.
 
-If the supervisor reports **Web access requires the host firewall**, verify the rules on the Docker host. You can use the restricted network path with **Web access** off while fixing the firewall. For an owner bot in model gateway mode, this also requires an empty effective allowlist.
+If the supervisor reports **Web access requires the host firewall**, verify the rules on the Docker host. You can use the restricted network path with **Web access** off while fixing the firewall. In model gateway mode, the internal-only path requires an empty allowlist after including public provider hosts.
 
 The supervisor checks the firewall with a short-lived probe container before using a routed bridge for a computer or its proxy. Docker startup and the probe have separate time limits. If the rules are installed but the check fails only some of the time on a busy host, raise the [probe timeouts](configuration.md#configure-the-supervisor).
 

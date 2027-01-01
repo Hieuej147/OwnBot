@@ -15,15 +15,19 @@ import (
 // MaxHosts is the most hosts one bot's policy may allow.
 const MaxHosts = 128
 
-// maxPolicyBytes bounds the policy text: 128 hosts of 253 bytes, quoted, plus the envelope.
+// maxProviderHosts reserves room for supervisor-supplied provider hosts alongside the bot's list.
+const maxProviderHosts = 32
+
+// maxPolicyBytes bounds the policy text, including both lists and the envelope.
 const maxPolicyBytes = 64 * 1024
 
 // Policy is what the supervisor renders for one bot's proxy from validated data only:
-// the access mode, allowed hosts and revision.
+// the access mode, allowed and denied hosts, and revision.
 type Policy struct {
 	Mode         string   `json:"mode"`
 	Revision     int64    `json:"revision"`
 	Hosts        []string `json:"hosts"`
+	DeniedHosts  []string `json:"deniedHosts,omitempty"`
 	RecordVisits bool     `json:"recordVisits,omitempty"`
 }
 
@@ -55,20 +59,31 @@ func ParsePolicy(raw string) (Policy, error) {
 	if policy.Hosts == nil {
 		return policy, errors.New("policy hosts are required")
 	}
-	if len(policy.Hosts) > MaxHosts {
-		return policy, fmt.Errorf("policy allows more than %d hosts", MaxHosts)
+	allowedLimit := MaxHosts
+	if len(policy.DeniedHosts) > 0 {
+		allowedLimit += maxProviderHosts
 	}
-	seen := make(map[string]bool, len(policy.Hosts))
-	for index, host := range policy.Hosts {
+	if err := validateHosts("allowed", policy.Hosts, allowedLimit); err != nil {
+		return policy, err
+	}
+	return policy, validateHosts("denied", policy.DeniedHosts, maxProviderHosts)
+}
+
+func validateHosts(kind string, hosts []string, limit int) error {
+	if len(hosts) > limit {
+		return fmt.Errorf("policy contains more than %d %s hosts", limit, kind)
+	}
+	seen := make(map[string]bool, len(hosts))
+	for index, host := range hosts {
 		if problem := HostProblem(host); problem != "" {
-			return policy, fmt.Errorf("policy host %d refused: %s", index, problem)
+			return fmt.Errorf("policy %s host %d refused: %s", kind, index, problem)
 		}
 		if seen[host] {
-			return policy, fmt.Errorf("policy host %d is a duplicate", index)
+			return fmt.Errorf("policy %s host %d is a duplicate", kind, index)
 		}
 		seen[host] = true
 	}
-	return policy, nil
+	return nil
 }
 
 // HostProblem says why `host` is not an exact, canonical host name, or "" when it is one. Same

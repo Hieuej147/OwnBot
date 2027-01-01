@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
-import { openSync } from "node:fs";
+import { chmodSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
@@ -41,7 +43,7 @@ const fixture = `
     }));
     process.stdin.pipe(process.stdout);
   }
-  if (process.argv[1] === "escape") {
+  if (process.argv.includes("escape")) {
     const server = spawn(process.execPath, ["-e",
       'const http = require("node:http"); const server = http.createServer((_, res) => res.end("still serving")); server.listen(0, "127.0.0.1", () => { process.send(server.address().port); process.disconnect(); });'
     ], { detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
@@ -57,6 +59,12 @@ test.each(["exit", "cancel"])("a CLI %s leaves its background server and compute
   const fixturePids = new Set<number>();
   const sockets = new Set<Duplex>();
   const strays = () => readProcesses().filter(({ pid, state }) => fixturePids.has(pid) && state !== "Z").map(({ pid }) => pid);
+  // An executable file like the real CLI, so gateway launch flags placed before the session arguments reach it.
+  const fixtureDir = mkdtempSync(join(tmpdir(), "ownbot-cli-fixture-"));
+  onTestFinished(() => rmSync(fixtureDir, { recursive: true, force: true }));
+  const cli = join(fixtureDir, "claude");
+  writeFileSync(cli, `#!${process.execPath}\n${fixture}`);
+  chmodSync(cli, 0o755);
   const server = createComputerServer({
     token, sessionCapacity: 2, strays,
     health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
@@ -70,7 +78,7 @@ test.each(["exit", "cancel"])("a CLI %s leaves its background server and compute
       writeRaw: async () => ({ bytes: 0 }),
     },
     retire, agent: { catalog: new Map([["claude", {
-      command: process.execPath, args: ["-e", fixture], env: { HOME: "/opt/ownbot/provider-home" }, modelGateway: true,
+      command: cli, args: [], env: { HOME: "/opt/ownbot/provider-home" }, modelGateway: true,
     }]]) },
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

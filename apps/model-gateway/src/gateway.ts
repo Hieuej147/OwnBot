@@ -2,7 +2,7 @@ import { createServer as createTlsServer, type ServerOptions as TlsServerOptions
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { GATEWAY_SIGN_IN_BODY_MAX_BYTES, GatewaySignInCommandSchema, ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, COPILOT_GATEWAY_MODEL, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, modelResponseHeaders, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, PersonalGatewayProviderSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
+import { ANTHROPIC_GATEWAY_ORIGIN, OPENAI_GATEWAY_ORIGIN, PI_GATEWAY_UPSTREAMS, GATEWAY_SIGN_IN_BODY_MAX_BYTES, GatewaySignInCommandSchema, ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, COPILOT_GATEWAY_MODEL, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, modelResponseHeaders, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, PersonalGatewayProviderSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { verifyModelCapability, verifyModelGatewayServiceToken, verifyPersonalCatalogCapability } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
@@ -10,30 +10,15 @@ import { kimiOAuth, type ownerCredentials, type personalCredentials } from "./cr
 import type { createGatewaySignIn } from "./gateway-sign-in.ts";
 
 type Credentials = ReturnType<typeof ownerCredentials>;
-const anthro = "https://api.anthropic.com";
 const chatgpt = "https://chatgpt.com";
-const openai = "https://api.openai.com";
 const gemini = "https://generativelanguage.googleapis.com";
 const GEMINI_MODELS_PATH = "/v1beta/models";
 
-const PI_UPSTREAMS = {
-  anthropic: anthro,
-  openai: openai + "/v1",
-  deepseek: "https://api.deepseek.com/v1",
-  openrouter: "https://openrouter.ai/api/v1",
-  mistral: "https://api.mistral.ai/v1",
-  groq: "https://api.groq.com/openai/v1",
-  cerebras: "https://api.cerebras.ai/v1",
-  xai: "https://api.x.ai/v1",
-  together: "https://api.together.ai/v1",
-  fireworks: "https://api.fireworks.ai/inference/v1",
-} satisfies Record<PiGatewayBackend, string>;
-
-export const MISTRAL_MODELS_URL = PI_UPSTREAMS.mistral + "/models";
+export const MISTRAL_MODELS_URL = PI_GATEWAY_UPSTREAMS.mistral + "/models";
 
 const OWNER_CHAT_UPSTREAMS = {
   kimi: "https://api.kimi.com/coding/v1",
-  mistral: PI_UPSTREAMS.mistral,
+  mistral: PI_GATEWAY_UPSTREAMS.mistral,
 };
 
 const FIXED_CATALOG_MODELS = {
@@ -73,15 +58,15 @@ export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGateway
   if (mode === "owner_api_key" && !OwnerGatewayProviderSchema.safeParse(provider).success) return;
   if (provider === "antigravity") return geminiRoute(method, pathname, query);
   if (provider === "copilot") {
-    if ((method === "POST" && path === "/v1/responses") || (method === "GET" && path === "/v1/models")) return new URL(path, openai);
+    if ((method === "POST" && path === "/v1/responses") || (method === "GET" && path === "/v1/models")) return new URL(path, OPENAI_GATEWAY_ORIGIN);
     return;
   }
   let origin: string;
   if (provider === "claude" || (provider === "pi" && piBackend === "anthropic")) {
-    if (mode === "shared" && method === "GET" && pathname === "/v1/models" && !query.size) return new URL(pathname, anthro);
+    if (mode === "shared" && method === "GET" && pathname === "/v1/models" && !query.size) return new URL(pathname, ANTHROPIC_GATEWAY_ORIGIN);
     if (method !== "POST" || !["/v1/messages", "/v1/messages/count_tokens"].includes(pathname)) return;
     if ([...query].some(([name, value]) => name !== "beta" || value !== "true")) return;
-    origin = anthro;
+    origin = ANTHROPIC_GATEWAY_ORIGIN;
   } else if (provider === "codex" && usesSubscription(mode)) {
     if (!(method === "POST" && pathname === "/backend-api/codex/responses") &&
         !(method === "GET" && ["/backend-api/wham/accounts/check", "/backend-api/wham/settings/user", "/backend-api/codex/models"].includes(pathname))) return;
@@ -90,7 +75,7 @@ export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGateway
   } else if (provider === "codex") {
     if (!(method === "POST" && pathname === "/v1/responses") && !(method === "GET" && pathname === "/v1/models")) return;
     if (query.size) return;
-    origin = openai;
+    origin = OPENAI_GATEWAY_ORIGIN;
   } else if (provider === "kimi" || provider === "mistral") {
     if (mode === "shared" || method !== "POST" || path !== "/v1/chat/completions") return;
     return new URL(OWNER_CHAT_UPSTREAMS[provider] + "/chat/completions");
@@ -106,10 +91,10 @@ export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGateway
       if (messages) return new URL("https://opencode.ai/inference/go/anthropic/v1/messages");
       return;
     }
-    const base = provider === "pi" ? piBackend && PI_UPSTREAMS[piBackend]
+    const base = provider === "pi" ? piBackend && PI_GATEWAY_UPSTREAMS[piBackend]
       : provider === "inception" ? "https://api.inceptionlabs.ai/v1"
-      : provider === "deepseek" ? PI_UPSTREAMS.deepseek
-      : PI_UPSTREAMS.openrouter;
+      : provider === "deepseek" ? PI_GATEWAY_UPSTREAMS.deepseek
+      : PI_GATEWAY_UPSTREAMS.openrouter;
     if (base && (catalog || chat || (responses && (provider === "openrouter" || piBackend === "openai" || piBackend === "openrouter")))) {
       return new URL(base + pathname.slice("/v1".length));
     }

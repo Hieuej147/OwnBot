@@ -5,7 +5,7 @@ import { authorityPayload, COMPUTER_SESSIONS_HEADER, type ComputerHealth, Comput
 import { computerOwnerKey } from "../../../packages/contracts/src/sandbox-supervisor.node.ts";
 import { attachDesktop, desktopAttached, desktopCloseKey, startDesktop, type DesktopAttach, type DesktopProbe } from "./desktop-start.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
-import { inspectProviderRelease, providerVolumeLabels, providerVolumeNames, supportsModelGatewayComputer, supportsTeamLogin } from "./provider-lock.ts";
+import { inspectProviderRelease, modelGatewayDeniedHosts, providerVolumeLabels, providerVolumeNames, supportsModelGatewayComputer, supportsTeamLogin } from "./provider-lock.ts";
 import { ProviderConfigError } from "./provider-config.ts";
 import type { ProviderRuntimeCatalog } from "./provider-runtime-catalog.ts";
 import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
@@ -303,10 +303,6 @@ export function createComputerService(options: {
     const modelGateway = request.modelGateway === true || Boolean(protectRuntime && runningGateway && !request.profile);
     const webAccess = !modelGateway && !memberWeb && request.egress.mode === "open";
     const gatewayOwner = modelGateway && !memberUserId && !request.memberComputer && !request.sharedWorkspace && !team;
-    const gatewayOwnerWeb = modelGateway && !memberUserId && !request.memberComputer && !request.sharedWorkspace &&
-      (request.egress.mode === "open" || request.egress.hosts.length > 0);
-    const firewalledProxy = memberWeb || gatewayOwnerWeb;
-    const proxyOutbound = firewalledProxy || (!webAccess && !modelGateway);
     if (protectRuntime && running && (
       runningGateway !== modelGateway ||
       running.labels[LABEL.memberRuntime] !== memberRuntime ||
@@ -383,6 +379,17 @@ export function createComputerService(options: {
       await cleanSnapshotVolumes(request.ownerKey, botId);
       throw new SupervisorError("egress_firewall_required");
     }
+    // Keep the bot's policy and add the provider hosts needed by the CLI. Gateway sessions can
+    // reach public tool hosts directly and use the relay for model traffic.
+    const deniedHosts = release && modelGateway ? modelGatewayDeniedHosts(release) : [];
+    const providerHosts = modelGateway ? release?.publicHosts : release?.hosts;
+    const hosts = request.egress.mode === "open" ? []
+      : providerHosts ? [...new Set([...request.egress.hosts, ...providerHosts])]
+        .filter((host) => !deniedHosts.includes(host)).sort() : request.egress.hosts;
+    const egress = { ...request.egress, hosts, deniedHosts };
+    const gatewayProxyOutbound = modelGateway && (egress.mode === "open" || hosts.length > 0);
+    const firewalledProxy = memberWeb || gatewayProxyOutbound;
+    const proxyOutbound = firewalledProxy || (!webAccess && !modelGateway);
     const outboundLabels = ownerLabels(config, request.ownerKey, botId, "outbound");
     let detachedProxy = false;
     if (!proxyOutbound) {
@@ -395,7 +402,7 @@ export function createComputerService(options: {
         await engine.removeNetwork(names.outbound);
       }
     } else {
-      // Member and model gateway computers stay internal. Only their validating proxy uses the firewalled routed bridge.
+      // A member with Web access or an online gateway computer reaches the firewalled routed bridge through its proxy.
       const outboundBridge = firewalledProxy ? names.routedBridge : names.outboundBridge;
       await ensureNetwork(names.outbound, outboundLabels, false, outboundBridge, removeAttached);
       if (firewalledProxy && !(await engine.verifyWebAccessFirewall(names.outbound, outboundBridge, config.image).catch(() => false))) {
@@ -406,12 +413,7 @@ export function createComputerService(options: {
       }
     }
 
-    // The proxy first: kept only when it is this generation's, enforces this exact policy and runs.
-    // An agent computer also reaches its provider's own hosts, whatever the bot's policy. Through the
-    // model gateway it needs none: its CLI holds only placeholder credentials and talks over the relay.
-    const egress = webAccess || memberWeb ? { ...request.egress, hosts: [] }
-      : release && !modelGateway ? { ...request.egress, hosts: [...new Set([...request.egress.hosts, ...release.hosts])].sort() }
-      : modelGateway && memberUserId ? { ...request.egress, hosts: [] } : request.egress;
+    // Keep the proxy only when it is running, belongs to this generation and enforces the current policy.
     const proxy = proxySpec(config, request.ownerKey, botId, request.generation, egress, names, memberRuntime);
     const currentProxy = replaced || detachedProxy ? null : existingProxy;
     const key = `${request.ownerKey}:${botId}`;
@@ -431,7 +433,7 @@ export function createComputerService(options: {
       (proxyOutbound || Object.keys(currentProxy.networks).every((name) => name === names.network)) &&
       currentProxy.labels[LABEL.generation] === String(request.generation) &&
       ((!memberUserId && !modelGateway && staleEgress) || currentProxy.labels[LABEL.egress] === proxy.policyHash);
-    if (gatewayOwnerWeb && proxyKept && !currentProxy.networks[names.outbound]) {
+    if (gatewayProxyOutbound && proxyKept && !currentProxy.networks[names.outbound]) {
       // Existing gateway proxies can gain the verified route without changing their policy or internal address.
       await engine.connectNetwork(names.outbound, names.proxy);
     }
