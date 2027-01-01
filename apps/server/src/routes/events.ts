@@ -7,6 +7,8 @@ import { trackSseConnection } from "@ownbot/runner/metrics/sse-metrics.ts";
 import type { createChangeFeed } from "../services/change-feed.ts";
 
 const PING_MS = 15_000;
+/** A ping carries nothing, so idle streams recheck the credential on every fourth one (once a minute). */
+const PING_CHECK_EVERY = 4;
 const MAX_PENDING_CHANGES = 128;
 
 export function eventRoutes(feed: ReturnType<typeof createChangeFeed>, store: LimitStore): Hono {
@@ -33,6 +35,8 @@ export function eventRoutes(feed: ReturnType<typeof createChangeFeed>, store: Li
       const pending = new Set<string>();
       let ready = true;
       let ping = false;
+      let pings = 0;
+      let pingCheckDue = false;
       let wake: (() => void) | undefined;
       let checking: Promise<boolean> | undefined;
       const authorize = () => checking ??= (async () => {
@@ -55,8 +59,13 @@ export function eventRoutes(feed: ReturnType<typeof createChangeFeed>, store: Li
       });
       const timer = setInterval(() => {
         ping = true;
+        if (++pings % PING_CHECK_EVERY === 0) pingCheckDue = true;
         if (wake) wake();
-        else void authorize(); // Also check credentials when a slow reader blocks a write.
+        else if (pingCheckDue) {
+          // Also check credentials when a slow reader blocks a write.
+          pingCheckDue = false;
+          void authorize();
+        }
       }, PING_MS);
       function cleanup() {
         clearInterval(timer);
@@ -74,16 +83,19 @@ export function eventRoutes(feed: ReturnType<typeof createChangeFeed>, store: Li
             wake = undefined;
             continue;
           }
-          if (!await authorize()) break;
           ping = false;
-          if (ready) {
+          if (ready || pending.size > 0) {
+            // Every change queued before this check is covered by it; later ones wait for the next check.
+            if (!await authorize()) break;
+            const frames = [...(ready ? [{ event: "ready", data: "" }] : []), ...[...pending].map((data) => ({ event: "changed", data }))];
             ready = false;
-            await stream.writeSSE({ event: "ready", data: "" });
-          } else if (pending.size > 0) {
-            const data = pending.values().next().value!;
-            pending.delete(data);
-            await stream.writeSSE({ event: "changed", data });
+            pending.clear();
+            for (const frame of frames) await stream.writeSSE(frame);
           } else {
+            if (pingCheckDue) {
+              pingCheckDue = false;
+              if (!await authorize()) break;
+            }
             await stream.writeSSE({ event: "ping", data: "" });
           }
         }
