@@ -237,7 +237,8 @@ export async function authorizeOwnerProviderRun(db: Db, scope: OwnerProviderRunS
           where ${runs.id} = ${scope.runId} and ${runs.threadId} = ${scope.threadId})`,
       )).for("share");
       if (!ownerId || !enabled || !await hasSharedCliAccess(tx, scope, scope.provider)) return false;
-    } else if (!ownerProvider.success || (!own && (!grant || grant.mode !== scope.mode || run.createdAt < grant.grantedAt))) return false;
+    } else if ((scope.mode !== "owner_api_key" && !ownerProvider.success) ||
+      (!own && (!grant || grant.mode !== scope.mode || run.createdAt < grant.grantedAt))) return false;
     const revision = grant?.revision ?? null;
     const prior = await reservation(tx, scope);
     if (prior) return prior.provider === scope.provider && prior.mode === scope.mode && (!shared || prior.ownerId === ownerId) &&

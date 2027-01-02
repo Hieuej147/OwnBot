@@ -221,3 +221,28 @@ test("the CLI receives the plan usage headers of a model reply so it can report 
     relay.close();
   }
 });
+
+for (const mode of ["personal_gateway", "owner_api_key"] as const) {
+  test.each(["pi", "deepseek", "openrouter", "inception", "opencode", "copilot", "antigravity"] as const)(
+    `%s uses the Team key relay configuration in ${mode} mode`, async (profile) => {
+      const home = await mkdtemp(join(tmpdir(), "ownbot-key-relay-test-"));
+      const config = { piBackend: profile === "pi" ? "anthropic" as const : undefined };
+      try {
+        const shared = await providerGatewayLaunch(profile, "shared", home, relay, config);
+        try {
+          const launch = await providerGatewayLaunch(profile, mode, home, relay, config);
+          try {
+            expect(launch.args).toEqual(shared.args);
+            const { PI_CODING_AGENT_DIR: directory, ...env } = launch.env;
+            const { PI_CODING_AGENT_DIR: sharedDirectory, ...sharedEnv } = shared.env;
+            expect(env).toEqual(sharedEnv);
+            if (directory && sharedDirectory) {
+              expect(await readFile(join(directory, "models.json"), "utf8"))
+                .toBe(await readFile(join(sharedDirectory, "models.json"), "utf8"));
+            }
+          } finally { await launch.cleanup?.(); }
+        } finally { await shared.cleanup?.(); }
+      } finally { await rm(home, { recursive: true, force: true }); }
+    },
+  );
+}

@@ -1,14 +1,14 @@
 import { randomUUID, webcrypto } from "node:crypto";
 import {
-  CLAUDE_SETUP_TOKEN_MAX_LENGTH, CODEX_DEVICE_VERIFICATION_URL, MISTRAL_API_KEY_MAX_LENGTH, PersonalGatewayProviderSchema, gatewaySignInAnswerContext,
+  CLAUDE_SETUP_TOKEN_MAX_LENGTH, CODEX_DEVICE_VERIFICATION_URL, GATEWAY_API_KEY_MAX_LENGTH, PersonalGatewayProviderSchema, gatewaySignInAnswerContext,
   type GatewaySignInAnswer, type GatewaySignInCommand, type GatewaySignInResult,
   type GatewaySignInStatusResult, type PersonalGatewayProvider,
 } from "@ownbot/contracts";
 import type { GatewaySignInFlowData as Flow } from "@ownbot/db";
 import type { createAccountStore } from "./account-store.ts";
 import { CODEX_DEVICE_TTL_MS, pollCodexDeviceLogin, startCodexDeviceLogin } from "./codex-device-login.ts";
-import { credentialField, personalKimiDeviceId } from "./credentials.ts";
-import { inferenceHeaders, MISTRAL_MODELS_URL, upstreamRoute } from "./gateway.ts";
+import { apiKeyCredential, personalKimiDeviceId } from "./credentials.ts";
+import { gatewayCatalogPath, inferenceHeaders, upstreamRoute } from "./gateway.ts";
 import { KIMI_DEVICE_TTL_MS, pollKimiDeviceLogin, startKimiDeviceLogin } from "./kimi-device-login.ts";
 
 type Account = { userId: string; provider: PersonalGatewayProvider };
@@ -23,9 +23,11 @@ type Reply =
   | { status: 204 | 404 | 409 | 502 };
 
 const PASTE_TTL_MS = 10 * 60_000;
-const signInKind = {
-  codex: "device", kimi: "device", claude: "claude_setup_token", mistral: "mistral_api_key",
-} satisfies Record<PersonalGatewayProvider, Flow["kind"]>;
+function signInKind(provider: PersonalGatewayProvider): Flow["kind"] {
+  if (provider === "codex" || provider === "kimi") return "device";
+  if (provider === "claude") return "claude_setup_token";
+  return provider === "mistral" ? "mistral_api_key" : "api_key";
+}
 const LEASE_MS = 30_000;
 
 export function createGatewaySignIn(
@@ -70,7 +72,7 @@ export function createGatewaySignIn(
     } };
   }
 
-  async function validateAnswer(flow: Flow, answer: GatewaySignInAnswer, signal: AbortSignal) {
+  async function validateAnswer(provider: PersonalGatewayProvider, flow: Flow, answer: GatewaySignInAnswer, signal: AbortSignal) {
     const shared = await store.signInKey();
     if (shared.id !== flow.keyId) return;
     const key = await webcrypto.subtle.unwrapKey("raw", Uint8Array.from(Buffer.from(answer.wrappedKey, "base64")), shared.privateKey,
@@ -83,11 +85,17 @@ export function createGatewaySignIn(
       const access = plaintext.toString("utf8");
       const validationSignal = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
       let response: Response;
-      if (flow.kind === "mistral_api_key") {
-        if (access.length > MISTRAL_API_KEY_MAX_LENGTH || !credentialField(access)) return;
-        response = await fetchUpstream(MISTRAL_MODELS_URL, {
+      if (flow.kind === "mistral_api_key" || flow.kind === "api_key") {
+        if (access.length > GATEWAY_API_KEY_MAX_LENGTH) return;
+        const key = apiKeyCredential(provider, access);
+        if (!key) return;
+        const mode = "personal_gateway";
+        const path = gatewayCatalogPath(provider, mode);
+        const endpoint = upstreamRoute(provider, mode, "GET", path, key.piBackend);
+        if (!endpoint) return;
+        response = await fetchUpstream(endpoint, {
           method: "GET", redirect: "error", cache: "no-store", signal: validationSignal,
-          headers: inferenceHeaders("mistral", { mode: "personal_gateway", access }, { accept: "application/json" }),
+          headers: inferenceHeaders(provider, { mode, ...key }, { accept: "application/json" }, path),
         });
       } else {
         if (access.length > CLAUDE_SETUP_TOKEN_MAX_LENGTH || !/^sk-ant-oat01-[a-z0-9_-]+$/i.test(access)) return;
@@ -129,7 +137,7 @@ export function createGatewaySignIn(
       if ((!current || current.status === "ready") && !await allowStart()) return { conflict: true } as const;
       const flow: Flow = {
         id: randomUUID(), session, generation: metadata.generation,
-        kind: signInKind[account.provider], status: "starting",
+        kind: signInKind(account.provider), status: "starting",
         expiresAt: time + (account.provider === "codex" ? CODEX_DEVICE_TTL_MS
           : account.provider === "kimi" ? KIMI_DEVICE_TTL_MS : PASTE_TTL_MS),
         intervalMs: null, nextPollAt: null, deviceSecret: null, keyId: null,
@@ -260,7 +268,7 @@ export function createGatewaySignIn(
     try {
       let credential: Buffer | undefined;
       if (command.action === "answer") {
-        credential = await validateAnswer(flow, command.answer, signal);
+        credential = await validateAnswer(provider, flow, command.answer, signal);
       } else {
         const challenge = device(account, flow);
         const polled = account.provider === "kimi"

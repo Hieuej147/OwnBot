@@ -167,7 +167,7 @@ export async function providerGatewayLaunch(
     if (mode === "owner_subscription") throw new Error("Invalid model relay profile");
     if (profile === "copilot") {
       return { args: ["--disable-builtin-mcps"], env: {
-        ...noProxy, COPILOT_OFFLINE: "true", COPILOT_PROVIDER_TYPE: "openai", COPILOT_PROVIDER_WIRE_API: "responses",
+        ...noProxy, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false", COPILOT_PROVIDER_TYPE: "openai", COPILOT_PROVIDER_WIRE_API: "responses",
         COPILOT_PROVIDER_BASE_URL: relay.url + "/v1", COPILOT_PROVIDER_API_KEY: relay.nonce, COPILOT_MODEL: config.model ?? COPILOT_GATEWAY_MODEL,
       } };
     }
@@ -176,12 +176,12 @@ export async function providerGatewayLaunch(
     // ACP selects the Gemini API credential from this profile, using the key from its environment.
     await writeHomeFile(directory, "settings.json", JSON.stringify({ modelProvider: "gemini", auth: { type: "gemini-api-key" } }));
     return { args: [], env: {
-      ...noProxy, GEMINI_API_KEY: relay.nonce, GOOGLE_GEMINI_BASE_URL: relay.url,
+      ...noProxy, GEMINI_API_KEY: relay.nonce, GOOGLE_GEMINI_BASE_URL: relay.url, AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     } };
   }
   if (profile === "mistral" && mode !== "shared") {
     return { args: [], env: {
-      ...noProxy, MISTRAL_API_KEY: relay.nonce,
+      ...noProxy, MISTRAL_API_KEY: relay.nonce, VIBE_ENABLE_TELEMETRY: "0",
       // Vibe offers only the models its config defines; the built-in alias keeps its own API model name.
       VIBE_ACTIVE_MODEL: config.model ?? MISTRAL_GATEWAY_MODEL,
       ...(config.model && config.model !== MISTRAL_GATEWAY_MODEL
@@ -219,10 +219,10 @@ export async function providerGatewayLaunch(
       "",
     ].join("\n"));
     return { args: [], env: {
-      ...noProxy, KIMI_SHARE_DIR: directory, KIMI_BASE_URL: relay.url + "/v1", KIMI_API_KEY: relay.nonce,
+      ...noProxy, KIMI_CLI_NO_AUTO_UPDATE: "1", KIMI_DISABLE_TELEMETRY: "1", KIMI_SHARE_DIR: directory, KIMI_BASE_URL: relay.url + "/v1", KIMI_API_KEY: relay.nonce,
     } };
   }
-  if (profile !== "codex" && mode !== "shared") throw new Error("Invalid model relay profile");
+  if (profile !== "codex" && mode === "owner_subscription") throw new Error("Invalid model relay profile");
   if (profile === "opencode") {
     const managed = JSON.parse(config.opencode ?? "{}");
     return { args: [], env: {
@@ -256,7 +256,9 @@ export async function providerGatewayLaunch(
           ...(provider === "inception" ? { api: "openai-completions", models: INCEPTION_MODELS } : {}),
         },
       } }));
-      return { args: [], env: { ...noProxy, PI_CODING_AGENT_DIR: directory }, cleanup };
+      return { args: [], env: {
+        ...noProxy, PI_CODING_AGENT_DIR: directory, PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", PI_OFFLINE: "1",
+      }, cleanup };
     } catch (error) {
       await cleanup();
       throw error;

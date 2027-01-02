@@ -117,7 +117,20 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
     };
   }
 
+  async function gatewayModels(userId: string, provider: ProviderId) {
+    const deployment = modelGatewayDeployment();
+    const personal = PersonalGatewayProviderSchema.safeParse(provider);
+    if (deployment === undefined || !personal.success) return;
+    const selected = await getPersonalGatewaySelection(db, { userId, provider }, deployment);
+    if (!selected) return;
+    if (!selected.ready) throw unavailable();
+    const models = await listPersonalGatewayCatalog({ userId, provider: personal.data, credentialRevision: selected.revision }).catch(() => undefined);
+    if (!models) throw unavailable();
+    return models;
+  }
+
   return {
+    gatewayModels,
     available: () => executor.available().catch((): ProviderId[] => []),
     async status(userId: string, provider: ProviderId) {
       const scope = { userId, provider };
@@ -128,17 +141,8 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
     },
     async models(userId: string, provider: ProviderId, owner = false) {
       const scope = { userId, provider };
-      const deployment = modelGatewayDeployment();
-      const personal = PersonalGatewayProviderSchema.safeParse(provider);
-      if (deployment !== undefined && personal.success) {
-        const selected = await getPersonalGatewaySelection(db, scope, deployment);
-        if (selected) {
-          if (!selected.ready) throw unavailable();
-          const models = await listPersonalGatewayCatalog({ userId, provider: personal.data, credentialRevision: selected.revision }).catch(() => undefined);
-          if (!models) throw unavailable();
-          return models;
-        }
-      }
+      const gateway = await gatewayModels(userId, provider);
+      if (gateway) return gateway;
       if (owner) throw hidden();
       const account = await getProviderAccount(db, scope);
       if (account?.state !== "ready") {

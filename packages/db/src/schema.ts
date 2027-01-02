@@ -176,7 +176,7 @@ export const gatewaySignInFlows = pgTable("gateway_sign_in_flows", {
   provider: text("provider", { enum: PersonalGatewayProviderSchema.options }).notNull(),
   id: uuid("id").notNull().unique(),
   session: text("session").notNull(),
-  kind: text("kind", { enum: ["device", "claude_setup_token", "mistral_api_key"] }).notNull(),
+  kind: text("kind", { enum: ["device", "claude_setup_token", "mistral_api_key", "api_key"] }).notNull(),
   status: text("status", { enum: ["starting", "connecting", "answered", "ready"] }).notNull(),
   generation: integer("generation").notNull(),
   expiresAt: bigint("expires_at", { mode: "number" }).notNull(),

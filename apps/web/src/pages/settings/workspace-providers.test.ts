@@ -121,3 +121,14 @@ test("the Vibe panel asks for an API key in a password field", () => {
   expect(html).toContain("Connect Vibe");
   expect(html).not.toContain("Zml4dHVyZQ==");
 });
+
+test("the same gateway key form accepts a named Pi key", () => {
+  const html = renderToStaticMarkup(createElement(GatewaySignInPanel, {
+    flow: { id: crypto.randomUUID(), state: "connecting", expiresAt: Date.now() + 1000,
+      challenge: { kind: "api_key", publicKey: "Zml4dHVyZQ==" }, nonce: "a".repeat(64) },
+    provider: "pi", pending: false, submit: () => {},
+  }));
+  expect(html).toContain("NAME=value");
+  expect(html).toContain('type="password"');
+  expect(html).toContain("Connect Pi");
+});

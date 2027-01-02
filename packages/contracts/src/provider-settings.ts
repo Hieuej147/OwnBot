@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CliSignInUnavailableReasonSchema, ProviderIdSchema, ProviderNativeToolModeSchema } from "./providers.ts";
+import { CliSignInUnavailableReasonSchema, GatewaySignInAvailabilitySchema, ProviderIdSchema, ProviderNativeToolModeSchema } from "./providers.ts";
 import { ThinkingLevelSchema } from "./schedules.ts";
 
 const loginUrl = z.string().max(2048).refine((value) => {
@@ -48,6 +48,7 @@ export const ProviderSettingSchema = z.object({
   }).strict().optional(),
   usage: ProviderUsageWindowsSchema.optional(),
   login: ProviderLoginSchema.optional(),
+  gatewaySignIn: GatewaySignInAvailabilitySchema.optional(),
   signInUnavailableReason: CliSignInUnavailableReasonSchema.optional(),
   acceptsKey: z.boolean(),
   /** Usable without signing in (OpenCode's free models); a key is then optional. */

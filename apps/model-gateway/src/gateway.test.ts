@@ -571,3 +571,16 @@ test("Antigravity lists Gemini generation models with the host key and Gemini mo
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("Vibe's built-in alias counts toward the 1000-row catalog limit", async () => {
+  const credential = { mode: "owner_api_key", access: "fixture-access-token", revision: crypto.randomUUID() };
+  const result = await catalogThrough("mistral", credential, async () => Response.json({
+    data: Array.from({ length: 1100 }, (_, index) => ({
+      id: "fixture-model-" + index, capabilities: { completion_chat: true, function_calling: true },
+    })),
+  }));
+  expect(result.status).toBe(200);
+  const { models } = JSON.parse(result.text);
+  expect(models).toHaveLength(1000);
+  expect(models[0].id).toBe("mistral-medium-3.5");
+});

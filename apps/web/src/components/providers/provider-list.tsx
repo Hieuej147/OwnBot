@@ -28,7 +28,8 @@ export function ProviderList({ providers }: { providers: readonly ProviderSettin
   const term = search.trim().toLowerCase();
   const matches = providers.filter((setting) => [PROVIDER_NAMES[setting.id], providerStatus(setting)]
     .some((text) => text.toLowerCase().includes(term)));
-  const isInUse = ({ status }: ProviderSetting) => status === "ready" || status === "rate_limited" || status === "connecting";
+  const isInUse = ({ status, gatewaySignIn }: ProviderSetting) => status === "ready" || status === "rate_limited" || status === "connecting" ||
+    gatewaySignIn?.state === "ready" || gatewaySignIn?.state === "connecting";
   const connected = matches.filter(isInUse);
   const other = matches.filter((setting) => !isInUse(setting));
 

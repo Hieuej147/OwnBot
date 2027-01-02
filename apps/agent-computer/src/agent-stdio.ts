@@ -173,7 +173,7 @@ export async function serveAgentStdio(socket: Duplex, options: AgentStdioOptions
     if (!options.checkAuthority(authority, signature)) { finish(socket, { type: "error", code: "authority_refused" }); return; }
     const executable = options.catalog.get(profile);
     if (!executable || Boolean(executable.modelGateway) !== Boolean(modelGateway) ||
-      Boolean(piBackend) !== (profile === "pi" && modelGateway === "shared") ||
+      Boolean(piBackend) !== (profile === "pi" && Boolean(modelGateway)) ||
       (gatewayModel && (!modelGateway || !GatewayModelLaunchProviderSchema.safeParse(profile).success))) { finish(socket, { type: "error", code: "unknown_profile" }); return; }
     const fd = options.workspace.openDirectory(cwd ?? ".");
     try {
