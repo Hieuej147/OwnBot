@@ -12,6 +12,9 @@ import { seedBot } from "@ownbot/db/test-seed";
  */
 
 const enabled = process.env.VERIFY_DATABASE === "1";
+// These races pause one request inside its transaction while another runs. With one connection per
+// pool the second request waits for the first, so the race cannot happen (pnpm test:postgres:single-connection).
+const oneConnection = process.env.DB_POOL_MAX === "1";
 
 /** The read of a thread by its id alone (getThreadById), whatever handle runs it. */
 const isThreadByIdRead = (sql: string) => /from "threads" where "threads"\."id" = \$1 limit/.test(sql);
@@ -154,7 +157,7 @@ describe.skipIf(!enabled)("one running run per thread (route, Postgres)", () => 
     expect(rows.map((row) => row.userId)).toEqual([userId]);
   });
 
-  test("the actor's first run creates the thread between the two reads of another first run: that one gets 409, not 404", async () => {
+  test.skipIf(oneConnection)("the actor's first run creates the thread between the two reads of another first run: that one gets 409, not 404", async () => {
     const bot = await seedBot(harness.db, { userId });
     const threadId = crypto.randomUUID();
     let open!: () => void;
@@ -193,7 +196,7 @@ describe.skipIf(!enabled)("one running run per thread (route, Postgres)", () => 
     }
   });
 
-  test("two users' first runs at once on one new thread id: one owns it, the other gets 404", async () => {
+  test.skipIf(oneConnection)("two users' first runs at once on one new thread id: one owns it, the other gets 404", async () => {
     const otherId = await seedActor(harness.db);
     try {
       const threadId = crypto.randomUUID();
