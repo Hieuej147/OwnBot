@@ -3,7 +3,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { ANTHROPIC_GATEWAY_ORIGIN, OPENAI_GATEWAY_ORIGIN, PI_GATEWAY_UPSTREAMS, GATEWAY_SIGN_IN_BODY_MAX_BYTES, GatewaySignInCommandSchema, ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, GatewayModelIdSchema, GatewayModelLaunchProviderSchema, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, modelResponseHeaders, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, PersonalGatewayProviderSchema, OwnerSubscriptionProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
-import type { OwnerProviderRunScope } from "@ownbot/db";
+import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
+import { ProviderUsageQuotaError, type OwnerProviderRunScope } from "@ownbot/db";
 import { verifyModelCapability, verifyModelGatewayServiceToken, verifyPersonalCatalogCapability } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { kimiOAuth, type ownerCredentials, type personalCredentials } from "./credentials.ts";
@@ -158,11 +159,11 @@ function planUsageHeaders(headers: Headers, secrets: readonly string[]) {
     name !== "content-type" && name !== "retry-after" && !secrets.some((secret) => value.includes(secret)));
 }
 
-function error(response: ServerResponse, status: number) {
+function error(response: ServerResponse, status: number, message = "Model gateway request could not be completed.") {
   if (response.headersSent) { response.destroy(); return; }
   const type = status === 429 ? "rate_limit_error" : status === 401 || status === 403 ? "authentication_error" : "api_error";
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
-  response.end(JSON.stringify({ type: "error", error: { type, message: "Model gateway request could not be completed." } }));
+  response.end(JSON.stringify({ type: "error", error: { type, message } }));
 }
 
 async function requestBody(request: IncomingMessage, maxBytes = MODEL_REQUEST_MAX_BYTES) {
@@ -355,10 +356,16 @@ export function createModelGateway(options: {
     if (admit) {
       const available = personal ? !!options.personal
         : await options.credentials.discover(claims.provider, claims.mode).then((credential) => credential?.revision === claims.credentialRevision);
-      const allowed = available && await options.authorize(claims, true);
-      logEvent({ event: "model_gateway.admission", ...ids, outcome: allowed ? "allowed" : "refused" });
-      if (!allowed) { error(response, 403); return; }
-      response.writeHead(204).end();
+      try {
+        const allowed = available && await options.authorize(claims, true);
+        logEvent({ event: "model_gateway.admission", ...ids, outcome: allowed ? "allowed" : "refused" });
+        if (!allowed) { error(response, 403); return; }
+        response.writeHead(204).end();
+      } catch (failure) {
+        if (!(failure instanceof ProviderUsageQuotaError)) throw failure;
+        logEvent({ event: "model_gateway.admission", ...ids, outcome: "refused" });
+        error(response, 403, PROVIDER_RUN_ERROR_MESSAGES[failure.limit]);
+      }
       return;
     }
     const method = request.method ?? "";

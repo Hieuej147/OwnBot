@@ -90,6 +90,15 @@ describe("describeRunError", () => {
     expect(describeRunError(message)).toEqual({ kind: "network", title, hint });
   });
 
+  it.each([
+    [PROVIDER_RUN_ERROR_MESSAGES.dailyTokenLimit, "Daily token limit reached"],
+    [PROVIDER_RUN_ERROR_MESSAGES.dailyCostLimitUsd, "Daily cost limit reached"],
+  ])("names the daily quota the host owner set: %j", (message, title) => {
+    const description = describeRunError(message);
+    expect(description).toMatchObject({ title, kind: "rate-limit" });
+    expect(description.hint).toContain("midnight UTC");
+  });
+
   it("describes each fixed provider failure of a CLI bot", () => {
     expect(describeRunError(PROVIDER_RUN_ERROR_MESSAGES.limit)).toMatchObject({ title: "Usage limit reached", kind: "rate-limit" });
     expect(describeRunError(PROVIDER_RUN_ERROR_MESSAGES.signIn)).toMatchObject({ title: "Provider signed out", kind: "unauthorized" });

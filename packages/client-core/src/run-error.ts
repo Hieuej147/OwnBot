@@ -112,6 +112,14 @@ const PROVIDER: ReadonlyMap<string, RunErrorDescription> = new Map([
     kind: "rate-limit", title: "Usage limit reached",
     hint: "The provider account has no usage left. Pick another model, add a key or plan in Settings → Providers, or try later.",
   }],
+  [PROVIDER_RUN_ERROR_MESSAGES.dailyTokenLimit, {
+    kind: "rate-limit", title: "Daily token limit reached",
+    hint: "You used the tokens the host owner allows you for this provider today. The limit resets at midnight UTC, or ask the host owner to raise it.",
+  }],
+  [PROVIDER_RUN_ERROR_MESSAGES.dailyCostLimitUsd, {
+    kind: "rate-limit", title: "Daily cost limit reached",
+    hint: "You used the spending the host owner allows you for this provider today. The limit resets at midnight UTC, or ask the host owner to raise it.",
+  }],
   [PROVIDER_RUN_ERROR_MESSAGES.signIn, {
     kind: "unauthorized", title: "Provider signed out",
     hint: "Connect the provider again in Settings → Providers, then try again.",

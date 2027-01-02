@@ -111,6 +111,8 @@ Each person turns on push from the mobile app. Expo receives the installation pu
 
 Both run limits end the run with a timeout error. An existing `.env` with `RUN_MAX_DURATION_MS=600000` keeps the ten-minute total limit until you change or remove the setting. CLI runs on older computer images still have a ten-minute session authority and need a computer image that supports renewal to run longer.
 
+Owners can also configure per-member provider quotas in **People** for runs, tokens, and reported USD cost. See [Set provider quotas](members.md#set-provider-quotas).
+
 ## Enable semantic memory and skill imports
 
 | Variable | Default | Accepted values and effect |

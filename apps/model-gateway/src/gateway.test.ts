@@ -2,6 +2,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
+import { PROVIDER_RUN_ERROR_MESSAGES, type ProviderUsageQuotaReached } from "@ownbot/contracts";
+import { ProviderUsageQuotaError } from "@ownbot/db";
 import { MODEL_CAPABILITY_TTL_MS, modelCapability, modelGatewayServiceToken, verifyModelCapability } from "@ownbot/runner/executor/model-gateway.ts";
 import { captureLogs } from "@ownbot/runner/logging/memory-sink.ts";
 import { ownerCredentials } from "./credentials.ts";
@@ -11,12 +13,16 @@ test("admission and inference are logged with ids and outcomes, never credential
   const revision = crypto.randomUUID();
   let canReadCredential = true;
   let authorized = true;
+  let quota: ProviderUsageQuotaReached | undefined;
   const credentials = {
     discover: async () => ({ mode: "owner_api_key" as const, revision }),
     access: async () => canReadCredential ? { mode: "owner_api_key" as const, access: "fixture-owner-secret-value", revision } : undefined,
   } as unknown as Parameters<typeof createModelGateway>[0]["credentials"];
   const server = createModelGateway({
-    key: signingKey, deployment: "local", credentials, authorize: async () => authorized,
+    key: signingKey, deployment: "local", credentials, authorize: async () => {
+      if (quota) throw new ProviderUsageQuotaError(quota);
+      return authorized;
+    },
     fetchUpstream: async () => new Response('data: {"text":"fixture reply"}\n\n', { headers: { "content-type": "text/event-stream" } }),
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -50,6 +56,14 @@ test("admission and inference are logged with ids and outcomes, never credential
       { event: "model_gateway.inference", ...ids, probe: false, outcome: "refused", refusal: "run_access_lost", status: 403, durationMs: expect.any(Number) },
     ]);
     expect(logs.output()).not.toMatch(/fixture-owner-secret|fixture prompt text|fixture reply/);
+    for (const limit of ["dailyTokenLimit", "dailyCostLimitUsd"] as const) {
+      quota = limit;
+      const refused = await call("/admit", "admit");
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({
+        type: "error", error: { type: "authentication_error", message: PROVIDER_RUN_ERROR_MESSAGES[limit] },
+      });
+    }
   } finally {
     logs.restore();
     await new Promise((resolve) => server.close(resolve));

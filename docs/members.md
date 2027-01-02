@@ -30,6 +30,14 @@ You can configure a private bot with any listed CLI provider. **Settings → Pro
 
 The owner can also grant access to their provider account under **People → Access and sessions**. The grant sets the model or uses the provider default. If a bot or routine runs through that grant, its settings show the owner's model. Changes to the grant apply to the member's next run.
 
+### Set provider quotas
+
+In **People**, open a member's provider grant or Team key settings to set daily runs, concurrent runs, daily tokens, and daily cost in USD. Limits apply per member and per provider, with separate totals for owner grants and Team keys. Leave a field blank for unlimited use. Personal sign-ins use the member's own account and are outside these quotas.
+
+Daily quotas reset at midnight UTC. The token quota combines reported input and output tokens. The cost field appears for providers whose adapters can report USD cost. It counts only known costs, so free models that report zero add nothing. Claude Code reports an API-price estimate for subscription usage. Pi uses the cost reported by its runtime, and ACP cost depends on the agent's reports.
+
+**Settings → Providers** shows members their usage against the limits. A new run is refused when the recorded total has reached a limit. Runs already in progress can finish, so recorded usage can exceed the daily quota.
+
 ## Grant bot access
 
 Open a person’s access settings in **People** to manage which bots they can use. A bot grant is separate from host membership. Connection credentials, computer access, and shared provider access have their own authorization. A conversation held by one member stays scoped to that member.

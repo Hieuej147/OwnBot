@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
+import { ProviderTurnError } from "@ownbot/adapter-kit";
+import { PROVIDER_RUN_ERROR_MESSAGES, ProviderUsageQuotaReachedSchema } from "@ownbot/contracts";
 import { GatewayAccountRevisionSchema, modelResponseHeaders, ModelGatewayDeploymentSchema, PersonalGatewayProviderSchema, ProviderModelsSchema, ModelGatewayProviderSchema, ModelGatewayModeSchema, PiGatewayBackendSchema, RunLeaseSchema, type GatewaySignInCommand, type ModelGatewayProvider, type ModelGatewayMode } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { z } from "zod";
@@ -216,7 +218,14 @@ export async function openModelGateway(
       method: "POST", path: "/admit", signal: setupSignal,
       headers: { authorization: "Bearer " + modelCapability(settings.key, { ...claims, action: "admit" }) },
     });
-    await admitted.body?.cancel();
+    if (admitted.status === 403) {
+      const failure = z.object({ error: z.object({ message: z.string() }) }).safeParse(await admitted.json().catch(() => undefined));
+      const limit = failure.success && ProviderUsageQuotaReachedSchema.options.find((code) =>
+        PROVIDER_RUN_ERROR_MESSAGES[code] === failure.data.error.message);
+      if (limit) throw new ProviderTurnError(limit, PROVIDER_RUN_ERROR_MESSAGES[limit]);
+    } else {
+      await admitted.body?.cancel();
+    }
     if (!admitted.ok) throw new Error("Provider access or quota is unavailable");
   }
   return {

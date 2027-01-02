@@ -82,6 +82,8 @@ export const REFUSED_RUN_ERROR_MESSAGE = "The bot's external agent may not be ca
 /** RUN_ERROR.message of a CLI run, by what the provider reported (its own text never leaves the server). Fixed. */
 export const PROVIDER_RUN_ERROR_MESSAGES = {
   limit: "The provider account reached its usage limit.",
+  dailyTokenLimit: "The provider account reached its daily token limit.",
+  dailyCostLimitUsd: "The provider account reached its daily cost limit.",
   signIn: "The provider needs to be signed in again.",
   model: "The provider does not offer the selected model.",
   rateLimit: "The provider is rate limiting requests.",

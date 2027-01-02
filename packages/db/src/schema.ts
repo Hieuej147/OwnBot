@@ -1,4 +1,4 @@
-import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, TASK_CONTINUATION_LIMIT, TASK_CONTINUE_NEXT_LIMIT, TASK_NO_PROGRESS_LIMIT, type ComputerResource, type ComputerSessionLane, type Task, type MobilePushKind } from "@ownbot/contracts";
+import { DAILY_COST_LIMIT_USD_MAX, DAILY_COST_LIMIT_USD_MIN, DAILY_TOKEN_LIMIT_MAX, TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, TASK_CONTINUATION_LIMIT, TASK_CONTINUE_NEXT_LIMIT, TASK_NO_PROGRESS_LIMIT, type ComputerResource, type ComputerSessionLane, type Task, type MobilePushKind } from "@ownbot/contracts";
 import { ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
 import { type SQL, sql } from "drizzle-orm";
 import type { UserComputerSystemInfo } from "@ownbot/contracts";
@@ -851,12 +851,16 @@ export const ownerProviderGrants = pgTable("owner_provider_grants", {
   model: text("model"),
   dailyRunLimit: integer("daily_run_limit"),
   concurrentRunLimit: integer("concurrent_run_limit"),
+  dailyTokenLimit: integer("daily_token_limit"),
+  dailyCostLimitUsd: numeric("daily_cost_limit_usd", { mode: "number" }),
   grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   primaryKey({ columns: [table.ownerId, table.userId, table.provider] }),
   check("owner_provider_grant_provider", oneOf(table.provider, OwnerGatewayProviderSchema.options)),
   check("owner_provider_grant_mode", sql`${table.mode} = 'owner_api_key' or (${table.mode} = 'owner_subscription' and ${oneOf(table.provider, OwnerSubscriptionProviderSchema.options)})`),
   check("owner_provider_grant_quota", sql`${table.dailyRunLimit} between 1 and 10000 and ${table.concurrentRunLimit} between 1 and 100`),
+  check("owner_provider_grant_usage_quota", sql`${table.dailyTokenLimit} between 1 and ${sql.raw(String(DAILY_TOKEN_LIMIT_MAX))}
+    and ${table.dailyCostLimitUsd} between ${sql.raw(String(DAILY_COST_LIMIT_USD_MIN))} and ${sql.raw(String(DAILY_COST_LIMIT_USD_MAX))}`),
 ]);
 
 export const sharedProviderQuotas = pgTable("shared_provider_quotas", {
@@ -865,10 +869,14 @@ export const sharedProviderQuotas = pgTable("shared_provider_quotas", {
   provider: text("provider").$type<ModelGatewayProvider>().notNull(),
   dailyRunLimit: integer("daily_run_limit"),
   concurrentRunLimit: integer("concurrent_run_limit"),
+  dailyTokenLimit: integer("daily_token_limit"),
+  dailyCostLimitUsd: numeric("daily_cost_limit_usd", { mode: "number" }),
 }, (table) => [
   primaryKey({ columns: [table.ownerId, table.userId, table.provider] }),
   check("shared_provider_quota_provider", oneOf(table.provider, SHARED_CLI_PROVIDERS)),
   check("shared_provider_quota_limits", sql`${table.dailyRunLimit} between 1 and 10000 and ${table.concurrentRunLimit} between 1 and 100`),
+  check("shared_provider_usage_quota_limits", sql`${table.dailyTokenLimit} between 1 and ${sql.raw(String(DAILY_TOKEN_LIMIT_MAX))}
+    and ${table.dailyCostLimitUsd} between ${sql.raw(String(DAILY_COST_LIMIT_USD_MIN))} and ${sql.raw(String(DAILY_COST_LIMIT_USD_MAX))}`),
 ]);
 
 export const ownerProviderRuns = pgTable("owner_provider_runs", {

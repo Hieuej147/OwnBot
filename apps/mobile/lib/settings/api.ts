@@ -3,6 +3,7 @@ import {
   ConnectCheckSchema, ConnectionCatalogSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, HostInviteCreatedSchema, HostInvitesResponseSchema,
   MemberWebAccessSettingSchema, MemberWebVisitsSchema, PeopleResponseSchema, PersonalProviderFlowSchema, ProviderNativeToolPreferenceSchema, ProviderSettingSchema, ProviderSettingsSchema, type ProviderNativeToolMode, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
   type OwnerGatewayProvider, type OwnerProviderGrantBody, type BeginConnectBody, type BotMemoryInclusion, type PersonalProviderAnswer, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
+  type ModelGatewayProvider, type SharedProviderQuota,
 } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
 import { hostEmpty, hostJson, jsonInit } from "../api/json";
@@ -20,7 +21,7 @@ export const setProviderNativeTools = (request: HostRequest, provider: ProviderI
   hostJson(request, `/api/provider-settings/${provider}/native-tools`, ProviderNativeToolPreferenceSchema, jsonInit("PATCH", { nativeTools }));
 
 const person = (personId: string) => `/api/admin/people/${id(personId)}`;
-export const listPeople = async (request: HostRequest, signal: AbortSignal) => (await hostJson(request, "/api/admin/people", PeopleResponseSchema, { signal })).people;
+export const listPeople = async (request: HostRequest, signal: AbortSignal) => (await hostJson(request, "/api/admin/people?teamQuotas=1", PeopleResponseSchema, { signal })).people;
 const allMembersWebPath = "/api/admin/host/member-web-access";
 const memberWebPath = (personId?: string) => personId ? `${person(personId)}/web-access` : allMembersWebPath;
 export const getMemberWebAccess = (request: HostRequest, signal: AbortSignal, personId?: string) =>
@@ -33,6 +34,8 @@ export const setPersonRole = (request: HostRequest, personId: string, role: User
 export const revokePerson = (request: HostRequest, personId: string) => hostEmpty(request, `${person(personId)}/revoke`, { method: "POST" });
 export const changeOwnerProvider = (request: HostRequest, personId: string, provider: OwnerGatewayProvider, grant?: OwnerProviderGrantBody) =>
   hostEmpty(request, `${person(personId)}/owner-providers/${provider}`, grant ? jsonInit("PUT", grant) : remove);
+export const setSharedProviderQuota = (request: HostRequest, personId: string, provider: ModelGatewayProvider, quota: SharedProviderQuota) =>
+  hostEmpty(request, `${person(personId)}/team-providers/${provider}/quota`, jsonInit("PUT", quota));
 export const restorePerson = (request: HostRequest, personId: string) => hostEmpty(request, `${person(personId)}/restore`, { method: "POST" });
 export const listInvitations = async (request: HostRequest, signal: AbortSignal) =>
   (await hostJson(request, "/api/admin/invitations", HostInvitesResponseSchema, { signal })).invitations;

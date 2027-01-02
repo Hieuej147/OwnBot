@@ -1,17 +1,20 @@
 import { OWNER_PROVIDER_TERMS_VERSION, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, OwnerSubscriptionProviderSchema, type MemberWebVisit, ownerProviderTerms, PROVIDER_NAMES, mayManageHostRole, type OwnerGatewayProvider, type OwnerProviderMode, type OwnerProviderUsage, type Person } from "@ownbot/contracts";
+import { CLAUDE_SUBSCRIPTION_COST_NOTE, SharedProviderQuotaSchema, type SharedProviderQuota, type SharedProviderUsage } from "@ownbot/contracts";
+import { ownerUsageText, providerUsageQuotaInput } from "@ownbot/client-core";
 import { useEffect, useState } from "react";
 import { Alert, Share, View } from "react-native";
 import { Text } from "../shared/text";
 import { useAction } from "../../lib/api/use-action";
 import { useSession } from "../../lib/session/session";
 import { useAuth } from "../../lib/session/session-root";
-import { getMemberWebVisits, setMemberWebAccess, changeOwnerProvider, createInvitation, restorePerson, revokeInvitation, revokePerson, setPersonRole } from "../../lib/settings/api";
+import { getMemberWebVisits, setMemberWebAccess, changeOwnerProvider, createInvitation, restorePerson, revokeInvitation, revokePerson, setPersonRole, setSharedProviderQuota } from "../../lib/settings/api";
 import { useMemberWebAccess, useInvitations, usePeople, useRole } from "../../lib/settings/queries";
 import { invitationLink, peopleFailure, personDetail } from "../../lib/settings/text";
 import { IconButton } from "../inbox/screen-header";
 import { Button } from "../shared/button";
 import { Row, RowGroup, SelectField, Sheet, SheetItem, TextField } from "../shared/form";
 import { Failure, ListScreen } from "../shared/list-screen";
+import { UsageQuotaFields } from "./usage-quota-fields";
 
 const roles = [{ value: "member", label: "Member", detail: "Has a private workspace and can use shared bots" }, { value: "admin", label: "Administrator", detail: "Also manages providers and people" }] as const;
 
@@ -31,6 +34,8 @@ function People({ people, changed }: { people: readonly Person[]; changed: () =>
   const [selected, setSelected] = useState<Person>();
   const [showVisits, setShowVisits] = useState(false);
   const [provider, setProvider] = useState<OwnerGatewayProvider>();
+  const [teamProvider, setTeamProvider] = useState<SharedProviderUsage["provider"]>();
+  const teamQuota = selected?.sharedProviders?.find((entry) => entry.provider === teamProvider);
   const { busy, error, run } = useAction(peopleFailure);
   const change = (work: (id: string) => Promise<void>) => {
     const person = selected!;
@@ -46,7 +51,7 @@ function People({ people, changed }: { people: readonly Person[]; changed: () =>
     {role === "owner" && <AllMembersWebAccess changed={changed} />}
     <RowGroup title="On this host">{people.map((person) => <Row key={person.id} icon="user" label={person.name ?? person.email} detail={personDetail(person)}
       value={person.id === self ? "You" : undefined} disabled={busy || person.id === self || !role || !person.role || !mayManageHostRole(role, person.role)}
-      onPress={() => { setSelected(person); setProvider(undefined); setShowVisits(false); }} />)}</RowGroup>
+      onPress={() => { setSelected(person); setProvider(undefined); setTeamProvider(undefined); setShowVisits(false); }} />)}</RowGroup>
     <Text className="px-1 text-sm text-muted-foreground">Choose which bots a member can use on the web.</Text>
     <Failure text={error} />
     <Sheet title={selected?.name ?? selected?.email ?? ""} open={!!selected} onClose={() => setSelected(undefined)}>
@@ -57,9 +62,13 @@ function People({ people, changed }: { people: readonly Person[]; changed: () =>
         {showVisits && <VisitedHosts key={selected.id} personId={selected.id} />}
       </>}
       {role === "owner" && selected?.ownerProviders && !selected.revoked && OwnerGatewayProviderSchema.options.map((id) =>
-        <SheetItem key={id} icon="server" label={`Use my ${PROVIDER_NAMES[id]} account`} onPress={() => setProvider(id)} />)}
+        <SheetItem key={id} icon="server" label={`Use my ${PROVIDER_NAMES[id]} account`} onPress={() => { setProvider(id); setTeamProvider(undefined); }} />)}
       {selected && provider && <ProviderGrant key={provider} provider={provider} grant={selected.ownerProviders?.find((entry) => entry.provider === provider)}
         save={(body) => change((id) => changeOwnerProvider(request, id, provider, body))} />}
+      {role === "owner" && selected && !selected.revoked && selected.sharedProviders?.map(({ provider: id }) =>
+        <SheetItem key={id} icon="server" label={`${PROVIDER_NAMES[id]} Team key`} onPress={() => { setTeamProvider(id); setProvider(undefined); }} />)}
+      {teamQuota && <TeamKeyQuota key={teamQuota.provider} usage={teamQuota}
+        save={(quota) => change((id) => setSharedProviderQuota(request, id, teamQuota.provider, quota))} />}
       {selected?.role === "admin" ? <SheetItem icon="user" label="Make member" onPress={() => change((id) => setPersonRole(request, id, "member"))} />
         : <SheetItem icon="users" label="Make administrator" onPress={() => change((id) => setPersonRole(request, id, "admin"))} />}
       {selected?.revoked && <SheetItem icon="refresh" label="Restore access" onPress={() => change((id) => restorePerson(request, id))} />}
@@ -155,12 +164,15 @@ function ProviderGrant({ provider, grant, save }: { provider: OwnerGatewayProvid
   const [mode, setMode] = useState<OwnerProviderMode>(grant?.mode ?? (subscription ? "owner_subscription" : "owner_api_key"));
   const [daily, setDaily] = useState(String(grant?.dailyRunLimit ?? ""));
   const [concurrent, setConcurrent] = useState(String(grant?.concurrentRunLimit ?? ""));
+  const [tokens, setTokens] = useState(String(grant?.dailyTokenLimit ?? ""));
+  const [cost, setCost] = useState(String(grant?.dailyCostLimitUsd ?? ""));
   const submit = () => {
     const body = OwnerProviderGrantBodySchema.safeParse({
       mode, dailyRunLimit: daily === "" ? null : Number(daily), concurrentRunLimit: concurrent === "" ? null : Number(concurrent),
+      ...providerUsageQuotaInput(provider, tokens, cost),
       termsVersion: OWNER_PROVIDER_TERMS_VERSION,
     });
-    if (!body.success) { Alert.alert("Enter a run limit within the displayed range."); return; }
+    if (!body.success) { Alert.alert("Enter a limit within the displayed range."); return; }
     Alert.alert(`Use my ${PROVIDER_NAMES[provider]} account`, ownerProviderTerms(provider), [
       { text: "Cancel", style: "cancel" }, { text: "Acknowledge and save", onPress: () => save(body.data) },
     ]);
@@ -172,7 +184,28 @@ function ProviderGrant({ provider, grant, save }: { provider: OwnerGatewayProvid
     ]} onChange={setMode} /> : <Text className="text-sm text-muted-foreground">My API key</Text>}
     <TextField label="Daily run limit (1–10,000)" placeholder="Unlimited" value={daily} onChangeText={setDaily} keyboardType="number-pad" />
     <TextField label="Concurrent run limit (1–100)" placeholder="Unlimited" value={concurrent} onChangeText={setConcurrent} keyboardType="number-pad" />
+    <UsageQuotaFields provider={provider} tokens={tokens} setTokens={setTokens} cost={cost} setCost={setCost} />
+    {provider === "claude" && mode === "owner_subscription" && <Text className="text-sm text-muted-foreground">{CLAUDE_SUBSCRIPTION_COST_NOTE}</Text>}
     <Button label={grant ? "Update provider access" : "Grant provider access"} onPress={submit} />
     {grant && <Button label="Revoke provider access" onPress={() => save()} />}
+  </View>;
+}
+
+function TeamKeyQuota({ usage, save }: { usage: SharedProviderUsage; save(quota: SharedProviderQuota): void }) {
+  const [daily, setDaily] = useState(String(usage.dailyRunLimit ?? ""));
+  const [concurrent, setConcurrent] = useState(String(usage.concurrentRunLimit ?? ""));
+  const [tokens, setTokens] = useState(String(usage.dailyTokenLimit ?? ""));
+  const [cost, setCost] = useState(String(usage.dailyCostLimitUsd ?? ""));
+  const quota = SharedProviderQuotaSchema.safeParse({
+    dailyRunLimit: daily.trim() ? Number(daily) : null,
+    concurrentRunLimit: concurrent.trim() ? Number(concurrent) : null,
+    ...providerUsageQuotaInput(usage.provider, tokens, cost),
+  });
+  return <View className="gap-2 px-3">
+    <Text className="text-sm text-muted-foreground">{ownerUsageText(usage)}</Text>
+    <TextField label="Daily run limit (1–10,000)" placeholder="Unlimited" value={daily} onChangeText={setDaily} keyboardType="number-pad" />
+    <TextField label="Concurrent run limit (1–100)" placeholder="Unlimited" value={concurrent} onChangeText={setConcurrent} keyboardType="number-pad" />
+    <UsageQuotaFields provider={usage.provider} tokens={tokens} setTokens={setTokens} cost={cost} setCost={setCost} />
+    <Button label="Save Team key quota" disabled={!quota.success} onPress={() => { if (quota.success) save(quota.data); }} />
   </View>;
 }
