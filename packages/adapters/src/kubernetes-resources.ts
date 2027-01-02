@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import type { V1NetworkPolicy, V1PersistentVolumeClaim, V1Pod, V1SecurityContext, V1Volume, V1VolumeMount } from "@kubernetes/client-node";
 import { TEAM_COMPUTER_BOTS, TEAM_COMPUTER_SHARED, type ProvisionRequest } from "@ownbot/adapter-kit";
-import { NON_PUBLIC_IPV4, type KubernetesSandboxOptions } from "./kubernetes-settings.ts";
+import { NON_PUBLIC_IPV4, type KubernetesProviderRelease, type KubernetesSandboxOptions } from "./kubernetes-settings.ts";
 
 export const COMPUTER_PORT = 4100;
 export const PROXY_PORT = 4750;
@@ -18,7 +18,7 @@ export const ATTEMPT = "ownbot.io/attempt";
 export const PROXY_UID = "ownbot.io/proxy-uid";
 export const REVISION = "ownbot.io/egress";
 export const VERSION = "ownbot.io/provider-version";
-const CLAIM_KIND = "ownbot.io/claim-kind";
+export const CLAIM_KIND = "ownbot.io/claim-kind";
 const HOME = "ownbot.io/home";
 
 export const digest = (...fields: unknown[]) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
@@ -40,19 +40,40 @@ export interface ClaimPlan {
 export function homeClaim(options: KubernetesSandboxOptions, name: string, request: ProvisionRequest, actor: string): ClaimPlan | undefined {
   if (!request.agentProvider) return;
   if (request.personalProviderHome) {
-    const { userId, homeRef, generation } = request.personalProviderHome;
-    if (userId !== actor || request.modelGateway || request.teamKey || request.sharedWorkspace || !/^[0-9a-f-]{36}$/.test(homeRef) ||
-        !Number.isSafeInteger(generation) || generation < 1) throw new Error("Personal provider home scope mismatch");
-    const scope = digest(options.deployment, userId, request.agentProvider, homeRef, generation);
-    return { name: "ownbot-ph-" + scope.slice(0, 44), scope, kind: "personal-home" };
+    if (request.personalProviderHome.userId !== actor || request.modelGateway || request.teamKey || request.sharedWorkspace) {
+      throw new Error("Personal provider home scope mismatch");
+    }
+    return personalHomeClaim(options, request.agentProvider, request.personalProviderHome);
   }
   if (request.modelGateway) {
     const scope = digest(name, request.agentProvider);
     return { name: "ownbot-relay-" + scope.slice(0, 40), scope, kind: "relay-home" };
   }
   if (request.requiredRuntime !== "owner" || request.sharedWorkspace) throw new Error("Owner provider home is unavailable");
-  const scope = digest(options.deployment, request.agentProvider);
+  return ownerHomeClaim(options, request.agentProvider);
+}
+
+/** The home of one member, provider and credential generation. */
+export function personalHomeClaim(options: KubernetesSandboxOptions, provider: string, home: NonNullable<ProvisionRequest["personalProviderHome"]>): ClaimPlan {
+  const { userId, homeRef, generation } = home;
+  if (!/^[0-9a-f-]{36}$/.test(homeRef) || !Number.isSafeInteger(generation) || generation < 1) throw new Error("Personal provider home scope mismatch");
+  const scope = digest(options.deployment, userId, provider, homeRef, generation);
+  return { name: "ownbot-ph-" + scope.slice(0, 44), scope, kind: "personal-home" };
+}
+
+/** The owner's home of a provider, shared by the owner's bots. */
+export function ownerHomeClaim(options: KubernetesSandboxOptions, provider: string): ClaimPlan {
+  const scope = digest(options.deployment, provider);
   return { name: "ownbot-owner-" + scope.slice(0, 40), scope, kind: "owner-home" };
+}
+
+/** The provider home environment of computers and of sign-in: CLI updates and telemetry stay off. */
+export function providerHomeEnv(release: KubernetesProviderRelease): string[] {
+  return [
+    "HOME=/opt/ownbot/provider-home", "DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CONFIG_DIR=/opt/ownbot/provider-home", "CODEX_HOME=/opt/ownbot/provider-home",
+    "OPENCODE_DISABLE_AUTOUPDATE=true", "OPENCODE_DISABLE_TELEMETRY=true", ...(release.signIn?.home ?? []),
+  ];
 }
 
 export function persistentClaim(options: KubernetesSandboxOptions, plan: ClaimPlan): V1PersistentVolumeClaim {
@@ -70,9 +91,12 @@ export function persistentClaim(options: KubernetesSandboxOptions, plan: ClaimPl
   };
 }
 
-export function sandboxNetworkPolicies(options: KubernetesSandboxOptions, name: string): [V1NetworkPolicy, V1NetworkPolicy] {
+/** The pod an egress proxy serves: a computer, or a provider sign-in that accepts no connections. */
+export type PolicyClient = "ownbot-computer" | "ownbot-provider-login";
+
+export function sandboxNetworkPolicies(options: KubernetesSandboxOptions, name: string, client: PolicyClient = "ownbot-computer"): [V1NetworkPolicy, V1NetworkPolicy] {
   const selector = (component: string) => ({ matchLabels: { [SCOPE]: name, [COMPONENT]: component } });
-  const computer = selector("ownbot-computer");
+  const computer = selector(client);
   const proxy = selector("ownbot-egress-proxy");
   const policy = (suffix: string, spec: V1NetworkPolicy["spec"]): V1NetworkPolicy => ({
     apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy",
@@ -81,12 +105,12 @@ export function sandboxNetworkPolicies(options: KubernetesSandboxOptions, name: 
   return [
     policy("", {
       podSelector: computer, policyTypes: ["Ingress", "Egress"],
-      ingress: [{
+      ingress: client === "ownbot-computer" ? [{
         // The typed client serializes `_from` as `from`; a plain `from` key would be dropped and admit every pod.
         _from: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": options.controlNamespace } },
           podSelector: { matchLabels: { "ownbot.io/computer-client": "true" } } }],
         ports: [{ port: COMPUTER_PORT, protocol: "TCP" }],
-      }],
+      }] : [],
       egress: [{ to: [{ podSelector: proxy }], ports: [{ port: PROXY_PORT, protocol: "TCP" }] }],
     }),
     policy("-proxy", {
@@ -103,7 +127,7 @@ export function sandboxNetworkPolicies(options: KubernetesSandboxOptions, name: 
   ];
 }
 
-function security(uid: number, runsc = false): V1SecurityContext {
+export function security(uid: number, runsc = false): V1SecurityContext {
   return {
     runAsUser: uid, runAsGroup: uid, runAsNonRoot: true, privileged: false, allowPrivilegeEscalation: false,
     readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] },
@@ -167,12 +191,11 @@ export function computerPod(options: KubernetesSandboxOptions, name: string, lab
     Object.assign(env, {
       OWNBOT_SANDBOX_PROFILE: "agent", OWNBOT_AGENT_PROVIDER: request.agentProvider,
       OWNBOT_AGENT_ENTRY: "/opt/ownbot/provider-runtime/" + release.entry,
-      OWNBOT_AGENT_ENV: JSON.stringify([
-        "HOME=/opt/ownbot/provider-home", "DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1",
-        "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CONFIG_DIR=/opt/ownbot/provider-home", "CODEX_HOME=/opt/ownbot/provider-home",
-        "OPENCODE_DISABLE_AUTOUPDATE=true", "OPENCODE_DISABLE_TELEMETRY=true",
-      ]),
+      OWNBOT_AGENT_ENV: JSON.stringify(providerHomeEnv(release)),
       ...(request.modelGateway ? { OWNBOT_AGENT_MODEL_GATEWAY: "1" } : {}),
+      // A key or sign-in file saved by in-app sign-in, as the Docker supervisor passes them.
+      ...(release.signIn?.key && !request.modelGateway ? { OWNBOT_AGENT_KEY_ENV: release.signIn.key } : {}),
+      ...(release.signIn?.signedInFile && !request.modelGateway && !team ? { OWNBOT_AGENT_SIGNED_IN_FILE: release.signIn.signedInFile } : {}),
     });
   }
   const pod: V1Pod = {

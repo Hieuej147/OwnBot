@@ -37,7 +37,6 @@ export function createProviderSettings(
     url: string; token: string; fetch?: typeof globalThis.fetch;
     account?: { db: Db; ownerId: () => Promise<string | undefined> };
   },
-  kubernetesSignIn?: () => never,
 ) {
   const conflict = () => new ProviderSettingsError("provider_conflict");
   const unavailable = () => new ProviderSettingsError("provider_unavailable");
@@ -102,12 +101,14 @@ export function createProviderSettings(
       return result.data;
     },
     async list(knownOwner?: string | null, gatewayStatus: GatewaySignInStatusResult = {}) {
+      // Gateway sign-in replaces the direct CLI sign-in a Kubernetes runtime may lack.
       function withGatewaySignIn(setting: ProviderSetting): ProviderSetting {
         const provider = PersonalGatewayProviderSchema.safeParse(setting.id);
         const gatewaySignIn = provider.success ? gatewayStatus[provider.data] : undefined;
-        return gatewaySignIn ? { ...setting, gatewaySignIn } : kubernetesSignIn
-          ? { ...setting, signInUnavailableReason: "kubernetes_cli_signin_unavailable" }
-          : setting;
+        if (!gatewaySignIn) return setting;
+        const shown: ProviderSetting = { ...setting, gatewaySignIn };
+        delete shown.signInUnavailableReason;
+        return shown;
       }
       if (!options) return { providers: ProviderIdSchema.options.map((id) => withGatewaySignIn({
         id, version: null, status: "unavailable", versions: [], acceptsKey: false,
@@ -158,7 +159,6 @@ export function createProviderSettings(
       return result.data;
     },
     async command(id: keyof typeof PROVIDER_NAMES, command: ProviderCommand, knownOwner?: string | null) {
-      if (authCommands.has(command.action)) kubernetesSignIn?.();
       return ownerCommand(id, command, knownOwner, async (tx) => {
         const provider = OwnerGatewayProviderSchema.safeParse(id);
         const apply = () => request(`/providers/${id}`, command);

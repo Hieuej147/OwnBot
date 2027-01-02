@@ -503,16 +503,6 @@ describe("Kubernetes computer operations", () => {
     expect(kube.pods.get(restored.providerRef)?.spec?.volumes?.[0]?.persistentVolumeClaim?.claimName)
       .toMatch(new RegExp(`^${ref.providerRef}-[a-f0-9-]{36}$`));
   });
-
-  it("refuses in-app login before contacting the cluster or allocating a home", () => {
-    const kube = fakeKubernetes();
-    expect(() => KubernetesSandboxProvider.requireInAppCliSignIn()).toThrow(expect.objectContaining({
-      name: "SandboxUnavailableError", reason: "kubernetes_cli_signin_unavailable",
-    }));
-    expect(kube.claims.size).toBe(0);
-    expect(kube.core.createNamespacedPod).not.toHaveBeenCalled();
-    expect(kube.exec.exec).not.toHaveBeenCalled();
-  });
 });
 
 function inputScope({ ownerKey, generation, fence }: ReturnType<typeof request>) {

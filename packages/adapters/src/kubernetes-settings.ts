@@ -5,6 +5,59 @@ export interface KubernetesProviderRelease {
   version: string;
   entry: string;
   hosts: string[];
+  /** In-app sign-in, generated from the provider pins (apps/supervisor/src/kubernetes-provider-runtimes.ts). */
+  signIn?: KubernetesProviderSignIn;
+}
+
+/** How the pinned release signs in, checks a home and lists models, as the Docker supervisor does. */
+export interface KubernetesProviderSignIn {
+  /** The sign-in command; absent for a provider that only takes an API key. */
+  login?: string[];
+  loginFlow?: "device" | "link" | "paste";
+  acpSignIn?: true;
+  mspSignIn?: true;
+  /** The provider home environment of sign-in, checks and computers. */
+  home: string[];
+  /** Extra environment of the sign-in command only. */
+  loginEnv: string[];
+  /** `/bin/sh` arguments that check a home: exit 0 when signed in, or with `json`, a non-empty JSON array. */
+  status: { args: string[]; json: boolean };
+  /** The variable an API key saved in the home is for. */
+  key?: string;
+  signedInFile?: string;
+  signInOptional?: true;
+  catalog: { protocol: string; args: string[]; settleMs?: number };
+}
+
+const strings = (value: unknown, max = 64): value is string[] =>
+  Array.isArray(value) && value.length <= max && value.every((item) => typeof item === "string" && item.length <= 4096 && !item.includes("\0"));
+const environment = (value: unknown): value is string[] => strings(value) && value.every((pair) => /^[A-Z_][A-Z0-9_]*=/.test(pair));
+
+function signInSpec(value: unknown): KubernetesProviderSignIn | undefined {
+  if (value === undefined) return undefined;
+  const spec = value as Partial<KubernetesProviderSignIn> | null;
+  const flag = (field: unknown) => field === undefined || field === true;
+  const catalog = spec?.catalog;
+  if (!spec || typeof spec !== "object" || (spec.login !== undefined && (!strings(spec.login) || !spec.login[0]?.startsWith("/"))) ||
+      (spec.loginFlow !== undefined && !["device", "link", "paste"].includes(spec.loginFlow)) ||
+      !flag(spec.acpSignIn) || !flag(spec.mspSignIn) || !flag(spec.signInOptional) ||
+      !environment(spec.home) || !environment(spec.loginEnv) ||
+      !spec.status || !strings(spec.status.args) || typeof spec.status.json !== "boolean" ||
+      (spec.key !== undefined && (typeof spec.key !== "string" || !/^(?:\*|[A-Z_][A-Z0-9_]*)$/.test(spec.key))) ||
+      (spec.signedInFile !== undefined && (typeof spec.signedInFile !== "string" || !spec.signedInFile.startsWith("/opt/ownbot/provider-home/") || spec.signedInFile.includes(".."))) ||
+      (!spec.login && !spec.key) ||
+      !catalog || typeof catalog.protocol !== "string" || !/^[a-z]{1,16}$/.test(catalog.protocol) || !strings(catalog.args) ||
+      (catalog.settleMs !== undefined && (!Number.isSafeInteger(catalog.settleMs) || catalog.settleMs < 0 || catalog.settleMs > 60_000))) {
+    throw new Error("Invalid KUBERNETES_SANDBOX_PROVIDER_RUNTIMES sign-in");
+  }
+  return {
+    ...(spec.login ? { login: spec.login } : {}), ...(spec.loginFlow ? { loginFlow: spec.loginFlow } : {}),
+    ...(spec.acpSignIn ? { acpSignIn: true as const } : {}), ...(spec.mspSignIn ? { mspSignIn: true as const } : {}),
+    home: spec.home, loginEnv: spec.loginEnv, status: { args: spec.status.args, json: spec.status.json },
+    ...(spec.key ? { key: spec.key } : {}), ...(spec.signedInFile ? { signedInFile: spec.signedInFile } : {}),
+    ...(spec.signInOptional ? { signInOptional: true as const } : {}),
+    catalog: { protocol: catalog.protocol, args: catalog.args, ...(catalog.settleMs === undefined ? {} : { settleMs: catalog.settleMs }) },
+  };
 }
 
 export interface KubernetesSandboxOptions {
@@ -111,7 +164,8 @@ export function readKubernetesSettings(env: Record<string, string | undefined>):
         !Array.isArray(release.hosts) || release.hosts.some((host) => typeof host !== "string")) {
       throw new Error("Invalid KUBERNETES_SANDBOX_PROVIDER_RUNTIMES entry");
     }
-    providers[key] = { claim: release.claim, entry: release.entry, version: release.version, hosts: release.hosts };
+    const signIn = signInSpec(release.signIn);
+    providers[key] = { claim: release.claim, entry: release.entry, version: release.version, hosts: release.hosts, ...(signIn ? { signIn } : {}) };
   }
 
   return {

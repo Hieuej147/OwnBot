@@ -12,30 +12,16 @@ import { providerLoginCommand } from "./provider-docker.ts";
 import { PERSONAL_HOME_LABEL, type ProviderHomeStore } from "./provider-home-store.ts";
 import { PROVIDER_HOME, PROVIDER_RUNTIME, providerVolumeLabels, providerVolumeNames, type ProviderRelease } from "./provider-lock.ts";
 import type { ProviderRuntimeCatalog } from "./provider-runtime-catalog.ts";
-import { loginPrompt, ProviderRefusal, terminalText } from "./providers.ts";
+import { personalLoginPrompt } from "../../../packages/contracts/src/provider-login-prompt.ts";
+import { ProviderRefusal, terminalText } from "./providers.ts";
 import { labelsMatch, ownerLabels, proxySpec, resourceNames, runtimeProfile, type SupervisorConfig } from "./spec.ts";
+
+export { personalLoginPrompt };
 
 type Flow = Exclude<PersonalProviderExecutorCommand, { action: "remove" }>;
 type Attempt = { home: PersonalProviderHome; provider: ProviderId; flowId: string; expiresAt: number;
   release: ProviderRelease; volume: string;
   result: PersonalProviderExecutorResult; stop: () => Promise<void>; stream?: Duplex; timer?: NodeJS.Timeout; answered?: boolean; confirmed?: boolean };
-
-const publicChallengeFields = new Set([
-  "access_type", "audience", "challenge", "client_id", "code_challenge", "code_challenge_method",
-  "mode", "nonce", "prompt", "redirectTarget", "redirect_uri", "response_mode", "response_type",
-  "scope", "state", "uuid",
-]);
-
-export function personalLoginPrompt(release: ProviderRelease, output: string) {
-  const challenge = loginPrompt(release, output);
-  if (!challenge || challenge.url.length > 2048) return undefined;
-  // Claude and Codex have stricter provider-specific parsing in loginPrompt.
-  if (release.id === "claude" || release.id === "codex") return challenge;
-  const { searchParams } = new URL(challenge.url);
-  if ([...searchParams].every(([name, value]) => publicChallengeFields.has(name) ||
-      (challenge.kind === "device" && (name === "code" || name === "user_code") &&
-        /^[A-Za-z0-9-]{3,32}$/.test(value)))) return challenge;
-}
 
 export function createPersonalProviderLogin({ config, homes, engine, runtime, docker, listModels, verifyReady, saveKey, now = Date.now }: {
   config: SupervisorConfig;
