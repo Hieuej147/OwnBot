@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from unittest.mock import Mock, patch
 
 import yaml
@@ -184,7 +184,7 @@ class UpdateTests(unittest.TestCase):
                 command.assert_not_called()
 
     def run_apply(self, *, fail_smoke=False, fail_backup=False, fail_rollback=False, drain=(0,),
-                  now=False, scheduled=False, tty=False, answers=()):
+                  now=False, scheduled=False, tty=False, answers=(), rolling_update=False):
         events = []
         results = iter(drain)
         drain_owner = None
@@ -225,9 +225,15 @@ class UpdateTests(unittest.TestCase):
             events.append(("end",))
             return 0
 
+        def rolling_switch(*_args, rolling_from=None, **_kwargs):
+            self.assertIsNotNone(rolling_from)
+            events.append(("rolling switch",))
+
         target = Mock()
         target.run.side_effect = lambda *args, **_kwargs: events.append(args)
-        with patch.multiple(update, git=Mock(side_effect=git), rendered=Mock(return_value="bot.example.com"),
+        switch = patch.object(update, "switch_release", Mock(side_effect=rolling_switch)) if rolling_update else nullcontext()
+        with patch.multiple(update.rolling, supports_rolling=Mock(return_value=rolling_update), preflight=Mock()), switch, \
+                patch.multiple(update, git=Mock(side_effect=git), rendered=Mock(return_value="bot.example.com"),
                             require_cached_release=Mock(), stack=Mock(return_value=target),
                             has_computers=Mock(return_value=True), verify_checkout=Mock(),
                             command=Mock(side_effect=command), pull_images=Mock(side_effect=lambda *_: events.append(("pull",))),
@@ -248,6 +254,25 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(error, "Pre-update backup failed.")
         self.assertEqual(events, [("pull",), ("drain", 1800), ("backup",), ("end",)])
         self.assertFalse(self.recovery.exists())
+
+    def test_rolling_update_backs_up_quiesced_under_the_update_drain(self):
+        # backup.sh refuses to copy running services, so the rolling path must quiesce like maintenance.
+        events, error = self.run_apply(rolling_update=True)
+        self.assertEqual(error, "")
+        self.assertEqual(events, [("pull",), ("drain", 1800), ("backup",), ("end",), ("rolling switch",)])
+
+    def test_rolling_update_honours_now_and_the_scheduled_wait(self):
+        events, error = self.run_apply(rolling_update=True, drain=(3,), now=True)
+        self.assertEqual(error, "")
+        self.assertEqual(events, [("pull",), ("drain", 0), ("backup",), ("end",), ("rolling switch",)])
+        events, error = self.run_apply(rolling_update=True, drain=(3,), scheduled=True)
+        self.assertEqual(error, "")
+        self.assertEqual(events, [("pull",), ("drain", 1800), ("end",)])
+
+    def test_failed_rolling_backup_leaves_the_running_release_untouched(self):
+        events, error = self.run_apply(rolling_update=True, fail_backup=True)
+        self.assertEqual(error, "Pre-update backup failed.")
+        self.assertEqual(events, [("pull",), ("drain", 1800), ("backup",), ("end",)])
 
     def test_timeout_can_wait_another_half_hour(self):
         events, error = self.run_apply(drain=(3, 0), tty=True, answers=("w",))
