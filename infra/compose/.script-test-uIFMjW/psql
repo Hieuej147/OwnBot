@@ -1,7 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-
-[[ "$PGPASSWORD" == "$TEST_SECRET" && "$*" == *'--username=ownbot'* ]]
-if [[ "$*" == *'--file=-'* ]]; then cat > "$TEST_WORK/sql"
-elif [[ ${TEST_BAD_COUNTS:-} == yes ]]; then printf 'users|9%s' "${TEST_COUNTS#users|}"
-else printf '%s' "$TEST_COUNTS"; fi

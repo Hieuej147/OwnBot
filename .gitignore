@@ -86,3 +86,6 @@ infra/compose/pitr/bin/
 
 # Development runtime state (model gateway socket)
 /.dev/
+
+# Scratch directories the deployment and production script tests make beside the scripts
+.script-test-*/
