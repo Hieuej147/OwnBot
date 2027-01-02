@@ -68,10 +68,10 @@ function People({ people, changed }: { people: readonly Person[]; changed: () =>
       <SheetItem icon="users" label="Access and sessions" detail={selected?.role === "member" ? "Bots, MCP servers and sign-ins" : "MCP servers and sign-ins"}
         testID="person-access" onPress={openAccess} />
       {role === "owner" && selected?.role && selected.role !== "owner" && <>
-        {!selected.revoked && <MemberWebAccess key={selected.id} personId={selected.id}
+        {!selected.revoked && <MemberWebAccess key={`web-${selected.id}`} personId={selected.id}
           update={(allowed) => change((id) => setMemberWebAccess(request, allowed, id))} />}
         <SheetItem icon="clock" label="Visited hosts" onPress={() => setShowVisits(!showVisits)} />
-        {showVisits && <VisitedHosts key={selected.id} personId={selected.id} />}
+        {showVisits && <VisitedHosts key={`visits-${selected.id}`} personId={selected.id} />}
       </>}
       {role === "owner" && selected?.ownerProviders && !selected.revoked && OwnerGatewayProviderSchema.options.map((id) =>
         <SheetItem key={id} icon="server" label={`Use my ${PROVIDER_NAMES[id]} account`} onPress={() => setProvider(id)} />)}
