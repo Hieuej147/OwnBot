@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { createDb, users } from "@ownbot/db";
-import { createScratchDatabase, migrateScratchDatabase } from "@ownbot/db/migration-test-db.ts";
+import { createScratchDatabase, migrateScratchDatabase } from "@ownbot/db/migration-test-db";
 import { expect, test, vi } from "vitest";
-import { createProviderSettings } from "./provider-settings.ts";
+import { createProviderSettings } from "../../../apps/server/src/services/provider-settings.ts";
 
 test.skipIf(process.env.VERIFY_DATABASE !== "1")("owner provider edits use one connection for both provider locks", async () => {
   const scratch = await createScratchDatabase();

@@ -7,8 +7,7 @@ import postgres from "postgres";
 import { databaseUrl } from "./database-url.ts";
 import { readDatabaseSettings } from "./database-settings.ts";
 import { instrumentDatabase } from "./metrics.ts";
-import { createPoolCheckout, withPoolCheckout } from "./pool-checkout.ts";
-import { configureProviderTransactions } from "./provider-transactions.ts";
+import { createPoolCheckout, recordPoolSize, withPoolCheckout } from "./pool-checkout.ts";
 import * as schema from "./schema.ts";
 
 export { databaseUrl } from "./database-url.ts";
@@ -83,7 +82,7 @@ export function createDb(connectionString?: string, source?: NodeJS.ProcessEnv):
   const dml = withPoolCheckout(client, checkout);
   instrumentDatabase(dml);
   const db = drizzle(dml, { schema });
-  configureProviderTransactions(db, poolMax);
+  recordPoolSize(db, poolMax);
   return {
     db,
     listen: (channel, notify, ready) => realtime.listen(channel, notify, ready),

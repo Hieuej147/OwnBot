@@ -1,5 +1,17 @@
 import type postgres from "postgres";
 
+const poolSizes = new WeakMap<object, number>();
+
+/** Remember how many connections a database handle from createDb may hold. */
+export function recordPoolSize(db: object, poolMax: number): void {
+  poolSizes.set(db, poolMax);
+}
+
+/** The pool size createDb recorded for this handle, so callers can leave part of the pool free. */
+export function poolSize(db: object): number | undefined {
+  return poolSizes.get(db);
+}
+
 const SLOW_CHECKOUT_MS = 1_000;
 const SATURATION_REPORT_INTERVAL_MS = 10_000;
 

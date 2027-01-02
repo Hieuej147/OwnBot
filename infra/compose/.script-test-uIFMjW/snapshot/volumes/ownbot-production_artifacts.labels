@@ -1,0 +1,4 @@
+com.docker.compose.project=ownbot-production
+com.docker.compose.volume=artifacts
+com.docker.compose.config-hash=old
+

@@ -1,5 +1,6 @@
 // Adapted from Rakazo (packages/db/src/billing/provider-transactions.ts), Apache-2.0. Modified by OwnBot contributors.
 import type { Db, DbTransaction } from "./client.ts";
+import { poolSize } from "./pool-checkout.ts";
 
 /**
  * A transaction that waits on a provider (an integration, a payment processor) keeps its
@@ -89,12 +90,13 @@ export function providerTransactionSlots(poolMax: number): number {
 const PROVIDER_TRANSACTION_WAIT_MS = 60_000;
 const gates = new WeakMap<Db, ProviderTransactionGate>();
 
-export function configureProviderTransactions(db: Db, poolMax: number): void {
-  gates.set(db, createProviderTransactionGate(providerTransactionSlots(poolMax)));
-}
-
 export function runProviderTransaction<T>(db: Db, key: string, work: (tx: DbTransaction) => Promise<T>): Promise<T> {
-  const gate = gates.get(db);
-  if (!gate) throw new Error("Provider transactions require a configured database pool");
+  let gate = gates.get(db);
+  if (!gate) {
+    const poolMax = poolSize(db);
+    if (poolMax === undefined) throw new Error("Provider transactions require a configured database pool");
+    gate = createProviderTransactionGate(providerTransactionSlots(poolMax));
+    gates.set(db, gate);
+  }
   return gate.run(key, () => db.transaction(work), PROVIDER_TRANSACTION_WAIT_MS);
 }

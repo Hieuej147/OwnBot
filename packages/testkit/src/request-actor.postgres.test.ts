@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createDb, hostDeviceKeys, sessions, userRoles, users } from "@ownbot/db";
-import { createScratchDatabase, migrateScratchDatabase } from "@ownbot/db/migration-test-db.ts";
+import { createScratchDatabase, migrateScratchDatabase } from "@ownbot/db/migration-test-db";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { expect, test, vi } from "vitest";
-import { mapHttpError } from "../http/errors.ts";
-import { createPersonalProviders } from "../services/personal-providers.ts";
-import { requireUser, type AppAuth } from "./app-auth.ts";
+import { mapHttpError } from "../../../apps/server/src/http/errors.ts";
+import { createPersonalProviders } from "../../../apps/server/src/services/personal-providers.ts";
+import { requireUser, type AppAuth } from "../../../apps/server/src/auth/app-auth.ts";
 
 test.skipIf(process.env.VERIFY_DATABASE !== "1")("resolves each request actor and rechecks provider credentials on the transaction connection", async () => {
   const scratch = await createScratchDatabase();
