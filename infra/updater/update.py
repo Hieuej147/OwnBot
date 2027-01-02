@@ -291,12 +291,9 @@ def apply(current, candidate, *, now=False, scheduled=False):
     verify_checkout(candidate)
     # Download first: a failed pull must not quiesce the running release for a backup.
     pull_images(candidate, computers)
-    if rolling.supports_rolling(services):
+    rolling_update = rolling.supports_rolling(services)
+    if rolling_update:
         rolling.preflight(target, services)
-        pre_update_backup()
-        switch_release(current, candidate, computers, pins, None, rolling_from=services)
-        print(f"OwnBot updated to {candidate.version}.")
-        return
 
     owner = str(uuid4())
     cleanup_drain = True
@@ -304,8 +301,16 @@ def apply(current, candidate, *, now=False, scheduled=False):
         proceed, cleanup_drain = wait_for_runs(target, owner, now=now, scheduled=scheduled)
         if not proceed:
             return
+        # Both paths back up with the services stopped: backup.sh refuses to copy a running deployment.
         pre_update_backup("--quiesce")
-        switch_release(current, candidate, computers, pins, owner if cleanup_drain else None)
+        if rolling_update:
+            # Replicas drain one at a time during the switch, so the host drain ends after the backup.
+            if cleanup_drain:
+                end_update_drain(target, owner)
+                cleanup_drain = False
+            switch_release(current, candidate, computers, pins, None, rolling_from=services)
+        else:
+            switch_release(current, candidate, computers, pins, owner if cleanup_drain else None)
     finally:
         if cleanup_drain:
             # Resolve Compose from the current checkout after startup or rollback.
