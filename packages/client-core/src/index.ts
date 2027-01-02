@@ -56,3 +56,5 @@ export { fallbackInterval, FEED_STALE_MS } from "./feed-polling.js";
 export { catchUpChatPages, mergeChatPages, orderedChats, type ChatPages } from "./chat-catchup.js";
 export { recentBotActivity } from "./recent-bot-activity.js";
 export { createBotApprovalRefresh } from "./bot-approval-expiry.js";
+export * from "./auth-event-text.ts";
+export * from "./session-label.ts";

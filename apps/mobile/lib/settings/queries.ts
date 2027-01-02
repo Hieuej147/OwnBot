@@ -32,6 +32,11 @@ export const useProviderSettings = () => useSetting(settingKey("providers"), api
 export const useMemberWebAccess = (personId?: string) => useSetting(settingKey("member-web-access", personId),
   (request, signal) => api.getMemberWebAccess(request, signal, personId));
 export const usePeople = () => useSetting(settingKey("people"), api.listPeople);
+export const usePersonAccess = (personId: string) => useSetting(settingKey("person-access", personId), (request, signal) => api.getPersonAccess(request, personId, signal));
+export const usePersonSessions = (personId: string) => useSetting(settingKey("person-sessions", personId), (request, signal) => api.getPersonSessions(request, personId, signal));
+export const useSignInActivity = () => useSetting(settingKey("sign-in-activity"), api.listSignInActivity);
+export const useMemberProviders = (enabled: boolean) => useSetting(settingKey("member-providers"), api.listMemberProviders, undefined, enabled);
+export const useMcpServers = () => useSetting(settingKey("mcp-servers"), api.listMcpServers);
 export const useInvitations = () => useSetting(queryKeys.hostInvitations, api.listInvitations);
 export const useConnections = () => useSetting(settingKey("connections"), api.readConnections);
 export const useGrants = (botId: string) => useSetting(settingKey("grants", botId), (request, signal) => api.listGrants(request, botId, signal));
