@@ -202,7 +202,7 @@ Workspace file operations can share an agent computer with CLI turns. Governed s
 | `MODEL_GATEWAY_ACCOUNT_STORE_KEY` | Unset | Gateway-only encryption key for personal sign-ins. Generate it with `openssl rand -hex 32` and keep it distinct from `MODEL_GATEWAY_KEY`. |
 | `MODEL_GATEWAY_CLAUDE_SETUP_TOKEN` | `false` | Enables Claude setup-token sign-in. Enable only after Anthropic approves this use for your deployment. |
 
-With the gateway and its account store enabled, use **Settings → Providers** to connect your account on Docker or Kubernetes. The owner can also find the gateway sign-in link under **Host providers**. Codex and Kimi use device codes. Claude uses a gated setup token. Mistral Vibe, Pi, OpenCode, DeepSeek, OpenRouter, Inception, Copilot and Antigravity use API keys.
+With the gateway and its account store enabled, use **Settings → Providers** on the web or on mobile to connect your account on Docker or Kubernetes. The mobile app seals a pasted key or token on the phone, as the browser does, so only the gateway can read it. The owner can also find the gateway sign-in link under **Host providers**. Codex and Kimi use device codes. Claude uses a gated setup token. Mistral Vibe, Pi, OpenCode, DeepSeek, OpenRouter, Inception, Copilot and Antigravity use API keys.
 
 Pi accepts a named key in `NAME=value` format for Anthropic, OpenAI, DeepSeek, OpenRouter, Mistral, Groq, Cerebras, xAI, Together or Fireworks. OpenCode takes an OpenCode Go key, Copilot BYOK takes an OpenAI API key, and Antigravity takes a Gemini API key. Docker also offers direct CLI sign-in.
 

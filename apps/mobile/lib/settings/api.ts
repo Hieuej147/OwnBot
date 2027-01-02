@@ -3,11 +3,12 @@ import {
   ConnectCheckSchema, ConnectionCatalogSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, HostInviteCreatedSchema, HostInvitesResponseSchema,
   MemberWebAccessSettingSchema, MemberWebVisitsSchema, PeopleResponseSchema, PersonalProviderFlowSchema, ProviderNativeToolPreferenceSchema, ProviderSettingSchema, ProviderSettingsSchema, type ProviderNativeToolMode, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
   type OwnerGatewayProvider, type OwnerProviderGrantBody, type BeginConnectBody, type BotMemoryInclusion, type PersonalProviderAnswer, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
-  AuthEventsResponseSchema, HostAccessResponseSchema, HostMemberProvidersSchema, HostSessionsResponseSchema, McpServersResponseSchema,
+  AuthEventsResponseSchema, GatewaySignInFlowSchema, type GatewaySignInFlow, HostAccessResponseSchema, HostMemberProvidersSchema, HostSessionsResponseSchema, McpServersResponseSchema,
   type BotAccessLevel, type ModelGatewayProvider, type SharedProviderQuota,
 } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
-import { hostEmpty, hostJson, jsonInit } from "../api/json";
+import { HostResponseError, hostEmpty, hostJson, jsonInit } from "../api/json";
+import { sealGatewayAnswer } from "./gateway-answer";
 
 const id = encodeURIComponent;
 const bot = (botId: string) => `/api/bots/${id(botId)}`;
@@ -122,5 +123,27 @@ export const cancelPersonalProvider = (request: HostRequest, provider: ProviderI
   hostEmpty(request, `${personalPath(provider)}/login/${flow}/cancel`, { method: "POST", cache: "no-store" });
 export const disconnectPersonalProvider = (request: HostRequest, provider: ProviderId) =>
   hostEmpty(request, `${personalPath(provider)}/disconnect`, { method: "POST", cache: "no-store" });
+
+const gatewayPath = (provider: ProviderId) => `${personalPath(provider)}/gateway`;
+const gatewayFlow = (request: HostRequest, path: string, init: RequestInit = {}) =>
+  hostJson(request, path, GatewaySignInFlowSchema, { method: "POST", cache: "no-store", ...init });
+export const startGatewaySignIn = (request: HostRequest, provider: ProviderId) => gatewayFlow(request, `${gatewayPath(provider)}/login`);
+/** A short gateway outage keeps the flow and checks again, as on the web, until the flow expires. */
+export async function pollGatewaySignIn(request: HostRequest, provider: ProviderId, flow: GatewaySignInFlow, signal: AbortSignal, now = Date.now) {
+  try {
+    return await gatewayFlow(request, `${gatewayPath(provider)}/login/${flow.id}/poll`, { signal });
+  } catch (error) {
+    const retryAfterMs = Math.max(1000, Math.min(flow.pollAfterMs ?? 1000, 5000));
+    const unavailable = error instanceof TypeError || (error instanceof HostResponseError && [502, 503, 504].includes(error.status));
+    if (unavailable && !signal.aborted && now() + retryAfterMs < flow.expiresAt) return { ...flow, pollAfterMs: retryAfterMs };
+    throw error;
+  }
+}
+export const answerGatewaySignIn = (request: HostRequest, provider: ProviderId, flow: GatewaySignInFlow, secret: string) =>
+  gatewayFlow(request, `${gatewayPath(provider)}/login/${flow.id}/answer`, jsonInit("POST", sealGatewayAnswer(flow, secret)));
+export const cancelGatewaySignIn = (request: HostRequest, provider: ProviderId, flowId: string) =>
+  hostEmpty(request, `${gatewayPath(provider)}/login/${flowId}/cancel`, { method: "POST", cache: "no-store" });
+export const disconnectGatewaySignIn = (request: HostRequest, provider: ProviderId) =>
+  hostEmpty(request, `${gatewayPath(provider)}/disconnect`, { method: "POST", cache: "no-store" });
 /** Leave this host as a member or admin: the host revokes every session and device key of the caller. */
 export const leaveHost = (request: HostRequest) => hostEmpty(request, "/api/me/leave", { method: "POST" });

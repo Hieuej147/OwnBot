@@ -24,6 +24,7 @@ export * from "./channel-tasks.ts";
 export * from "./channel-work.ts";
 export * from "./mentions.ts";
 export * from "./provider-catalog.ts";
+export * from "./gateway-sign-in.ts";
 export * from "./bot-memories.ts";
 export * from "./skill-problem.ts";
 export * from "./live-draft.ts";

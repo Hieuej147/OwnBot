@@ -52,9 +52,9 @@ it.skipIf(process.env.VERIFY_KUBERNETES_SIGN_IN !== "1")("signs in through pods 
     await core.createNamespacedPod({ namespace, body: {
       metadata: { name, labels: { "app.kubernetes.io/name": "ownbot-provider-helper" } },
       spec: { automountServiceAccountToken: false, restartPolicy: "Never", securityContext: { fsGroup: 1000 }, containers: [{
-        name: "check", image: options.computerImage, command: ["/bin/sh", "-c", "test -s /home/check/auth.json"],
+        name: "check", image: options.computerImage, command: ["/bin/sh", "-c", "test -s /var/lib/ownbot-check/auth.json"],
         securityContext: { runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
-        volumeMounts: [{ name: "home", mountPath: "/home/check" }],
+        volumeMounts: [{ name: "home", mountPath: "/var/lib/ownbot-check" }],
       }], volumes: [{ name: "home", persistentVolumeClaim: { claimName } }] },
     } });
     const phase = await until(async () => (await core.readNamespacedPod({ name, namespace })).status?.phase, (value) => value === "Succeeded" || value === "Failed");

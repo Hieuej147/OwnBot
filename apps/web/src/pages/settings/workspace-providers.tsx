@@ -1,5 +1,5 @@
-import { CLAUDE_SETUP_TOKEN_MAX_LENGTH, CODEX_DEVICE_VERIFICATION_URL, GATEWAY_API_KEY_MAX_LENGTH, GatewayApiKeyProviderSchema, PROVIDER_NAMES, type ProviderId, type GatewaySignInFlow, KUBERNETES_CLI_SIGNIN_UNAVAILABLE, PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
-import { ownerUsageText, personalProviderRow } from "@ownbot/client-core";
+import { GatewayApiKeyProviderSchema, type ProviderId, type GatewaySignInFlow, KUBERNETES_CLI_SIGNIN_UNAVAILABLE, PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
+import { gatewayAnswerPrompt, gatewayDeviceProviderName, gatewaySignInRow, ownerUsageText, personalProviderRow } from "@ownbot/client-core";
 import { useEffect, useState } from "react";
 import { answerGatewaySignIn, cancelGatewaySignIn, disconnectGatewaySignIn, pollGatewaySignIn, startGatewaySignIn, answerPersonalProvider, cancelPersonalProvider, disconnectPersonalProvider, pollPersonalProvider, startPersonalProvider } from "../../lib/providers/personal";
 import { usePageSidebar } from "../../app/use-page-sidebar";
@@ -94,9 +94,8 @@ export function GatewaySignInPanel({ flow, pending, submit, provider }: {
   const [token, setToken] = useState("");
   const { challenge } = flow;
   if (challenge?.kind === "device") {
-    const provider = challenge.url === CODEX_DEVICE_VERIFICATION_URL ? "Codex" : "Kimi";
     return <div className="space-y-2 pt-2 text-sm">
-      <a href={challenge.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Open {provider} sign-in</a>
+      <a href={challenge.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Open {gatewayDeviceProviderName(challenge.url)} sign-in</a>
       <div className="flex flex-wrap items-center gap-2">
         <span>Device code <code>{challenge.code}</code></span>
         <Button size="sm" variant="outline" onClick={async () => {
@@ -111,25 +110,20 @@ export function GatewaySignInPanel({ flow, pending, submit, provider }: {
       </div>
     </div>;
   }
-  if (!challenge || !flow.nonce) return null;
-  const mistral = challenge.kind === "mistral_api_key";
-  const apiKey = mistral || challenge.kind === "api_key";
-  const providerName = mistral ? "Mistral" : provider ? PROVIDER_NAMES[provider] : "Provider";
-  const apiKeyName = provider === "copilot" ? "OpenAI API key" : provider === "antigravity" ? "Gemini API key" : providerName + " API key";
+  const prompt = gatewayAnswerPrompt(challenge, provider);
+  if (!prompt || !flow.nonce) return null;
+  const { instruction } = prompt;
   return <div className="space-y-2 pt-2 text-sm">
-    {mistral ? <p>Paste your personal <code>MISTRAL_API_KEY</code>.</p>
-      : provider === "pi" ? <p>Paste a named model provider key in <code>NAME=value</code> format.</p>
-      : apiKey ? <p>Paste your {provider === "opencode" ? "OpenCode Go API key" : apiKeyName}.</p>
-      : <p>Run <code>claude setup-token</code> on your machine and paste the token here.</p>}
+    <p>{instruction.before}{instruction.code && <code>{instruction.code}</code>}{instruction.after}</p>
     <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
       event.preventDefault();
       if (pending || !token.trim()) return;
       submit(token.trim());
       setToken("");
     }}>
-      <Input type="password" aria-label={apiKey ? apiKeyName : "Claude setup token"} autoComplete="off" value={token}
-        maxLength={apiKey ? GATEWAY_API_KEY_MAX_LENGTH : CLAUDE_SETUP_TOKEN_MAX_LENGTH} onChange={(event) => setToken(event.target.value)} className="w-60" />
-      <Button size="sm" type="submit" disabled={pending || !token.trim()}>Connect {mistral ? "Vibe" : apiKey ? providerName : "Claude"}</Button>
+      <Input type="password" aria-label={prompt.field} autoComplete="off" value={token}
+        maxLength={prompt.maxLength} onChange={(event) => setToken(event.target.value)} className="w-60" />
+      <Button size="sm" type="submit" disabled={pending || !token.trim()}>{prompt.submit}</Button>
     </form>
   </div>;
 }
@@ -191,7 +185,7 @@ export function GatewayProviderRow({ provider, changed }: {
     }
   }
 
-  const label = state === "connecting" ? "Connecting" : state === "ready" ? "Ready" : state === "not_connected" ? "Not connected" : "Needs reconnect";
+  const { status: label, connectLabel } = gatewaySignInRow(state, gatewaySignIn.canConnect);
   const usage = provider.sharedUsage ?? provider.ownerUsage;
   return <SettingsRow label={id === "mistral" ? "Mistral Vibe" : provider.name} control={<>
     <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">{label}</span>
@@ -200,8 +194,8 @@ export function GatewayProviderRow({ provider, changed }: {
       : <>
         {state === "ready" && <Button size="sm" variant="outline" disabled={pending}
           onClick={() => void act(() => disconnectGatewaySignIn(id))}>Disconnect</Button>}
-        {gatewaySignIn.canConnect && <Button size="sm" variant={state === "ready" ? "outline" : "default"} disabled={pending}
-          onClick={() => void act(() => startGatewaySignIn(id))}>{state === "ready" ? "Reconnect" : state === "connecting" ? "Resume sign-in" : "Connect"}</Button>}
+        {connectLabel && <Button size="sm" variant={state === "ready" ? "outline" : "default"} disabled={pending}
+          onClick={() => void act(() => startGatewaySignIn(id))}>{connectLabel}</Button>}
       </>}
   </>}>
     {provider.access !== "own_sign_in" && provider.access !== "unavailable" &&
