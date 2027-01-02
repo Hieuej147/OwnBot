@@ -1,5 +1,5 @@
 import {
-  SHARED_PROVIDER_ACCESS, SharedProviderQuotaSchema, type BotAccessLevel, type BotRecord, type HostAccessResponse, type HostSession, type SharedProviderQuota,
+  SHARED_PROVIDER_ACCESS, SharedProviderQuotaSchema, type BotAccessLevel, type BotRecord, type HostAccessResponse, type SharedProviderQuota,
 } from "@ownbot/contracts";
 import { HostResponseError } from "../api/json";
 
@@ -24,10 +24,6 @@ export function runLimits(daily: string, concurrent: string): SharedProviderQuot
   const limit = (text: string) => text.trim() === "" ? null : Number(text);
   const quota = SharedProviderQuotaSchema.safeParse({ dailyRunLimit: limit(daily), concurrentRunLimit: limit(concurrent) });
   return quota.success ? quota.data : undefined;
-}
-
-export function sessionLabel(session: HostSession) {
-  return session.name ?? (session.kind === "device" ? "Device" : "Browser session");
 }
 
 /** Whether a failed leave still removed the caller: the host revoked access but is still cleaning up. */

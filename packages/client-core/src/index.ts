@@ -57,3 +57,4 @@ export { catchUpChatPages, mergeChatPages, orderedChats, type ChatPages } from "
 export { recentBotActivity } from "./recent-bot-activity.js";
 export { createBotApprovalRefresh } from "./bot-approval-expiry.js";
 export * from "./auth-event-text.ts";
+export * from "./session-label.ts";

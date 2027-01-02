@@ -1,7 +1,7 @@
-import type { BotRecord, HostSession } from "@ownbot/contracts";
+import type { BotRecord } from "@ownbot/contracts";
 import { expect, test } from "vitest";
 import { changePersonAccess, leaveHost, listPeople, revokePersonSession, setSharedProviderQuota } from "./api";
-import { leftHost, memberBotChoices, runLimits, sessionLabel } from "./people";
+import { leftHost, memberBotChoices, runLimits } from "./people";
 import { personDetail } from "./text";
 
 const PERSON = "11111111-1111-4111-8111-111111111111";
@@ -44,12 +44,6 @@ test("run limits treat an empty field as no limit and refuse numbers out of rang
   expect(runLimits("ten", "")).toBeUndefined();
 });
 
-test("sessions without a name say what kind they are", () => {
-  const session = { id: PERSON, userId: PERSON, createdAt: "2027-01-01T00:00:00.000Z", expiresAt: "2027-02-01T00:00:00.000Z" };
-  expect(sessionLabel({ ...session, kind: "device", name: null } as HostSession)).toBe("Device");
-  expect(sessionLabel({ ...session, kind: "browser", name: null } as HostSession)).toBe("Browser session");
-  expect(sessionLabel({ ...session, kind: "device", name: "Test phone" } as HostSession)).toBe("Test phone");
-});
 
 test("a person's row says whether they ever signed in", () => {
   const person = { id: PERSON, email: "member@example.test", name: "Sample Member", role: "member" as const, configuredAdmin: false, revoked: false, createdAt: "2027-01-01T00:00:00.000Z" };

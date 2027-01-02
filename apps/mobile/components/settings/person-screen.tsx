@@ -1,4 +1,4 @@
-import { ownerUsageText } from "@ownbot/client-core";
+import { ownerUsageText, sessionLabel } from "@ownbot/client-core";
 import { CLI_SHARING_TERMS, PROVIDER_NAMES, type BotAccessLevel, type HostSession, type McpServer, type Person, type SharedProviderUsage } from "@ownbot/contracts";
 import { useLocalSearchParams } from "expo-router";
 import { memo, useCallback, useState } from "react";
@@ -8,7 +8,7 @@ import { useAction } from "../../lib/api/use-action";
 import { useBotRecords } from "../../lib/bots/queries";
 import { useSession } from "../../lib/session/session";
 import { changePersonAccess, revokePersonSession, setSharedProviderQuota, type PersonAccessChange } from "../../lib/settings/api";
-import { memberBotChoices, runLimits, sessionLabel, type MemberBotChoice } from "../../lib/settings/people";
+import { memberBotChoices, runLimits, type MemberBotChoice } from "../../lib/settings/people";
 import { useMcpServers, usePeople, usePersonAccess, usePersonSessions, useRole } from "../../lib/settings/queries";
 import { peopleFailure } from "../../lib/settings/text";
 import { Button } from "../shared/button";
