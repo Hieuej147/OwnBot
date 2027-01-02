@@ -6,7 +6,7 @@ from typing import Annotated, get_args, get_origin
 from langchain_core.tools import tool
 from langgraph.errors import GraphBubbleUp
 from langgraph.prebuilt import ToolRuntime
-from ownbot_agent_kit.langgraph.approval import request_approval
+from ownbot_agent_kit.langgraph.approval import native_tool, request_approval
 from pydantic import Field, ValidationError
 
 from . import calculator
@@ -102,6 +102,7 @@ class ResearchToolkit:
         self.budget = budget
 
     def _search_tool(self, search: Callable, name: str, description: str):
+        @native_tool("read_only")
         @research_tool(name=name, description=description)
         async def search_tool(
             query: str, runtime: ToolRuntime, count: int = 10, freshness: str | None = None,
@@ -116,6 +117,7 @@ class ResearchToolkit:
         return search_tool
 
     def _reader_tool(self, *, pdf: bool, name: str, description: str):
+        @native_tool("read_only")
         @research_tool(name=name, description=description)
         async def read_document(
             url: str, runtime: ToolRuntime,
@@ -131,16 +133,19 @@ class ResearchToolkit:
         return read_document
 
     def build(self):
+        @native_tool("effect", approval="allow")
         @research_tool
         async def note_source(url: str, title: str, note: str, runtime: ToolRuntime) -> str:
             """Save a public source URL, title, and your own short evidence note. Do not copy search snippets."""
             return result(await self.sources.note(runtime, url, title, note))
 
+        @native_tool("read_only")
         @research_tool
         async def list_sources(runtime: ToolRuntime, after: int = 0) -> str:
             """List up to 20 saved sources with citeable IDs. Pass next_after back as after to continue."""
             return result(await self.sources.entries(runtime, after=after))
 
+        @native_tool("effect", approval="allow")
         @research_tool
         async def save_report(title: str, markdown: str, cited_ids: list[str], runtime: ToolRuntime) -> str:
             """Save the current draft or final report. Cite using [s1] markers and include the cited IDs in cited_ids."""
@@ -148,11 +153,13 @@ class ResearchToolkit:
                 runtime, title, markdown, cited_ids, fact_checked=await self.budget.fact_checked(runtime),
             ))
 
+        @native_tool("read_only")
         @research_tool
         async def read_report(runtime: ToolRuntime) -> str:
             """Read the latest draft or final report for this conversation."""
             return result(await self.sources.read_report(runtime))
 
+        @native_tool("effect", approval="custom")
         @research_tool
         async def request_more_budget(reason: str, runtime: ToolRuntime) -> str:
             """Ask to add one allowance this turn, using a short explanation in the person's language. Call this tool alone."""
@@ -166,11 +173,13 @@ class ResearchToolkit:
                 return result({"error": "The extra research allowance was declined."})
             return result(await self.budget.apply_approval(runtime))
 
+        @native_tool("read_only")
         @research_tool
         async def calculate(expression: str) -> str:
             """Evaluate arithmetic on numbers with +, -, *, /, //, %, **, and parentheses."""
             return result(calculator.calculate(expression))
 
+        @native_tool("read_only")
         @research_tool
         async def summarize_numbers(numbers: Annotated[list[float], Field(min_length=1, max_length=1000)]) -> str:
             """Compute count, sum, mean, median, extrema, and population standard deviation."""

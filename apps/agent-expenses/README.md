@@ -61,7 +61,7 @@ Set `AGENT_DATABASE_URL` to the agent database connection string and `AGENT_STOR
 
 ## Customize the graph
 
-The app creates a `StateGraph(ChatState)` and installs the kit's model and tool nodes with `attach_host_tools`. Add LangChain `@tool` functions to `native_tools` and list allowed OwnBot tools in `HOST_TOOLS`. The deletion tool uses the shared `request_approval` helper when approvals are enabled. Ledger tools use the kit's conversation namespace helper with the LangGraph store. See the [module table and integration examples](../../packages/agent-kit/README.md) for `create_agent`, settings, and storage.
+The app creates a `StateGraph(ChatState)` and installs the kit's model and tool nodes with `attach_host_tools`. Add LangChain `@tool` functions to `native_tools` and list allowed OwnBot tools in `HOST_TOOLS`. Summaries are read-only. Recording and categorizing are explicitly allowed. Removal uses a custom prompt with the expense and amount, so rules mode asks only once. Ledger tools use the kit's conversation namespace helper with the LangGraph store. See the [module table and integration examples](../../packages/agent-kit/README.md) for `create_agent`, settings, and storage.
 
 ## Test
 

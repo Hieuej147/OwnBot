@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -8,7 +7,7 @@ from langgraph.prebuilt import ToolRuntime
 
 from ownbot_agent_kit import CHAT_HOST_TOOLS, AgentSettings
 from ownbot_agent_kit.langgraph import LangGraphAdapter, attach_host_tools
-from ownbot_agent_kit.langgraph.approval import request_approval
+from ownbot_agent_kit.langgraph.approval import native_tool, request_approval, resolve_policy
 from ownbot_agent_kit.langgraph.graph import ChatState
 from ownbot_agent_kit.langgraph.inputs import conversation_namespace
 from ownbot_agent_kit.models import model_from_environment
@@ -38,6 +37,7 @@ def _result(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+@native_tool("effect", approval="allow")
 @tool
 async def record_expenses(items: list[ledger.ExpenseItem], runtime: ToolRuntime) -> str:
     """Record one or more expenses in this conversation's ledger. Leave category empty when unclear."""
@@ -49,6 +49,7 @@ async def record_expenses(items: list[ledger.ExpenseItem], runtime: ToolRuntime)
     return _result({"added": added, "uncategorized": [entry["id"] for entry in added if entry["category"] is None]})
 
 
+@native_tool("effect", approval="allow")
 @tool
 async def set_expense_category(expense_id: str, category: ledger.Category, runtime: ToolRuntime) -> str:
     """Set the category of a recorded expense, by its id (e1, e2, ...)."""
@@ -60,6 +61,7 @@ async def set_expense_category(expense_id: str, category: ledger.Category, runti
     return _result({"updated": expense_id, "category": category})
 
 
+@native_tool("read_only")
 @tool
 async def summarize_expenses(runtime: ToolRuntime) -> str:
     """Totals of this conversation's ledger per currency and category, and the expenses still uncategorized."""
@@ -68,6 +70,7 @@ async def summarize_expenses(runtime: ToolRuntime) -> str:
 
 
 def remove_expense_tool(require_approval: bool):
+    @native_tool("effect", approval="custom")
     @tool
     async def remove_expense(expense_id: str, runtime: ToolRuntime) -> str:
         """Remove a recorded expense from the ledger, by its id."""
@@ -90,10 +93,11 @@ def remove_expense_tool(require_approval: bool):
 
 def build_graph(*, model, checkpointer, store, require_approval=False):
     prompt = (Path(__file__).resolve().parents[1] / "prompts" / "system.md").read_text(encoding="utf-8")
+    policy = resolve_policy("ask" if require_approval else None)
     builder = StateGraph(ChatState)
     attach_host_tools(
-        builder, model=model, prompt=prompt, allowed=CHAT_HOST_TOOLS,
-        native_tools=[record_expenses, set_expense_category, summarize_expenses, remove_expense_tool(require_approval)],
+        builder, model=model, prompt=prompt, policy=policy, allowed=CHAT_HOST_TOOLS,
+        native_tools=[record_expenses, set_expense_category, summarize_expenses, remove_expense_tool(policy == "ask")],
     )
     return builder.compile(checkpointer=checkpointer, store=store)
 
@@ -113,5 +117,4 @@ def app():
     storage = storage_from_environment(settings)
     return build_app(
         settings=settings, model=model_from_environment(), storage=storage,
-        require_approval=os.environ.get("AGENT_TOOL_POLICY_MODE") == "rules",
     )
