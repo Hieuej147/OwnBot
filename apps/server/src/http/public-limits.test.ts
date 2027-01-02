@@ -10,13 +10,12 @@ import { runWithLogContext } from "../logging/context.ts";
 import { captureLogs } from "@ownbot/runner/logging/memory-sink.ts";
 
 const mocks = vi.hoisted(() => ({
-  isCurrentBrowserSession: vi.fn(), recordBotHookFailure: vi.fn(), getAccessibleBot: vi.fn(),
+  getBrowserSessionAccess: vi.fn(), getAllMembersWebAccess: vi.fn(), recordBotHookFailure: vi.fn(), getAccessibleBot: vi.fn(),
   requireMembership: vi.fn(), adoptAccountTimezone: vi.fn(), tail: vi.fn(),
 }));
 vi.mock("@ownbot/db", async (importOriginal) => ({
   ...await importOriginal<typeof import("@ownbot/db")>(),
   ...mocks,
-  getUserRole: async () => "admin",
   isLocalOwnerEnabled: async () => true,
   getActorAccessEpoch: async () => 0,
   getSignInIdentity: async () => ({ email: "member@example.test", emailVerified: true, providers: [] }),
@@ -52,7 +51,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubEnv("TRUSTED_PROXIES", undefined);
   vi.stubEnv("CLIENT_IP_HEADER", undefined);
-  mocks.isCurrentBrowserSession.mockResolvedValue(true);
+  mocks.getBrowserSessionAccess.mockResolvedValue({ role: "admin", hostOwnerId: id });
   mocks.getAccessibleBot.mockResolvedValue({ id, archivedAt: null });
   mocks.tail.mockImplementation(() => (async function* (): AsyncIterableIterator<BaseEvent> {})());
 });
@@ -93,6 +92,23 @@ test("Better Auth diagnostics use the shared redacting logger", async () => {
   }
 });
 
+test("people administration uses the request actor and resolves it again on the next request", async () => {
+  const app = setup();
+  const path = "/api/admin/host/member-web-access";
+  mocks.getAllMembersWebAccess.mockResolvedValue(true);
+  mocks.getBrowserSessionAccess.mockResolvedValueOnce({ role: "owner", hostOwnerId: "alice" });
+
+  const first = await app.request(path, { headers: { cookie: "alice" } });
+  expect(first.status).toBe(200);
+  await expect(first.json()).resolves.toEqual({ allowed: true });
+  expect(mocks.getBrowserSessionAccess).toHaveBeenCalledTimes(1);
+
+  const second = await app.request(path, { headers: { cookie: "alice" } });
+  expect(second.status).toBe(403);
+  expect(mocks.getBrowserSessionAccess).toHaveBeenCalledTimes(2);
+  expect(mocks.getAllMembersWebAccess).toHaveBeenCalledTimes(1);
+});
+
 test("cookie-session POST rejects a cross-site Origin before the handler", async () => {
   const app = setup();
   const path = "/api/me/timezone/adopt";
@@ -100,7 +116,7 @@ test("cookie-session POST rejects a cross-site Origin before the handler", async
   const body = JSON.stringify({ timezone });
   mocks.adoptAccountTimezone.mockResolvedValue(timezone);
   const response = await app.request(path, post("alice", { origin: "https://other.example.test", referer: `${origin}/` }, body));
-  expect(mocks.isCurrentBrowserSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), "alice", "session-alice");
+  expect(mocks.getBrowserSessionAccess).toHaveBeenCalledExactlyOnceWith(expect.anything(), "alice", "session-alice");
   expect(response.status).toBe(403);
   await expect(response.json()).resolves.toEqual({ error: "origin_refused" });
   expect(mocks.adoptAccountTimezone).not.toHaveBeenCalled();
@@ -333,7 +349,7 @@ test("an open change feed closes before delivering a change once its credential 
   const reader = response.body!.getReader();
   try {
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("event: ready");
-    mocks.isCurrentBrowserSession.mockResolvedValue(false);
+    mocks.getBrowserSessionAccess.mockResolvedValue(undefined);
     notify(JSON.stringify({ userIds: [id], change: { topic: "bots" } }));
     expect(await reader.read()).toEqual({ done: true, value: undefined });
   } finally {
@@ -348,7 +364,7 @@ test("an idle change feed rechecks the credential within a minute of heartbeats 
   const reader = response.body!.getReader();
   try {
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("event: ready");
-    mocks.isCurrentBrowserSession.mockResolvedValue(false);
+    mocks.getBrowserSessionAccess.mockResolvedValue(undefined);
     await vi.advanceTimersByTimeAsync(60_000);
     // Until the check, the stream carries only content-free pings.
     let text = "";

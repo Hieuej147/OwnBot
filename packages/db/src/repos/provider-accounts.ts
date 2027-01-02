@@ -1,6 +1,7 @@
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import type { PersonalProviderHome, ProviderId } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
+import { runProviderTransaction } from "../provider-transactions.ts";
 import { providerAccounts, providerLoginFlows } from "../schema.ts";
 
 export type ProviderAccount = typeof providerAccounts.$inferSelect;
@@ -8,7 +9,12 @@ export type ProviderLoginFlowRecord = typeof providerLoginFlows.$inferSelect;
 export type ProviderAccountScope = { userId: string; provider: ProviderId };
 const match = (scope: ProviderAccountScope) => and(eq(providerAccounts.userId, scope.userId), eq(providerAccounts.provider, scope.provider));
 const flowMatch = (scope: ProviderAccountScope) => and(eq(providerLoginFlows.userId, scope.userId), eq(providerLoginFlows.provider, scope.provider));
-const accountLock = (scope: ProviderAccountScope) => sql`hashtextextended(${`ownbot.provider-account:${scope.userId}:${scope.provider}`}, 0)`;
+const accountKey = (scope: ProviderAccountScope) => `ownbot.provider-account:${scope.userId}:${scope.provider}`;
+const accountLock = (scope: ProviderAccountScope) => sql`hashtextextended(${accountKey(scope)}, 0)`;
+
+export function withProviderAccountTransaction<T>(db: Db, scope: ProviderAccountScope, work: (tx: DbTransaction) => Promise<T>) {
+  return runProviderTransaction(db, accountKey(scope), work);
+}
 
 export function personalProviderHome(account: ProviderAccount): PersonalProviderHome {
   return { userId: account.userId, homeRef: account.homeRef, generation: account.homeGeneration };
@@ -85,7 +91,7 @@ export async function reserveProviderAccountWriter(tx: DbTransaction, scope: Pro
 }
 
 export async function claimProviderAccountWriter(db: Db, scope: ProviderAccountScope, revision: number, until: Date, now = new Date()) {
-  const claim = await db.transaction((tx) => reserveProviderAccountWriter(tx, scope, revision, until, now));
+  const claim = await withProviderAccountTransaction(db, scope, (tx) => reserveProviderAccountWriter(tx, scope, revision, until, now));
   return typeof claim === "string" ? undefined : claim;
 }
 
@@ -104,6 +110,6 @@ export async function releaseProviderAccountWriter(db: Db, scope: ProviderAccoun
 
 /** A host account's readiness is still checked by the supervisor. Its row coordinates writers. */
 export async function claimHostProviderAccountWriter(db: Db, scope: ProviderAccountScope, until: Date, now = new Date()) {
-  const claim = await db.transaction((tx) => reserveProviderAccountWriter(tx, scope, undefined, until, now));
+  const claim = await withProviderAccountTransaction(db, scope, (tx) => reserveProviderAccountWriter(tx, scope, undefined, until, now));
   return typeof claim === "string" ? undefined : { writer: claim.writer };
 }

@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, ne, notExists, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "./client.ts";
 import { DEV_USER_EMAIL, DEV_USER_ID } from "./dev-identity.ts";
 import { claimHostOwner, getHostOwnerId, lockHostOwner, normalizeEmail } from "./repos/auth.ts";
@@ -59,14 +59,15 @@ export async function prepareLocalOwnerSignIn(db: Db, configuredEmail: string): 
 }
 
 /** Allow account linking only for the prepared, still unclaimed local owner. */
-export async function canLinkLocalOwner(db: Db, email: string): Promise<boolean> {
+export async function canLinkLocalOwner(db: Db | DbTransaction, email: string): Promise<boolean> {
   const [owner] = await db.select({ id: users.id }).from(users)
     .innerJoin(userRoles, eq(userRoles.userId, users.id))
-    .where(and(eq(users.id, DEV_USER_ID), eq(users.email, normalizeEmail(email)), eq(userRoles.role, "owner")));
-  return !!owner && !await localOwnerHasIdentity(db);
+    .where(and(eq(users.id, DEV_USER_ID), eq(users.email, normalizeEmail(email)), eq(userRoles.role, "owner"),
+      notExists(db.select({ id: accounts.id }).from(accounts).where(eq(accounts.userId, DEV_USER_ID)))));
+  return !!owner;
 }
 
 /** A process started in local mode retires its anonymous guard once the host switches modes. */
-export async function isLocalOwnerEnabled(db: Db): Promise<boolean> {
+export async function isLocalOwnerEnabled(db: Db | DbTransaction): Promise<boolean> {
   return canLinkLocalOwner(db, DEV_USER_EMAIL);
 }

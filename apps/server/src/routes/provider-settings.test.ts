@@ -14,7 +14,11 @@ test("provider settings allow host managers to send a login code", async () => {
     version: "2.1.263", versions: ["2.1.263"],
   }));
   const app = new Hono();
-  app.use("*", async (c, next) => { c.set("actor", actor); await next(); });
+  app.use("*", async (c, next) => {
+    c.set("actor", actor);
+    c.set("hostOwnerId", owner.id);
+    await next();
+  });
   let gatewayManaged = false;
   const models = vi.fn(async () => ({ models: [] }));
   const configureUpdates = vi.fn(async (value: { checkForCliUpdates: boolean }) => value);
@@ -72,16 +76,16 @@ test("provider settings allow host managers to send a login code", async () => {
   expect(save).toHaveBeenCalledExactlyOnceWith("claude", "native_on");
   expect(await (await preferences()).json()).toEqual({ checkForCliUpdates: false });
   for (const action of runtimeActions) expect((await runtimeAction(action)).status).toBe(200);
-  expect(command.mock.calls).toEqual(runtimeActions.map((action) => ["claude", action]));
+  expect(command.mock.calls).toEqual(runtimeActions.map((action) => ["claude", action, owner.id]));
   command.mockClear();
   const accepted = await post();
   expect(accepted.status).toBe(200);
   expect(accepted.headers.get("cache-control")).toBe("no-store");
   expect(await accepted.text()).not.toContain("temporary-provider-code");
-  expect(command).toHaveBeenCalledExactlyOnceWith("claude", { action: "answer", code: "temporary-provider-code" });
+  expect(command).toHaveBeenCalledExactlyOnceWith("claude", { action: "answer", code: "temporary-provider-code" }, owner.id);
   expect((await app.request("/api/provider-settings/unknown/models")).status).toBe(404);
   expect((await app.request("/api/provider-settings/claude/models")).status).toBe(200);
-  expect(models).toHaveBeenCalledExactlyOnceWith("claude");
+  expect(models).toHaveBeenCalledExactlyOnceWith("claude", owner.id);
 });
 
 test("the provider settings service accepts only the shared model catalog schema", async () => {

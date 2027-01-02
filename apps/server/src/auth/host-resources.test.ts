@@ -25,9 +25,11 @@ test("auth config advertises the desktop routes and still accepts older server p
 
 test("a member can leave only as their authenticated actor", async () => {
   const leave = vi.fn(async () => {});
+  const actor = { id: "member", role: "member", email: "member@example.test", name: null } as const;
   const app = new Hono();
   app.use("/api/*", async (c, next) => {
-    c.set("actorId", "member");
+    c.set("actor", actor);
+    c.set("actorId", actor.id);
     c.set("hostMember", true);
     await next();
   });
@@ -35,7 +37,7 @@ test("a member can leave only as their authenticated actor", async () => {
   app.route("/api/me", memberExitRoutes({ leave } as unknown as PeopleService));
   const response = await app.request("/api/me/leave", { method: "POST", body: JSON.stringify({ userId: "other" }) });
   expect(response.status).toBe(204);
-  expect(leave).toHaveBeenCalledExactlyOnceWith("member");
+  expect(leave).toHaveBeenCalledExactlyOnceWith(actor);
 });
 
 test("members can read and submit actions on their own surfaces", async () => {

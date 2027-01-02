@@ -66,6 +66,7 @@ The development Compose file uses the fixed container name `ownbot-postgres` and
 | `pnpm test` | Default Vitest suite. Database and live Docker tests require explicit opt-in. |
 | `pnpm test:unit` | Vitest with Postgres and Docker test files excluded. |
 | `pnpm test:postgres` | Vitest files matching `postgres.test.ts` with database verification enabled. |
+| `pnpm test:postgres:single-connection` | The same suite with one DML connection per pool. |
 | `pnpm test:e2e` | Web package’s Playwright harness. |
 | `pnpm test:coverage` | Vitest with V8 coverage. |
 | `pnpm build:production` | Builds the web app and runs the production build check. |

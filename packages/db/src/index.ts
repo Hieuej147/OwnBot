@@ -1,5 +1,6 @@
 export * from "./schema.ts";
 export * from "./client.ts";
+export { ProviderTransactionBusyError } from "./provider-transactions.ts";
 export * from "./scope.ts";
 export * from "./repos/gateway-sign-in-flows.ts";
 export * from "./seed.ts";

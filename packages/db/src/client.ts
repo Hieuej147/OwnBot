@@ -1,11 +1,14 @@
 // Adapted from Rakazo (packages/db/src/client.ts (earlier path)), Apache-2.0. Modified by OwnBot contributors.
 import type { ChangeEvent } from "@ownbot/contracts";
+import { logEvent } from "@ownbot/contracts/logging/logger.ts";
 import { sql } from "drizzle-orm";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { databaseUrl } from "./database-url.ts";
 import { readDatabaseSettings } from "./database-settings.ts";
 import { instrumentDatabase } from "./metrics.ts";
+import { createPoolCheckout, withPoolCheckout } from "./pool-checkout.ts";
+import { configureProviderTransactions } from "./provider-transactions.ts";
 import * as schema from "./schema.ts";
 
 export { databaseUrl } from "./database-url.ts";
@@ -63,8 +66,11 @@ export async function notifyRunPreview(db: Db, channel: RunPreviewChannel, paylo
 export function createDb(connectionString?: string, source?: NodeJS.ProcessEnv): DatabaseHandle {
   const url = connectionString ?? databaseUrl();
   // Explicit DSNs (including migration scratch databases) do not inherit the host LISTEN DSN.
-  const { poolMax, realtimeUrl } = readDatabaseSettings(url, source ?? (connectionString === undefined
-    ? process.env : { DB_POOL_MAX: process.env.DB_POOL_MAX }));
+  const { poolMax, checkoutTimeoutMs, realtimeUrl } = readDatabaseSettings(url, source ?? (connectionString === undefined
+    ? process.env : {
+      DB_POOL_MAX: process.env.DB_POOL_MAX,
+      DB_POOL_CHECKOUT_TIMEOUT_MS: process.env.DB_POOL_CHECKOUT_TIMEOUT_MS,
+    }));
   const settings = {
     max: poolMax,
     idle_timeout: 20,
@@ -73,12 +79,16 @@ export function createDb(connectionString?: string, source?: NodeJS.ProcessEnv):
   };
   const client = postgres(url, settings);
   const realtime = realtimeUrl === url ? client : postgres(realtimeUrl, { ...settings, max: 1 });
-  instrumentDatabase(client);
-  const db = drizzle(client, { schema });
+  const checkout = createPoolCheckout(poolMax, checkoutTimeoutMs, (counts) => logEvent({ event: "db.pool.saturated", ...counts }));
+  const dml = withPoolCheckout(client, checkout);
+  instrumentDatabase(dml);
+  const db = drizzle(dml, { schema });
+  configureProviderTransactions(db, poolMax);
   return {
     db,
     listen: (channel, notify, ready) => realtime.listen(channel, notify, ready),
     async close() {
+      checkout.close();
       await Promise.all([client.end({ timeout: 5 }), ...(realtime === client ? [] : [realtime.end({ timeout: 5 })])]);
     },
   };

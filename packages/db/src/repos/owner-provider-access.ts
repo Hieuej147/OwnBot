@@ -1,9 +1,10 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { ModelGatewayProviderSchema, OwnerGatewayProviderSchema, type ExecutionIntent, type OwnerGatewayProvider, type OwnerProviderGrantBody, type ModelGatewayProvider, type ModelGatewayMode, type RunLease, type SharedProviderQuota } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
+import { runProviderTransaction } from "../provider-transactions.ts";
 import { botComputers, botComputerSessions, bots, hostMemberProviders, ownerProviderGrants, ownerProviderRuns, runs, sharedProviderQuotas, threads } from "../schema.ts";
 import { hasActorAccess } from "./actor-access.ts";
-import { getHostOwnerId, getUserRole, recordAuthEvent } from "./auth.ts";
+import { getHostOwnerId, getUserRole, hostOwnerIdSelection, recordAuthEvent } from "./auth.ts";
 import { getAccessibleBot, hasActiveBotAccess, hasSharedCliAccess } from "./host-access.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { getPersonalGatewaySelection, getReadyPersonalGatewayRevision } from "./gateway-provider-accounts.ts";
@@ -20,10 +21,8 @@ async function lockGrant(tx: DbTransaction, userId: string, provider: ModelGatew
 }
 
 export async function getOwnerProviderGrant(db: Db | DbTransaction, userId: string, provider: OwnerGatewayProvider) {
-  const ownerId = await getHostOwnerId(db);
-  if (!ownerId) return;
   const [grant] = await db.select().from(ownerProviderGrants).where(and(
-    eq(ownerProviderGrants.ownerId, ownerId), eq(ownerProviderGrants.userId, userId), eq(ownerProviderGrants.provider, provider),
+    eq(ownerProviderGrants.ownerId, hostOwnerIdSelection), eq(ownerProviderGrants.userId, userId), eq(ownerProviderGrants.provider, provider),
   ));
   return grant;
 }
@@ -96,8 +95,8 @@ async function providerUsage(db: Db | DbTransaction, ownerId: string, userId: st
   return { ...row!, resetsAt: new Date(row!.resetsAt).toISOString() };
 }
 
-export async function listOwnerProviderUsage(db: Db, userId: string) {
-  const ownerId = await getHostOwnerId(db);
+export async function listOwnerProviderUsage(db: Db, userId: string, currentOwner?: string | null) {
+  const ownerId = currentOwner === undefined ? await getHostOwnerId(db) : currentOwner;
   if (!ownerId) return [];
   const grants = await db.select().from(ownerProviderGrants).where(and(eq(ownerProviderGrants.ownerId, ownerId), eq(ownerProviderGrants.userId, userId)));
   return Promise.all(grants.map(async ({ provider, mode, model, dailyRunLimit, concurrentRunLimit }) => ({
@@ -112,8 +111,8 @@ async function sharedQuota(db: Db | DbTransaction, ownerId: string, userId: stri
   return quota;
 }
 
-export async function listSharedProviderUsage(db: Db, userId: string, showAll = false) {
-  const ownerId = await getHostOwnerId(db);
+export async function listSharedProviderUsage(db: Db, userId: string, showAll = false, currentOwner?: string | null) {
+  const ownerId = currentOwner === undefined ? await getHostOwnerId(db) : currentOwner;
   if (!ownerId) return [];
   const providers = await db.select({
     provider: hostMemberProviders.provider,
@@ -264,9 +263,15 @@ export async function authorizeOwnerProviderRun(db: Db, scope: OwnerProviderRunS
   });
 }
 
+const ownerProviderRefreshKey = (provider: OwnerGatewayProvider) => "ownbot.owner-provider.refresh:" + provider;
+
+export async function lockOwnerProviderRefresh(tx: DbTransaction, provider: OwnerGatewayProvider) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${ownerProviderRefreshKey(provider)}, 0))`);
+}
+
 export function withOwnerProviderRefreshLease<T>(db: Db, provider: OwnerGatewayProvider, refresh: () => Promise<T>): Promise<T> {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"ownbot.owner-provider.refresh:" + provider}, 0))`);
+  return runProviderTransaction(db, ownerProviderRefreshKey(provider), async (tx) => {
+    await lockOwnerProviderRefresh(tx, provider);
     return refresh();
   });
 }

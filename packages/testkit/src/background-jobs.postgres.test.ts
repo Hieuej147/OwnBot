@@ -372,12 +372,16 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable queue foundation (
     await stage();
     const entered = deferred();
     const release = deferred();
+    const second = createDb(scratch.url);
     const first = publishJobOutboxBatch(handle.db, { publish: async () => { entered.resolve(); await release.promise; } });
     try {
-      await entered.promise;
-      const competing = await publishJobOutboxBatch(handle.db, { publish: async () => { throw new Error("Must not publish locked row"); } });
+      await Promise.race([entered.promise, first]);
+      const competing = await publishJobOutboxBatch(second.db, { publish: async () => { throw new Error("Must not publish locked row"); } });
       expect(competing).toEqual({ count: 0, cursor: null });
-    } finally { release.resolve(); await first; }
+    } finally {
+      release.resolve();
+      try { await first; } finally { await second.close(); }
+    }
   });
 
   test("a disconnected leader releases its session lock for a follower", async () => {
