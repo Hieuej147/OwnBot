@@ -1,6 +1,7 @@
 import {
   SHARED_PROVIDER_ACCESS, SharedProviderQuotaSchema, type BotAccessLevel, type BotRecord, type HostAccessResponse, type HostSession, type SharedProviderQuota,
 } from "@ownbot/contracts";
+import { HostResponseError } from "../api/json";
 
 export type MemberBotChoice = { id: string; name: string; level: BotAccessLevel; note?: string; locked: boolean };
 
@@ -28,3 +29,6 @@ export function runLimits(daily: string, concurrent: string): SharedProviderQuot
 export function sessionLabel(session: HostSession) {
   return session.name ?? (session.kind === "device" ? "Device" : "Browser session");
 }
+
+/** Whether a failed leave still removed the caller: the host revoked access but is still cleaning up. */
+export const leftHost = (error: unknown) => error instanceof HostResponseError && error.status === 503 && error.code === "offboarding_cleanup_pending";

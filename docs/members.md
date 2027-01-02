@@ -80,7 +80,7 @@ Select a person in **People** and choose **Remove access**. Removal ends their s
 
 If OwnBot cannot finish stopping the person's work, the person stays removed. Choose **Finish removing access** on mobile or **Retry cleanup** on the web. **Restore access** lets a removed person sign in again.
 
-A member can leave the host from **Settings → General → Leave host** on the web.
+A member or admin can leave the host from **Settings → General → Leave host** on the web, or **Settings → Leave host** on mobile.
 
 ## Sign in on a phone
 

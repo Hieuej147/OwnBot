@@ -3,6 +3,8 @@ import { useRouter } from "expo-router";
 import { Alert, ScrollView, View } from "react-native";
 import { Text } from "../shared/text";
 import { useAuth } from "../../lib/session/session-root";
+import { leaveHost } from "../../lib/settings/api";
+import { leftHost } from "../../lib/settings/people";
 import { useHostManager } from "../../lib/settings/queries";
 import { ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
@@ -15,12 +17,23 @@ export function SettingsScreen() {
   const manager = useHostManager();
   if (state.status !== "signed-in") return null;
   const { user } = state.me;
-  const { origin, signOut } = state.session;
+  const { origin, request, signOut } = state.session;
 
   function confirm(changeHost: boolean) {
     const label = changeHost ? "Change host" : "Sign out";
     Alert.alert(label, "This removes the saved chats from this phone and revokes its device key. You need a new key to connect again.", [
       { text: "Cancel", style: "cancel" }, { text: label, style: "destructive", onPress: signOut },
+    ]);
+  }
+
+  function confirmLeave() {
+    const leave = async () => {
+      // The host revokes this phone's key too, so the saved chats go with it.
+      if (await leaveHost(request).then(() => true, leftHost)) signOut();
+      else Alert.alert("Could not leave the host", "Try again.");
+    };
+    Alert.alert("Leave this host?", "Your sessions and device keys will be revoked, your routines will stop, and the host will retain your data.", [
+      { text: "Cancel", style: "cancel" }, { text: "Leave host", style: "destructive", onPress: () => { void leave(); } },
     ]);
   }
 
@@ -57,6 +70,7 @@ export function SettingsScreen() {
           <Text className="text-base text-foreground">{Constants.expoConfig?.version ?? "Unknown"}</Text>
         </View>
         <Button label="Sign out" testID="sign-out" onPress={() => confirm(false)} secondary />
+        {user.role !== "owner" && <Button label="Leave host" testID="leave-host" onPress={confirmLeave} secondary />}
       </ScrollView>
     </SafeArea>
   );

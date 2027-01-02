@@ -1,7 +1,7 @@
 import type { BotRecord, HostSession } from "@ownbot/contracts";
 import { expect, test } from "vitest";
-import { changePersonAccess, listPeople, revokePersonSession, setSharedProviderQuota } from "./api";
-import { memberBotChoices, runLimits, sessionLabel } from "./people";
+import { changePersonAccess, leaveHost, listPeople, revokePersonSession, setSharedProviderQuota } from "./api";
+import { leftHost, memberBotChoices, runLimits, sessionLabel } from "./people";
 import { personDetail } from "./text";
 
 const PERSON = "11111111-1111-4111-8111-111111111111";
@@ -96,4 +96,17 @@ test("the people list asks for Team key use", async () => {
   const { calls, request } = recorder(() => Response.json({ people: [] }));
   await expect(listPeople(request, new AbortController().signal)).resolves.toEqual([]);
   expect(calls.map(({ path }) => path)).toEqual(["/api/admin/people?teamQuotas=1"]);
+});
+
+test("leaving the host posts to the caller's own route", async () => {
+  const { calls, request } = recorder();
+  await leaveHost(request);
+  expect(calls).toEqual([{ path: "/api/me/leave", method: "POST", body: undefined }]);
+});
+
+test("a leave whose cleanup is still pending still counts as leaving", async () => {
+  const answer = (status: number, error: string) => () => Response.json({ error }, { status });
+  await expect(leaveHost(recorder(answer(503, "offboarding_cleanup_pending")).request).catch(leftHost)).resolves.toBe(true);
+  await expect(leaveHost(recorder(answer(503, "unavailable")).request).catch(leftHost)).resolves.toBe(false);
+  await expect(leaveHost(recorder(answer(403, "forbidden")).request).catch(leftHost)).resolves.toBe(false);
 });

@@ -122,3 +122,5 @@ export const cancelPersonalProvider = (request: HostRequest, provider: ProviderI
   hostEmpty(request, `${personalPath(provider)}/login/${flow}/cancel`, { method: "POST", cache: "no-store" });
 export const disconnectPersonalProvider = (request: HostRequest, provider: ProviderId) =>
   hostEmpty(request, `${personalPath(provider)}/disconnect`, { method: "POST", cache: "no-store" });
+/** Leave this host as a member or admin: the host revokes every session and device key of the caller. */
+export const leaveHost = (request: HostRequest) => hostEmpty(request, "/api/me/leave", { method: "POST" });
