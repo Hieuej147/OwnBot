@@ -15,7 +15,8 @@ export function usageText({ usedPercent, durationMinutes }: ProviderUsageWindow)
 
 export function personDetail(person: Person) {
   const role = person.role === "admin" ? "Administrator" : person.role === "owner" ? "Owner" : person.role === "member" ? "Member" : "No role";
-  return [person.revoked ? "Removed" : role, person.name ? person.email : undefined].filter(Boolean).join(" · ");
+  const signedIn = person.lastSignedInAt ? `Last sign-in ${new Date(person.lastSignedInAt).toLocaleDateString()}` : "Never signed in";
+  return [person.revoked ? "Removed" : role, person.name ? person.email : undefined, signedIn].filter(Boolean).join(" · ");
 }
 
 export function peopleFailure(error: unknown) {

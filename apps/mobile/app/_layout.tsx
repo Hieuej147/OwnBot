@@ -99,7 +99,9 @@ function Routes() {
           <Stack.Screen name="settings/this-phone" />
           <Stack.Screen name="settings/providers/index" />
           <Stack.Screen name="settings/providers/[provider]" />
-          <Stack.Screen name="settings/people" />
+          <Stack.Screen name="settings/people/index" />
+          <Stack.Screen name="settings/people/[person]" />
+          <Stack.Screen name="settings/sign-in-activity" />
           <Stack.Screen name="settings/connections" />
           <Stack.Screen name="settings/vault" />
           <Stack.Screen name="settings/archived-groups" />

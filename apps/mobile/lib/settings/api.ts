@@ -3,6 +3,8 @@ import {
   ConnectCheckSchema, ConnectionCatalogSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, HostInviteCreatedSchema, HostInvitesResponseSchema,
   MemberWebAccessSettingSchema, MemberWebVisitsSchema, PeopleResponseSchema, PersonalProviderFlowSchema, ProviderNativeToolPreferenceSchema, ProviderSettingSchema, ProviderSettingsSchema, type ProviderNativeToolMode, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
   type OwnerGatewayProvider, type OwnerProviderGrantBody, type BeginConnectBody, type BotMemoryInclusion, type PersonalProviderAnswer, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
+  AuthEventsResponseSchema, HostAccessResponseSchema, HostMemberProvidersSchema, HostSessionsResponseSchema, McpServersResponseSchema,
+  type BotAccessLevel, type ModelGatewayProvider, type SharedProviderQuota,
 } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
 import { hostEmpty, hostJson, jsonInit } from "../api/json";
@@ -20,7 +22,34 @@ export const setProviderNativeTools = (request: HostRequest, provider: ProviderI
   hostJson(request, `/api/provider-settings/${provider}/native-tools`, ProviderNativeToolPreferenceSchema, jsonInit("PATCH", { nativeTools }));
 
 const person = (personId: string) => `/api/admin/people/${id(personId)}`;
-export const listPeople = async (request: HostRequest, signal: AbortSignal) => (await hostJson(request, "/api/admin/people", PeopleResponseSchema, { signal })).people;
+/** The owner also reads each member's Team key use and limits. */
+export const listPeople = async (request: HostRequest, signal: AbortSignal) => (await hostJson(request, "/api/admin/people?teamQuotas=1", PeopleResponseSchema, { signal })).people;
+export const listSignInActivity = async (request: HostRequest, signal: AbortSignal) =>
+  (await hostJson(request, "/api/admin/sign-in-activity?limit=50", AuthEventsResponseSchema, { signal })).events;
+export const getPersonAccess = (request: HostRequest, personId: string, signal: AbortSignal) =>
+  hostJson(request, `${person(personId)}/access`, HostAccessResponseSchema, { signal });
+export type PersonAccessChange = { id: string } & (
+  | { kind: "bots"; level: BotAccessLevel; acknowledgeProviderTerms: boolean }
+  | { kind: "mcp-servers"; grant: boolean }
+);
+export function changePersonAccess(request: HostRequest, personId: string, change: PersonAccessChange) {
+  const path = `${person(personId)}/access/${change.kind}/${id(change.id)}`;
+  const put = change.kind === "bots" ? change.level !== "none" : change.grant;
+  if (!put) return hostEmpty(request, path, remove);
+  return hostEmpty(request, path, jsonInit("PUT", change.kind === "bots" ? { level: change.level, acknowledgeProviderTerms: change.acknowledgeProviderTerms } : {}));
+}
+export const getPersonSessions = async (request: HostRequest, personId: string, signal: AbortSignal) =>
+  (await hostJson(request, `${person(personId)}/sessions`, HostSessionsResponseSchema, { signal })).sessions;
+export const revokePersonSession = (request: HostRequest, personId: string, kind: "browser" | "device", sessionId: string) =>
+  hostEmpty(request, `${person(personId)}/sessions/${kind}/${id(sessionId)}`, remove);
+export const setSharedProviderQuota = (request: HostRequest, personId: string, provider: ModelGatewayProvider, quota: SharedProviderQuota) =>
+  hostEmpty(request, `${person(personId)}/team-providers/${provider}/quota`, jsonInit("PUT", quota));
+export const listMemberProviders = async (request: HostRequest, signal: AbortSignal) =>
+  (await hostJson(request, "/api/admin/member-providers", HostMemberProvidersSchema, { signal })).providers;
+export const changeMemberProvider = (request: HostRequest, provider: ProviderId, allow: boolean, acknowledgeProviderTerms: boolean) =>
+  hostEmpty(request, `/api/admin/member-providers/${provider}`, allow ? jsonInit("PUT", { acknowledgeProviderTerms }) : remove);
+export const listMcpServers = async (request: HostRequest, signal: AbortSignal) =>
+  (await hostJson(request, "/api/mcp-servers", McpServersResponseSchema, { signal })).servers;
 const allMembersWebPath = "/api/admin/host/member-web-access";
 const memberWebPath = (personId?: string) => personId ? `${person(personId)}/web-access` : allMembersWebPath;
 export const getMemberWebAccess = (request: HostRequest, signal: AbortSignal, personId?: string) =>

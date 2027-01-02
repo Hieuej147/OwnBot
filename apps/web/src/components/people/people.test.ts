@@ -9,7 +9,7 @@ import { useShellNavigation } from "../../app/use-shell-navigation";
 import AccountSettings from "../account/account-settings";
 import { RouterProvider, createMemoryRouter } from "react-router-dom";
 import { paths, adminPath, settingsPath } from "../../app/routes";
-import { describeAuthEvent } from "./sign-in-activity-section";
+import { describeAuthEvent } from "@ownbot/client-core";
 
 /**
  * An administrator's People and Sign-in activity sections (rakazo settings

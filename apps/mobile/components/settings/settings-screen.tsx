@@ -47,6 +47,7 @@ export function SettingsScreen() {
         {manager && <RowGroup title="Host administration">
           <Row icon="server" label="Host providers" detail="Manage host provider accounts" testID="settings-providers" onPress={() => router.push("/settings/providers")} />
           <Row icon="user" label="People" detail="Members and invitations" testID="settings-people" onPress={() => router.push("/settings/people")} />
+          <Row icon="clock" label="Sign-in activity" detail="Recent sign-ins and access changes" testID="settings-sign-in-activity" onPress={() => router.push("/settings/sign-in-activity")} />
         </RowGroup>}
         <RowGroup>
           <Row label="This phone" detail="Push notifications" testID="settings-this-phone" onPress={() => router.push("/settings/this-phone")} />

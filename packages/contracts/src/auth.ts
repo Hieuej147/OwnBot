@@ -106,6 +106,7 @@ export const HostAccessResponseSchema = z.object({
   botLevels: z.array(z.object({ botId: z.string().uuid(), level: BotAccessLevelSchema.exclude(["none"]) })).default([]),
   mcpServers: z.array(z.string().uuid()),
 });
+export type HostAccessResponse = z.infer<typeof HostAccessResponseSchema>;
 export const HostMemberProvidersSchema = z.object({ providers: z.array(ProviderIdSchema) });
 /** A committed revoke whose local cleanup needs a retry (503). The member is already denied. */
 export const OffboardingCleanupPendingSchema = z.object({ error: z.literal("offboarding_cleanup_pending") }).strict();
@@ -121,6 +122,7 @@ export const HostSessionSchema = z.object({
   expiresAt: z.string().datetime(),
   lastUsedAt: z.string().datetime().nullable().optional(),
 });
+export type HostSession = z.infer<typeof HostSessionSchema>;
 export const HostSessionsResponseSchema = z.object({ sessions: z.array(HostSessionSchema) });
 export const HostDeviceCreatedSchema = HostSessionSchema.extend({ key: z.string().regex(/^obd_[A-Za-z0-9_-]{43}$/) });
 
