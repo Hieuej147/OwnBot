@@ -5,7 +5,7 @@ import { createDb, type DatabaseHandle } from "./client.ts";
 import { events, externalEffects, runInterrupts, runs, users } from "./schema.ts";
 import { appendMessages } from "./repos/messages.ts";
 import { createThread } from "./repos/threads.ts";
-import { type PendingApproval, ThreadBusyError, createRun, finishRun, transitionRun } from "./repos/runs.ts";
+import { type PendingApproval, RunIdTakenError, ThreadBusyError, createRun, finishRun, transitionRun } from "./repos/runs.ts";
 import { IsolationError } from "./scope.ts";
 import { seedBot } from "./test-seed.ts";
 
@@ -202,14 +202,15 @@ describe.skipIf(!enabled)("run transitions (compare-and-set)", () => {
     expect((await createRun(handle.db, { threadId: first.threadId, status: "running" })).status).toBe("running");
   });
 
-  test("a duplicate run id is a unique violation, not ThreadBusyError", async () => {
+  test("a duplicate run id is RunIdTakenError, not ThreadBusyError", async () => {
     const run = await newRun("completed");
     const error = await createRun(handle.db, { id: run.id, threadId: run.threadId, status: "completed" }).then(
       () => undefined,
       (caught: unknown) => caught,
     );
     expect(error).not.toBeInstanceOf(ThreadBusyError);
-    expect(sqlState(error)).toBe("23505");
+    // A resend of the same request follows the run its id started (run-requests submit).
+    expect(error).toBeInstanceOf(RunIdTakenError);
   });
 
   async function loggedTypes(threadId: string) {

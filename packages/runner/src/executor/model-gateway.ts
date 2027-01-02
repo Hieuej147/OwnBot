@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
-import { GatewayAccountRevisionSchema, ModelGatewayDeploymentSchema, PersonalGatewayProviderSchema, ProviderModelsSchema, ModelGatewayProviderSchema, ModelGatewayModeSchema, PiGatewayBackendSchema, RunLeaseSchema, type GatewaySignInCommand, type ModelGatewayProvider, type ModelGatewayMode } from "@ownbot/contracts";
+import { GatewayAccountRevisionSchema, modelResponseHeaders, ModelGatewayDeploymentSchema, PersonalGatewayProviderSchema, ProviderModelsSchema, ModelGatewayProviderSchema, ModelGatewayModeSchema, PiGatewayBackendSchema, RunLeaseSchema, type GatewaySignInCommand, type ModelGatewayProvider, type ModelGatewayMode } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { z } from "zod";
 
@@ -118,11 +118,8 @@ function send(settings: NonNullable<ReturnType<typeof modelGatewaySettings>>, in
     };
     const receive = (response: import("node:http").IncomingMessage) => {
       const status = response.statusCode ?? 502;
-      const headers = new Headers();
-      for (const name of ["content-type", "retry-after"]) {
-        const value = response.headers[name];
-        if (typeof value === "string") headers.set(name, value);
-      }
+      const single = Object.entries(response.headers).flatMap(([name, value]) => typeof value === "string" ? [[name, value] as const] : []);
+      const headers = new Headers(modelResponseHeaders(single));
       resolve(new Response(status === 204 || status === 304 ? null : Readable.toWeb(response) as ReadableStream, { status, headers }));
       if (status === 204 || status === 304) response.resume();
     };

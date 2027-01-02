@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { Bot } from "../api/bots";
 import { chatTarget, mainChatBot } from "./use-chat-controller";
 
-const bot = (id: string, lastActivityAt: string | null = null): Bot => ({ id, name: id, description: "", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "on", runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt, lastMessagePreview: null, activity: { running: null, lastFailure: null }, unreadChats: 0, pendingApprovals: 0 });
+const bot = (id: string, lastActivityAt: string | null = null): Bot => ({ id, name: id, description: "", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "on", runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt, lastMessagePreview: null, activity: { running: null, lastFailure: null, chats: [] }, unreadChats: 0, pendingApprovals: 0 });
 const bots = [bot("other"), bot("recent", "2026-11-01T00:00:00.000Z"), bot("older", "2026-10-01T00:00:00.000Z")];
 const base = { locationKey: "k1", bots, adopted: undefined, lookup: "loading" as const };
 
@@ -43,5 +43,10 @@ describe("chatTarget", () => {
     const stored = chatTarget({ ...base, locationKey: "k2", chat: { kind: "thread", threadId: "t9" }, adopted: { botId: "other", session: "new:k1" } });
     expect(stored).toMatchObject({ status: "ready", bot: { id: "other" }, threadId: "t9" });
     expect(stored.status === "ready" && fresh.status === "ready" && stored.session === fresh.session).toBe(true);
+  });
+
+  test("a stored chat with an adopted session still shows the missing view after removal", () => {
+    expect(chatTarget({ ...base, chat: { kind: "thread", threadId: "t9" },
+      adopted: { botId: "other", session: "new:k1" }, lookup: "missing" })).toEqual({ status: "missing" });
   });
 });

@@ -319,6 +319,8 @@ export const ChannelTaskSchema = z.object({
   requestedByBotId: z.string().uuid().nullable(),
   /** The run waits for the person: an approval or a question in its execution thread. */
   waitingForPerson: z.boolean(),
+  /** When the host created the running task's run (ISO), so a reopened group keeps the reply's count. */
+  runStartedAt: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 }).strict();

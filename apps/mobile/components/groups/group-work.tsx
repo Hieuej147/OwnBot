@@ -1,8 +1,8 @@
-import { groupReplyMotion, liveDraftTargets, pausedGroups, RUN_DONE_MS, taskStatusText, workingBots, workingSentence, type PickedMention } from "@ownbot/client-core";
+import { groupReplyMotion, liveDraftTargets, pausedGroups, taskStatusText, workingBots, workingSentence, type PickedMention } from "@ownbot/client-core";
 import { CHANNEL_ASSIGNMENT_LIMIT, plainMentionText, type ChannelTask } from "@ownbot/contracts";
 import { useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
-import { useReducedMotion } from "../../lib/avatar/use-reduced-motion";
+import { Pressable, ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { useGroupLiveReplies } from "../../lib/groups/live-draft";
 import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";
@@ -19,7 +19,6 @@ export function GroupWork({ open, stopped, members, bots, busy, nameOf, openChat
   const [reassigning, setReassigning] = useState<ChannelTask>();
   const targets = useMemo(() => liveDraftTargets(open), [open]);
   const replies = useGroupLiveReplies(targets);
-  const reduced = useReducedMotion();
   const botsById = useMemo(() => new Map(bots.map((bot) => [bot.id, bot])), [bots]);
   const working = workingBots(open);
   const waiting = open.filter((task) => task.waitingForPerson && task.executionThreadId);
@@ -36,14 +35,14 @@ export function GroupWork({ open, stopped, members, bots, busy, nameOf, openChat
 
   return <View className="max-h-[45vh] shrink-0">
     <ScrollView keyboardShouldPersistTaps="handled" className="grow-0" contentContainerClassName="gap-2 px-4 py-2">
-      <GroupLiveReplies replies={replies} botsById={botsById} nameOf={nameOf} reduced={reduced} />
+      <GroupLiveReplies replies={replies} botsById={botsById} nameOf={nameOf} />
       {working.length > 0 && <View className="flex-row items-center gap-2">
         <View className="flex-row pr-2">
           {working.map((botId) => {
             const bot = botsById.get(botId);
             const motion = groupReplyMotion(replies, botId);
             return bot && <View key={botId} className="-mr-2 rounded-full bg-background">
-              <BotAvatar bot={bot} size={32} motion={reduced ? undefined : motion} duration={motion === "done" ? RUN_DONE_MS : undefined} />
+              <BotAvatar bot={bot} size={32} motion={motion} />
             </View>;
           })}
         </View>

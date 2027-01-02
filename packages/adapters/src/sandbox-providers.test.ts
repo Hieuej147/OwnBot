@@ -4,7 +4,7 @@ import { type AddressInfo, connect as netConnect } from "node:net";
 import { type Duplex, Readable } from "node:stream";
 import { afterEach, describe, expect, test } from "vitest";
 import { type ActionPermit, type AgentStdioLaunch, type ComputerRef, type SandboxContext, type SandboxProvider, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
-import { AGENT_STDIO_PROTOCOL, type SandboxAuthority, authorityPayload } from "@ownbot/adapter-kit";
+import { AGENT_STDIO_PLAN_USAGE_HEADER, AGENT_STDIO_PROTOCOL, type SandboxAuthority, authorityPayload } from "@ownbot/adapter-kit";
 import { PROVIDER_RUN_ERROR_MESSAGES } from "../../contracts/src/event-log.ts";
 import { DockerSandboxProvider, isLoopbackHttpUrl } from "./docker-sandbox.ts";
 import { FakeSandboxProvider } from "./fake-sandbox.ts";
@@ -377,5 +377,29 @@ describe("docker provider through the supervisor tunnel (Compose)", () => {
     await expect(session.writeStdin(Buffer.from("late input"))).rejects.toMatchObject({ reason: "connection_lost" });
     await expect(events.next()).resolves.toEqual({ done: false, value: exit });
     await expect(events.next()).resolves.toMatchObject({ done: true });
+  });
+
+  test.each([
+    ["an older computer", "", { "content-type": "text/event-stream" }],
+    ["a computer that reads plan usage", `${AGENT_STDIO_PLAN_USAGE_HEADER}: 1\r\n`,
+      { "content-type": "text/event-stream", "x-codex-primary-used-percent": "37" }],
+  ])("model reply headers sent to %s match what it accepts", async (_name, advertised, expected) => {
+    let received!: (line: string) => void;
+    const line = new Promise<string>((resolve) => { received = resolve; });
+    const { provider, ref, ctx } = await tunnelled((_request, _body, response) => json(response, 404, {}), (socket) => {
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n${advertised}\r\n`);
+      let text = "";
+      socket.on("data", (data) => {
+        text += data.toString();
+        const head = text.split("\n").find((part) => part.includes("\"model_head\""));
+        if (head) received(head);
+      });
+    });
+    const controller = new AbortController();
+    const session = await provider.openAgentStdio(ref, { profile: "codex" }, permit, { ...ctx, signal: controller.signal });
+    await session.answerModel!({ type: "model_head", id: 1, status: 200,
+      headers: { "content-type": "text/event-stream", "x-codex-primary-used-percent": "37" } });
+    expect(JSON.parse(await line)).toEqual({ type: "model_head", id: 1, status: 200, headers: expected });
+    controller.abort();
   });
 });

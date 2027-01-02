@@ -455,6 +455,22 @@ test("a restarted provider service verifies the active installation and returns 
   expect(storage.models).not.toHaveBeenCalled();
 });
 
+test("the offline Claude catalog skips account readiness and replaces a home-backed cache", async () => {
+  const { file, pin, catalog, storage } = modelCacheFixture();
+  const runtime = createProviderRuntimeCatalog(storage.installed, [pin]);
+  const service = createProviderService(storage, runtime, { modelCacheFile: file });
+  await service.models(pin.id);
+  storage.ready.mockClear();
+  storage.models.mockClear();
+  const bundled: ProviderModels = { models: [{ id: "sonnet", name: "Sonnet", efforts: ["high"] }] };
+  storage.models.mockResolvedValueOnce(bundled);
+  expect(await service.models(pin.id, true)).toEqual(bundled);
+  expect(await service.models(pin.id, true)).toEqual(bundled);
+  expect(storage.models).toHaveBeenCalledExactlyOnceWith(pin, true);
+  expect(storage.ready).not.toHaveBeenCalled();
+  expect(await service.models(pin.id)).toEqual(catalog);
+});
+
 test("model discovery overwrites the saved list when the installed version changes", async () => {
   const { file, pin, catalog, verified, storage } = modelCacheFixture();
   const newer = { ...pin, version: "999.0.0" };

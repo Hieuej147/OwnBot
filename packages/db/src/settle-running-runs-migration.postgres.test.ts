@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
-import { INTERRUPTED_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
 import type { DatabaseHandle } from "./client.ts";
 import {
   type ScratchDatabase,
@@ -21,7 +20,8 @@ const enabled = process.env.VERIFY_DATABASE === "1";
 /** 0000–0015: the schema before the settlement. */
 const MIGRATIONS_BEFORE_SETTLE = 16;
 
-const INTERRUPTED = { type: "RUN_ERROR", message: INTERRUPTED_RUN_ERROR_MESSAGE, code: "interrupted" };
+// The text migration 0016 stored; readers replace it with the current INTERRUPTED_RUN_ERROR_MESSAGE.
+const INTERRUPTED = { type: "RUN_ERROR", message: "The run was interrupted because the server stopped.", code: "interrupted" };
 
 async function seedThread(handle: DatabaseHandle): Promise<string> {
   const userId = crypto.randomUUID();

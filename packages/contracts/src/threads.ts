@@ -72,6 +72,8 @@ export const ThreadPageSchema = z.object({
   nextCursor: ThreadIdSchema.nullable(),
   // Mobile also connects to hosts that predate incremental sync.
   syncedAt: ThreadSyncTimeSchema.optional(),
+  // Incremental pages only: chats the actor can no longer see (archived bot, lost access). Drop them by id.
+  removed: z.array(ThreadIdSchema).optional(),
 });
 export const EXPORT_FORMATS = ["json", "md"] as const;
 export const ExportFormatSchema = z.enum(EXPORT_FORMATS);

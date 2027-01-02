@@ -1,10 +1,10 @@
 import { EventType } from "@ag-ui/core";
-import { A2UI_ACTIVITY, A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_MAX_SURFACES, A2uiSurfaceSchema, a2uiBytes, readA2uiSurfaceInput, type A2uiSurface } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_MAX_SURFACES, A2uiSurfaceSchema, A2uiThemeSchema, a2uiBytes, readA2uiSurfaceInput, type A2uiSurface } from "@ownbot/contracts";
 import { z } from "zod";
 
 const remoteId = z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Surrogate}]+$/u);
 const version = z.enum(["v0.9", "v0.9.1"]);
-const create = z.object({ version, createSurface: z.object({ surfaceId: remoteId, catalogId: z.string() }).strict() }).strict();
+const create = z.object({ version, createSurface: z.object({ surfaceId: remoteId, catalogId: z.string(), theme: A2uiThemeSchema.optional() }).strict() }).strict();
 const components = z.object({
   version, updateComponents: z.object({ surfaceId: remoteId, components: z.array(z.unknown()) }).strict(),
 }).strict();
@@ -140,7 +140,7 @@ export function readNativeA2uiActivity(
   const parsed = envelope.safeParse(frame.content);
   if (!parsed.success) return { reason: "invalid_snapshot" } as const;
   const [creation, componentList, ...models] = parsed.data.a2ui_operations;
-  const { surfaceId: remoteSurfaceId, catalogId } = creation.createSurface;
+  const { surfaceId: remoteSurfaceId, catalogId, theme } = creation.createSurface;
   if (catalogId !== A2UI_CATALOG) return { reason: "unsupported_catalog" } as const;
   if ([componentList.updateComponents, ...models.map(({ updateDataModel }) => updateDataModel)]
     .some(({ surfaceId }) => surfaceId !== remoteSurfaceId)) return { reason: "invalid_snapshot" } as const;
@@ -154,7 +154,7 @@ export function readNativeA2uiActivity(
     summary: parsed.data.summary ?? "Interactive content",
     ...(parsed.data.width ? { width: parsed.data.width } : {}),
     a2ui_operations: [
-      { version: "v0.9", createSurface: { surfaceId, catalogId } },
+      { version: "v0.9", createSurface: { surfaceId, catalogId, ...(theme ? { theme } : {}) } },
       { version: "v0.9", updateComponents: { ...componentList.updateComponents, surfaceId } },
       { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: hasRootModel ? firstModel.value : {} } },
       ...models.slice(hasRootModel ? 1 : 0).map(({ updateDataModel }) => ({ version: "v0.9", updateDataModel: { ...updateDataModel, surfaceId } })),

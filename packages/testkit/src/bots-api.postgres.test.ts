@@ -3,7 +3,7 @@ import * as botDb from "@ownbot/db";
 import { and, eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
-import { BotsResponseSchema, PROVIDER_RUN_ERROR_MESSAGES, formatSkillMarkdown, type AvatarConfig } from "@ownbot/contracts";
+import { BotsResponseSchema, PROVIDER_RETRY_EVENT, PROVIDER_RUN_ERROR_MESSAGES, formatSkillMarkdown, type AvatarConfig } from "@ownbot/contracts";
 import { createSkill, deleteUsersByIds, getBotForUser, loadEnabledSkills, users } from "@ownbot/db";
 import { BOT_INSTRUCTIONS_MAX_LENGTH, BOT_NAME_MAX_LENGTH } from "@ownbot/server";
 import {
@@ -112,13 +112,15 @@ describe.skipIf(!enabled)("bots API", () => {
       }
 
       const thread = await botDb.createThread(db, { userId, botId: sender.id });
-      const run = await botDb.createRun(db, { threadId: thread.id, initiator: "routine" });
-      const scope = { userId, threadId: thread.id, runId: run.id };
-      const idle = { running: null, lastFailure: null };
-      expect((await overview(userId)).activity).toEqual(idle);
+      const run_ = await botDb.createRun(db, { threadId: thread.id, initiator: "routine" });
+      const scope = { userId, threadId: thread.id, runId: run_.id };
+      const idle = { running: null, lastFailure: null, chats: [] };
+      const chat = (run: object | null, waiting = false) => ({ threadId: thread.id, runId: run_.id, run, waiting, failure: null, failedAt: null, completedAt: null });
+      const routine = { queued: false, retry: false, hasParts: false, handoff: false, source: "routine" };
+      expect((await overview(userId)).activity).toEqual({ running: null, lastFailure: null, chats: [chat({ ...routine, queued: true })] });
       const lease = await botDb.claimRunLease(db, { ...scope, owner: crypto.randomUUID(), durationMs: 60_000 });
       if (!lease || typeof lease !== "object") throw new Error("Expected a run lease");
-      expect((await overview(userId)).activity).toEqual({ running: "routine", lastFailure: null });
+      expect((await overview(userId)).activity).toEqual({ running: "routine", lastFailure: null, chats: [chat(routine)] });
 
       expect(await botDb.ensureLocalBotInbox(db, { userId, botId: recipient.id })).toBeDefined();
       const argsFingerprint = "a".repeat(64);
@@ -130,31 +132,35 @@ describe.skipIf(!enabled)("bots API", () => {
         lease, effectId: effect.id, argsFingerprint, message: { recipientAgentIds: [recipient.id], text: "Check the report." },
       }));
       expect(send).toMatchObject({ ok: true });
-      expect((await overview(userId)).activity).toEqual({ running: "handoff", lastFailure: null });
-      expect((await overview(userId, recipient.id)).activity).toEqual(idle);
+      expect((await overview(userId)).activity).toEqual({ running: "handoff", lastFailure: null, chats: [chat({ ...routine, handoff: true })] });
+      expect((await overview(userId, recipient.id)).activity).toMatchObject({ running: null, lastFailure: null });
 
       const anchorMessageId = crypto.randomUUID();
       await botDb.appendMessages(db, { ...scope, parentId: null, createdAt: new Date(), messages: [
         { id: anchorMessageId, role: "assistant", content: { text: "I need your input." } },
       ] });
-      for (const prompt of [
-        { question: [{ id: "topic", question: "Which topic?" }] },
+      const soonest = new Date(Date.now() + 60_000);
+      for (const [index, prompt] of [
         { confirmBlock: { type: "confirm" as const, title: "Publish?", actions: [{ id: "publish", label: "Publish" }] } },
-      ]) {
+        { question: [{ id: "topic", question: "Which topic?" }] },
+      ].entries()) {
         await db.transaction((tx) => botDb.createCliQuestion(tx, {
           ...scope, ...prompt, botId: sender.id, anchorMessageId,
-          toolCallId: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+          toolCallId: crypto.randomUUID(), expiresAt: new Date(soonest.getTime() + index * 60_000),
         }));
       }
       expect((await overview(userId)).pendingApprovals).toBe(2);
-      expect(await overview(member)).toMatchObject({ activity: idle, pendingApprovals: 0 });
+      // Expiry writes nothing, so the overview names the next deadline for clients to refresh at.
+      expect((await overview(userId)).pendingApprovalsExpireAt).toBe(soonest.toISOString());
+      expect((await overview(userId)).activity.chats).toEqual([chat({ ...routine, handoff: true }, true)]);
+      expect(await overview(member)).toMatchObject({ activity: idle, pendingApprovals: 0, pendingApprovalsExpireAt: null });
 
       await db.update(botDb.runs).set({ leaseUntil: sql`now() - interval '1 second'` }).where(and(
         eq(botDb.runs.id, scope.runId), eq(botDb.runs.threadId, scope.threadId),
         sql`exists (select 1 from ${botDb.threads} where ${botDb.threads.id} = ${botDb.runs.threadId}
           and ${botDb.threads.userId} = ${userId})`,
       ));
-      expect((await overview(userId)).activity).toEqual(idle);
+      expect((await overview(userId)).activity).toEqual({ running: null, lastFailure: null, chats: [chat(null, true)] });
     } finally {
       await scratch.drop();
     }
@@ -172,14 +178,61 @@ describe.skipIf(!enabled)("bots API", () => {
       return BotsResponseSchema.parse(await response.json()).bots.find(({ id }) => id === bot.id)?.activity;
     };
 
-    expect(await activity()).toEqual({ running: "working", lastFailure: null });
+    const chat = { threadId: thread.id, runId: run.id, waiting: false, failedAt: null, completedAt: null };
+    expect(await activity()).toEqual({ running: "working", lastFailure: null, chats: [
+      { ...chat, run: { queued: false, retry: false, hasParts: false, handoff: false }, failure: null },
+    ] });
     expect(await botDb.finishRun(db, {
       ...scope, from: ["running"], to: "failed", finishedAt: new Date(),
       events: [{ runId: run.id, type: "RUN_ERROR", payload: { message: PROVIDER_RUN_ERROR_MESSAGES.rateLimit, code: "provider" } }],
     })).toMatchObject({ ok: true });
-    expect(await activity()).toEqual({ running: null, lastFailure: "rate-limit" });
-    await botDb.createRun(db, { threadId: thread.id });
-    expect(await activity()).toEqual({ running: null, lastFailure: null });
+    // The failure time lets a client drop the failure exactly a minute later, without polling.
+    const [finished] = await db.select({ at: botDb.runs.finishedAt }).from(botDb.runs).where(eq(botDb.runs.id, run.id));
+    expect(await activity()).toEqual({ running: null, lastFailure: "rate-limit", chats: [{ ...chat, run: null, failure: "rate-limit", failedAt: finished!.at!.toISOString() }] });
+    const next = await botDb.createRun(db, { threadId: thread.id });
+    expect(await activity()).toEqual({ running: null, lastFailure: null, chats: [
+      { ...chat, runId: next.id, run: { queued: true, retry: false, hasParts: false, handoff: false }, failure: null },
+    ] });
+  });
+
+  test("GET /api/bots reports each chat's run: retry, output, open handoff tools, completion, and a stop", async () => {
+    const db = harness.db;
+    const userId = await makeActor();
+    const bot = await botDb.createBot(db, { userId, name: "Worker" });
+    const busy = await botDb.createThread(db, { userId, botId: bot.id });
+    const stopped = await botDb.createThread(db, { userId, botId: bot.id });
+    const run = await botDb.createRun(db, { threadId: busy.id, status: "running" });
+    const scope = { userId, threadId: busy.id, runId: run.id };
+    const chats = async () => {
+      const response = await api(userId, "GET", "");
+      return BotsResponseSchema.parse(await response.json()).bots.find(({ id }) => id === bot.id)?.activity.chats ?? [];
+    };
+    const busyRun = async () => (await chats()).find(({ threadId }) => threadId === busy.id)?.run;
+    const append = (events: { type: string; payload: Record<string, unknown> }[]) => db.transaction(async (tx) => {
+      await botDb.lockThreadForWrite(tx, scope);
+      await botDb.insertEvents(tx, { threadId: busy.id, events: events.map((event) => ({ runId: run.id, ...event })) });
+    });
+    const idleRun = { queued: false, retry: false, hasParts: false, handoff: false };
+
+    expect(await busyRun()).toEqual(idleRun);
+    await append([{ type: "CUSTOM", payload: { type: "CUSTOM", name: PROVIDER_RETRY_EVENT, value: { attempt: 1, maxAttempts: 3 } } }]);
+    expect(await busyRun()).toEqual({ ...idleRun, retry: true });
+    await append([{ type: "TOOL_CALL_START", payload: { type: "TOOL_CALL_START", toolCallId: "call-1", toolCallName: "task_create" } }]);
+    expect(await busyRun()).toEqual({ ...idleRun, hasParts: true, handoff: true });
+    await append([{ type: "TOOL_CALL_RESULT", payload: { type: "TOOL_CALL_RESULT", toolCallId: "call-1", messageId: "result-1", content: "{}" } }]);
+    expect(await busyRun()).toEqual({ ...idleRun, hasParts: true });
+
+    expect(await botDb.finishRun(db, {
+      ...scope, from: ["running"], to: "completed", finishedAt: new Date(),
+      events: [{ runId: run.id, type: "RUN_FINISHED", payload: { type: "RUN_FINISHED", threadId: busy.id, runId: run.id } }],
+    })).toMatchObject({ ok: true });
+    const cancelled = await botDb.createRun(db, { threadId: stopped.id, status: "running" });
+    expect(await botDb.finishRun(db, {
+      userId, threadId: stopped.id, runId: cancelled.id, from: ["running"], to: "cancelled", finishedAt: new Date(), events: [],
+    })).toMatchObject({ ok: true });
+    const [latest, done] = await chats();
+    expect(latest).toEqual({ threadId: stopped.id, runId: cancelled.id, run: null, waiting: false, failure: null, failedAt: null, completedAt: null });
+    expect(done).toMatchObject({ threadId: busy.id, runId: run.id, run: null, waiting: false, failure: null, failedAt: null, completedAt: expect.any(String) });
   });
 
   test("enables selected skills at creation and rolls back if a selected skill belongs to another actor", async () => {

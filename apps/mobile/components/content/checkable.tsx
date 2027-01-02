@@ -1,4 +1,5 @@
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import { Icon } from "../shared/icon";
 
 export function Checkable({ label, description, role = "checkbox", checked, disabled, onPress }: {

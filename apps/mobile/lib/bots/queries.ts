@@ -1,9 +1,10 @@
-import { resolveAvatar, type BotRecord, type ProviderId } from "@ownbot/contracts";
+import { resolveAvatar, workspaceOwnerModel, type BotRecord, type ProviderId } from "@ownbot/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { mobileBotsKey } from "../inbox/inbox";
 import { useSession } from "../session/session";
 import { useAuth } from "../session/session-root";
+import { useWorkspaceProviders } from "../settings/queries";
 import { commandProvider } from "../settings/api";
 import { listBotProviders, listBotRecords, listModels } from "./api";
 
@@ -50,6 +51,15 @@ export function useModels(provider: ProviderId | null) {
     staleTime: personal ? 0 : 60_000, ...(personal ? { gcTime: 0, retry: false } : {}),
     queryFn: ({ signal }) => listModels(request, provider!, signal, personal),
   });
+}
+
+export function useOwnerModel(provider: ProviderId | null, privateBot: boolean) {
+  const member = useMember();
+  const workspace = useWorkspaceProviders(member && provider !== null);
+  return {
+    model: workspaceOwnerModel(member ? workspace.data?.providers.find(({ id }) => id === provider) : undefined, privateBot),
+    loading: member && provider !== null && workspace.data === undefined,
+  };
 }
 
 export function useRefreshModels() {

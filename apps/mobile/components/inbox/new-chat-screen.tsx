@@ -1,7 +1,8 @@
 import { useIsFocused, useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, FlatList, Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import { createChat, mobileChatsKey } from "../../lib/inbox/inbox";
 import { useBots } from "../../lib/inbox/use-inbox";
 import { useSession } from "../../lib/session/session";

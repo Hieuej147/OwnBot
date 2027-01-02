@@ -839,9 +839,25 @@ impl Pending {
     }
 }
 
+/// The socket's write timeout is short so reads stay responsive. A write it cuts off (a large frame on
+/// a slow uplink) leaves the frame queued in the WebSocket, and a later flush carries on.
+fn blocked(error: &Error) -> bool {
+    matches!(error, Error::Io(err) if matches!(err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock))
+}
+
+fn flush(stream: &mut WebSocket<impl io::Read + io::Write>) -> Result<(), Error> {
+    match stream.flush() {
+        Err(error) if blocked(&error) => Ok(()),
+        result => result,
+    }
+}
+
 fn send(stream: &mut WebSocket<impl io::Read + io::Write>, message: ToServer) -> Result<(), Error> {
     let json = serde_json::to_string(&message).expect("serializable computer frame");
-    stream.send(Message::Text(json.into()))
+    match stream.write(Message::Text(json.into())) {
+        Err(error) if !blocked(&error) => Err(error),
+        _ => flush(stream),
+    }
 }
 
 #[derive(Default)]
@@ -1024,12 +1040,7 @@ fn connect(
                     _ => break,
                 }
             }
-            Ok(Message::Ping(_) | Message::Pong(_)) => {
-                received = Instant::now();
-                if stream.flush().is_err() {
-                    break;
-                }
-            }
+            Ok(Message::Ping(_) | Message::Pong(_)) => received = Instant::now(),
             Ok(Message::Close(frame)) => {
                 let revoked = frame.is_some_and(|frame| u16::from(frame.code) == 4401);
                 return Outcome {
@@ -1050,6 +1061,10 @@ fn connect(
                     return Outcome::default();
                 }
             }
+        }
+        // Carries on writes a timeout cut off, and the pong the last read queued.
+        if flush(&mut stream).is_err() {
+            break;
         }
     }
     Outcome {
@@ -1143,6 +1158,49 @@ mod tests {
     use super::*;
     use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
     use serde_json::Value;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    /// A socket whose writes hit the short write timeout until the uplink drains.
+    struct SlowUplink {
+        written: Vec<u8>,
+        blocked: bool,
+    }
+
+    impl io::Read for SlowUplink {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+
+    impl io::Write for SlowUplink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.blocked {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.written.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_frame_the_slow_uplink_cannot_take_yet_is_sent_later_not_dropped() {
+        let uplink = SlowUplink {
+            written: Vec::new(),
+            blocked: true,
+        };
+        let mut stream = WebSocket::from_raw_socket(uplink, Role::Client, None);
+        // The write timeout is short so reads stay responsive: it keeps the connection.
+        assert!(send(&mut stream, ToServer::State { enabled: false }).is_ok());
+        assert!(stream.get_ref().written.is_empty());
+        assert!(flush(&mut stream).is_ok());
+        stream.get_mut().blocked = false;
+        assert!(flush(&mut stream).is_ok());
+        assert!(!stream.get_ref().written.is_empty());
+    }
 
     fn local_wss_handshake(connector: Connector) -> (Result<(), Error>, bool) {
         let leaf =

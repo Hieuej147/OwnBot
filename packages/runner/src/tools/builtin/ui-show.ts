@@ -31,7 +31,7 @@ export const htmlRender = {
     surfaces: ["chat", "routine", "group"],
     area: "ui",
     name: HTML_RENDER_TOOL,
-    description: `${VISUAL_TOOL_CHOICE} ${VISUAL_DECISION} ${VISUAL_PLACEMENT} Give the page a title and plain-text summary. Pages inherit the live chat theme. In a click handler, ownbot.suggestReply(text) fills an empty composer with up to 2000 characters for the person to review and send. Use replace: {surfaceId, expectedRevision} to replace a page in this thread. Use artifact:<artifactId> in image, video, audio or source src attributes, or video posters, for available files attached to this thread (10 files, 25 MiB total). Remote files in pages enables HTTPS images, media, fonts, styles and scripts. Iframe embeds and network fetches are blocked.`,
+    description: `${VISUAL_TOOL_CHOICE} ${VISUAL_DECISION} ${VISUAL_PLACEMENT} Give the page a title and plain-text summary. Pages inherit the live chat theme. In a click handler, ownbot.suggestReply(text) fills an empty composer with up to 2000 characters for the person to review and send. Use replace: {surfaceId, expectedRevision} to replace a page in this thread. Use artifact:<artifactId> in image, video, audio or source src attributes, or video posters, for available files attached to this thread (10 files, 25 MiB total). Remote files in pages enables HTTPS media and CDN libraries such as three.js for WebGL and Leaflet for maps. It also enables HTTPS fetch with CORS, iframe embeds, and form actions.`,
     inputSchema: z.unknown(),
     intent: "read",
     describe: () => ({}),

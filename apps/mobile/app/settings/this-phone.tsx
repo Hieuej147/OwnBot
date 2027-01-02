@@ -1,5 +1,6 @@
 import { useRouter } from "expo-router";
-import { ScrollView, Text, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Text } from "../../components/shared/text";
 import { ScreenHeader } from "../../components/inbox/screen-header";
 import { RowGroup, ToggleField } from "../../components/shared/form";
 import { SafeArea } from "../../components/shared/safe-area";

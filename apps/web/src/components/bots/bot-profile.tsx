@@ -7,6 +7,7 @@ import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
 import type { AppearancePatch } from "../../lib/avatar/avatar";
 import type { BotSection } from "../../app/routes";
 import { useOpenBotInbox } from "../../lib/chat/use-open-bot-inbox";
+import { useOwnerModelLabel } from "../../lib/providers/queries";
 import { Button } from "../ui/button";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { AppearancePicker } from "./settings/bot-settings";
@@ -35,13 +36,14 @@ export default function BotProfile(props: BotProfileProps) {
 function Profile({ bot, motion, chatHref, onOpenSettings, onAppearanceChange, roster }: BotProfileProps) {
   const remote = bot.runtime.kind === "agui_remote";
   const runtimeName = bot.runtime.kind === "cli" && bot.runtime.provider ? PROVIDER_NAMES[bot.runtime.provider] : "Choose a provider";
+  const ownerModel = useOwnerModelLabel(bot.runtime.kind === "cli" ? bot.runtime.provider : null, bot.memberPrivate === true);
   const [archiving, setArchiving] = useState(false);
   const inbox = useOpenBotInbox(bot.id);
   return <>
     <section aria-label="Bot overview" className="flex flex-col gap-3">
       <AppearancePicker bot={bot} motion={motion} onChange={onAppearanceChange} />
       {bot.description && <p className="text-sm whitespace-pre-wrap text-muted-foreground">{bot.description}</p>}
-      <p className="text-xs break-words text-muted-foreground">{remote ? "External AG-UI agent" : `${runtimeName} · ${bot.modelId ?? "Default model"}`}</p>
+      <p className="text-xs break-words text-muted-foreground">{remote ? "External AG-UI agent" : `${runtimeName} · ${ownerModel.label === undefined ? bot.modelId ?? "Default model" : `Model chosen by the host owner: ${ownerModel.label}`}`}</p>
       <div className="flex flex-wrap gap-2">
         {bot.runtime.kind !== "cli" ? <Button render={<Link to={chatHref} />}><IconMessage />Chat</Button>
           : <Button disabled={inbox.isPending} onClick={inbox.open}><IconMessage />Chat</Button>}

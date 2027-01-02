@@ -5,9 +5,10 @@ import {
   A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_MAX_SURFACES, A2UI_PREVIEW_ACTIVITY, HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_MAX_BYTES, HTML_RENDER_MAX_CHARS,
   HTML_RENDER_TOOL, HtmlPagePreviewSchema, TOOL_CALL, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, UiShowHelpSchema, UiShowPreviewInputSchema,
   RichUiPreviewPresentationSchema, a2uiBytes, a2uiCatalog, a2uiDisplayTitle, partialA2uiFlow, buildA2uiCompositionPreview, holdsCredential, ownBotCatalogId, redactCliOutput,
-  type A2uiPreviewSurface, type HtmlPagePreview, type RichUiPreview, type UiShowInput,
+  type A2uiPreviewSurface, type HtmlPagePreview, type RichUiPreview, type UiShowFailure, type UiShowInput,
 } from "@ownbot/contracts";
 import { PartialToolJson } from "./partial-tool-json.ts";
+import type { ToolOutcome } from "../tools/governed.ts";
 
 const MAX_OPEN_CALLS = 4;
 const MAX_CALL_KEYS = 64;
@@ -19,6 +20,18 @@ const TOKEN_STEP = 20;
 const MAX_DISPLAY_STRING = 2_048;
 type Tool = typeof UI_SHOW_TOOL | typeof HTML_RENDER_TOOL;
 const isPreviewTool = (name: string): name is Tool => name === UI_SHOW_TOOL || name === HTML_RENDER_TOOL;
+
+export function richUiPreviewOutcome({ error, content }: ToolOutcome): "removed" | "retrying" | "failed" {
+  if (!error || error === "refused") return "removed";
+  if (error === "invalid_arguments") {
+    try {
+      const failure = JSON.parse(content) as Partial<UiShowFailure> | null;
+      if (failure?.code === "invalid_arguments" && typeof failure.retriesLeft === "number" && failure.retriesLeft > 0) return "retrying";
+    } catch { /* An unstructured tool error cannot reserve a retry slot. */ }
+  }
+  return "failed";
+}
+
 type Call = {
   offered: string;
   args: PartialToolJson;
@@ -49,6 +62,7 @@ export function a2uiPayload(input: UiShowInput) {
 export function makeA2uiOperations(surfaceId: string, input: UiShowInput) {
   const { components, data } = a2uiPayload(input);
   const operations = assembleOps({ intent: "create", surfaceId, catalogId: A2UI_CATALOG, components, data });
+  if (input.theme) operations[0] = { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_CATALOG, theme: input.theme } };
   // The toolkit omits the data operation for an empty object.
   if (!Object.keys(data).length) operations.push(updateDataModel(surfaceId, data));
   return operations;
@@ -106,13 +120,14 @@ function previewInput(args: PartialToolJson, wrapped: boolean): UiShowInput | un
   const prefix = wrapped ? ["arguments"] : [];
   const template = args.field([...prefix, "template"]);
   const width = args.field([...prefix, "width"]);
+  const theme = args.field([...prefix, "theme"]);
   const components = args.field([...prefix, "components"], true);
   if (Array.isArray(components)) {
     if (template !== undefined || args.field([...prefix, "help"]) !== undefined) return;
     const next = args.partial([...prefix, "components", components.length]);
     const nodes = next && typeof next === "object" && "component" in next &&
       ["Custom", "Flow", "ImageGallery"].includes(String(next.component)) ? [...components, next] : components;
-    const input = buildA2uiCompositionPreview(nodes, args.partial([...prefix, "data"]), args.field([...prefix, "summary"]), width);
+    const input = buildA2uiCompositionPreview(nodes, args.partial([...prefix, "data"]), args.field([...prefix, "summary"]), width, theme);
     if (!input) return;
     JSON.stringify(input, (_key, value: unknown) => {
       if (typeof value === "string" && (value.includes("\0") || redactCliOutput(value) !== value)) throw new Error("Sensitive preview input");
@@ -169,7 +184,7 @@ function previewInput(args: PartialToolJson, wrapped: boolean): UiShowInput | un
     default:
       return;
   }
-  const parsed = UiShowPreviewInputSchema.safeParse({ template, data, width, summary: args.field([...prefix, "summary"]) ?? title });
+  const parsed = UiShowPreviewInputSchema.safeParse({ template, data, width, theme, summary: args.field([...prefix, "summary"]) ?? title });
   if (!parsed.success) return;
   const result = parsed.data;
   // Schema normalization can trim an overlong raw value into a valid display string.
@@ -193,11 +208,12 @@ function presentation(args: PartialToolJson, offered: string, tool: Tool) {
   const schema = RichUiPreviewPresentationSchema.shape;
   const safeText = (value: string | undefined) => value && !holdsCredential(value) && redactCliOutput(value) === value ? value : undefined;
   const rawTitle = tool === HTML_RENDER_TOOL ? args.field([...prefix, "title"])
-    : args.field([...prefix, "data", "title"]) ?? args.field([...prefix, "components", 0, "data", "title"]);
+    : args.field([...prefix, "data", "title"]) ?? args.field([...prefix, "components", 0, "data", "title"]) ??
+      args.field([...prefix, "components", 0, "title"]);
   const title = safeText(schema.title.safeParse(rawTitle).data);
   const summary = safeText(schema.summary.safeParse(args.field([...prefix, "summary"])).data);
   const width = schema.width.safeParse(args.field([...prefix, "width"])).data;
-  const kind = schema.template.safeParse(template ?? (block === "Flow" ? "flow" : block === "ImageGallery" ? block : undefined)).data;
+  const kind = schema.template.safeParse(template ?? (block === "Flow" ? "flow" : block)).data;
   return { ...(title ? { title } : {}), ...(summary ? { summary } : {}), ...(width ? { width } : {}), ...(kind ? { template: kind } : {}) };
 }
 

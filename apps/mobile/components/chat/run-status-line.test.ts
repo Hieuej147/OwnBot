@@ -30,7 +30,7 @@ test("returns after a streaming gap with the original run timer and the working 
   expect(status()).toBeUndefined();
   vi.advanceTimersByTime(1);
   expect(parts(status()!, startedAt, true)).toMatchObject([
-    { props: { motion: undefined } },
+    { props: { motion: "working" } },
     { props: { role: "status", accessibilityLiveRegion: "polite", children: { props: { children: "Working" } } } },
     { props: { startedAt: 0, withLabel: true } },
   ]);
@@ -67,7 +67,7 @@ test("renders Done for one play without an elapsed timer, then hides the line", 
   releaseRunCompletion("thread", "run");
   const children = Children.toArray(line()?.props.children);
   expect(children).toMatchObject([
-    { props: { motion: "done", duration: RUN_DONE_MS } },
+    { props: { motion: "done" } },
     { props: { role: "status", children: { props: { children: "Done" } } } },
   ]);
   vi.advanceTimersByTime(RUN_DONE_MS - 1);
@@ -77,10 +77,10 @@ test("renders Done for one play without an elapsed timer, then hides the line", 
   expect(line()).toBeNull();
 });
 
-test.each([false, true])("shows the bot beside the error and respects reduced motion (%s)", (reduceMotion) => {
-  const notice = RunErrorNotice({ bot, message: "Sample run error.", reduceMotion });
+test.each([[undefined, "failed"], ["failed", "failed"], ["rate-limit", "rate-limited"]] as const)("shows the bot beside a %s error with the %s motion", (failure, motion) => {
+  const notice = RunErrorNotice({ bot, message: "Sample run error.", failure });
   expect(Children.toArray(notice.props.children)).toMatchObject([
-    { props: { motion: reduceMotion ? undefined : "failed" } },
+    { props: { motion } },
     { props: { accessibilityRole: "alert", children: "Sample run error." } },
   ]);
 });

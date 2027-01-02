@@ -1,7 +1,7 @@
 import { nextTableSort, type TableSort } from "@ownbot/client-core";
 import { memo, useId, useMemo, useState } from "react";
 import { EnrichedMarkdownText, type MarkdownRenderers } from "react-native-enriched-markdown";
-import { Text } from "react-native";
+import { Text } from "../shared/text";
 import { useTheme } from "../../lib/appearance/theme";
 import { markdownStyle } from "../../lib/content/markdown-style";
 import { mobileMarkdownTables } from "../../lib/content/markdown-tables";

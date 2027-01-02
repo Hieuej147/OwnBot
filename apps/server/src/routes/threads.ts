@@ -6,7 +6,7 @@ import {
   ThreadIdSchema, MessageIdSchema, CreateThreadBodySchema, RenameThreadBodySchema,
   ClearThreadContextResponseSchema, CompactThreadResponseSchema,
   ThreadReadPositionSchema, ThreadReadStateBodySchema,
-  AddReactionBodySchema, ReactionEmojiSchema, ExportQuerySchema, ThreadListQuerySchema, ThreadHistoryQuerySchema, type ExportFormat,
+  AddReactionBodySchema, ReactionEmojiSchema, ExportQuerySchema, ThreadListQuerySchema, ThreadHistoryQuerySchema, ThreadTaskReportQuerySchema, type ExportFormat,
 } from "@ownbot/contracts";
 import { RequestError } from "../http/errors.ts";
 import { ThreadError, type BotThreadService, type ThreadService } from "../services/threads.ts";
@@ -79,6 +79,16 @@ export function threadRoutes(service: ThreadService): Hono {
       throw new RequestError("invalid_query");
     }
     return c.json(await service.history(c.get("actorId"), id, query.data));
+  });
+  app.get("/:id/task-reports", async (c) => {
+    const id = threadId(c.req.param("id"));
+    const userId = c.get("actorId");
+    const query = ThreadTaskReportQuerySchema.safeParse(c.req.query());
+    if (!query.success) {
+      await service.get(userId, id);
+      throw new RequestError("invalid_query");
+    }
+    return c.json(await service.taskReports(userId, id, query.data.scope, query.data.cursor));
   });
   app.get("/:id/surfaces/:surfaceId", async (c) => {
     const surface = await service.surface(c.get("actorId"), threadId(c.req.param("id")), threadId(c.req.param("surfaceId")));

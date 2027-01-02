@@ -7,7 +7,7 @@ Connect an existing agent or write one in any language that can receive a JSON P
 1. Deploy your agent at a reachable HTTPS endpoint. Put it behind authentication if it accepts private conversation data.
 2. Create a bot and choose **External AG-UI agent**. Enter the full **Agent endpoint URL**, including the agent path.
 3. If the service requires a key, configure the bot’s credential and header. A key for `Authorization` without a scheme is sent as `Bearer <key>`. Enable `OWNBOT_SECRETS_KEY` on the host to save credentials. The operator can instead configure a header for an exact origin in `REMOTE_AGENT_CREDENTIALS`.
-4. Use the connection test and save the bot. The test sends a short standalone POST and reads the opening events. If the agent provides a name and description, OwnBot fills empty fields in the create form. You can edit them before saving. Send a message to exercise the full streaming response.
+4. Run the connection test, then create the bot. The test sends a short standalone POST and reads the opening events. The create form asks for no name, description, instructions, or model: the agent keeps its own prompt and model, and the bot takes the name and description the agent reports (see [Describe the agent](#describe-the-agent)). An agent that reports no name is saved as `Agent at <host>`. Rename it later in the bot settings. **Create bot** stays off until a test passes with the address and key in the form. Send a message to exercise the full streaming response.
 
 Public HTTPS endpoints need no allowlist entry. For a local development agent, add its exact origin to `REMOTE_AGENT_PRIVATE_ORIGINS` and restart the host processes. Use an address reachable from the OwnBot API and worker. The endpoint rejects embedded URL credentials and fragments. OwnBot checks resolved addresses and refuses redirects. Some special addresses, including cloud metadata, are blocked even for private origins.
 
@@ -57,7 +57,7 @@ A direct chat sends attachments inline with a new user message. File parts share
 
 ## Describe the agent
 
-After a successful probe, OwnBot requests `GET <endpoint path without trailing slash>/info` with the POST’s authentication and origin checks. Return 200 with an AG-UI AgentCapabilities JSON document of at most 16 KiB. OwnBot reads optional fields from `identity` (`name`, `description`, and `version`) and `custom.ownbot.hostTools` (an array of strings). The lookup has its own three-second timeout. An absent or invalid response leaves the connection test successful without metadata. OwnBot sanitizes the displayed text, and the form uses it only during creation.
+After a successful probe, OwnBot requests `GET <endpoint path without trailing slash>/info` with the POST’s authentication and origin checks. Return 200 with an AG-UI AgentCapabilities JSON document of at most 16 KiB. OwnBot reads optional fields from `identity` (`name`, `description`, and `version`) and `custom.ownbot.hostTools` (an array of strings). A CopilotKit runtime info document also works: without `identity`, OwnBot reads `name` and `description` from `agents` when it lists one agent, or the agent whose ID is a segment of the endpoint path. The lookup has its own three-second timeout. An absent or invalid response leaves the connection test successful without metadata. OwnBot keeps the text plain: it removes markup, control characters, and the credential, and cuts the name to 100 and the description to 1,000 characters. The create form uses it only for a new bot. Bot settings never read it again.
 
 ## Stream a response
 
@@ -92,7 +92,11 @@ Use `ui_show` with `{"help":true}` for catalog recipes. Flow arranges labeled no
 
 When a bot shows an HTTPS file in Image, Video, AudioPlayer, a gallery, or another catalog image field, OwnBot asks the bot’s computer to fetch it through the audited `fetch_url` policy. The viewer loads the resulting thread artifact from OwnBot. The original URL remains an openable source link. Media still being prepared appears as a skeleton. If access is refused, the computer is unavailable, or the download fails, the visual retains its labels and shows **Could not load this media** with the source link. [Computer network policy and download limits](computers.md#linked-media-in-chat)
 
-Supported YouTube and Vimeo links still use the Video embed player. The viewer’s device connects to the embed provider when displaying the player. With **Remote files in pages** enabled, `html_render` pages keep their existing subresource behavior and can still load permitted remote media from the viewer’s device.
+Supported YouTube and Vimeo links use the Video embed player, which connects to the embed provider from the viewer’s device.
+
+With **Remote files in pages** enabled, `html_render` pages can load HTTPS media and CDN libraries, fetch HTTPS endpoints that permit the page through CORS, embed HTTPS iframes, and submit forms to HTTPS destinations. For example, load three.js to draw a WebGL scene or Leaflet to display a map. The viewer's device makes these requests. The page runs in a null-origin sandbox and inherits the chat theme. Embedded iframes inherit that sandbox, so YouTube and Vimeo players stay blank; show them with a `ui_show` Video block instead. Keep credentials out of page source and forms.
+
+Clicking an HTTP(S) link opens a new tab on web or the system browser on mobile. When the setting is off, inline styles and scripts can still render the page and use its authorized artifact media.
 
 On web and mobile, a marker places its visual at the first matching line. Without a marker the visual stays at its tool. Normal visuals fit the reading column, wide visuals can expand within the chat pane, and full visuals can use the available pane. Tables and Flow scroll inside their own regions. Charts offer the original values under **Data**, Flow offers a text version, and failed visuals retain their title and summary when available.
 
@@ -108,7 +112,7 @@ OwnBot offers a small set of tools. The run surface, lease, data sharing, and po
 
 | Group | Tools |
 | --- | --- |
-| Basics | `get_current_time`, `ask_user`, `ask_ui` |
+| Basics | `get_current_time`, `ask_user`, `ask_ui`, and `read_tool_result`, which pages through a result OwnBot shortened in the same run |
 | Memory | `remember`, `forget_memory`, `search_memories`, `recall_memory`, `messaging_remember`, `messaging_forget_memory` when sharing permits |
 | Skills | `list_skills`, `read_skill`, `read_skill_file` when sharing permits |
 | Past chats | `history_search`, `history_read` in eligible private chats |

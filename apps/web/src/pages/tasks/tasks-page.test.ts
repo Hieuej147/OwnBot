@@ -316,9 +316,9 @@ test("marking a task as done on its page offers Undo", async () => {
 
 test("the failure notice shows the reason and calls retry", async () => {
   const onRetry = vi.fn();
-  const view = await mount(createElement(TaskFailedNotice, { bot: { id: fixture.botId, color: "#102030", avatar: null }, reason: "The host stopped during the run.", onRetry, busy: false }));
+  const view = await mount(createElement(TaskFailedNotice, { bot: { id: fixture.botId, color: "#102030", avatar: null }, reason: "The host restarted or stopped responding during the run.", onRetry, busy: false }));
   try {
-    expect(view.container.querySelector('[role="status"]')?.textContent).toContain("The host stopped during the run.");
+    expect(view.container.querySelector('[role="status"]')?.textContent).toContain("The host restarted or stopped responding during the run.");
     await click(button(view.container, "Try again"));
     expect(onRetry).toHaveBeenCalledOnce();
   } finally { view.unmount(); }

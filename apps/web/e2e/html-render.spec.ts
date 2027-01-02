@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { HTML_PAGE_SANDBOX } from "@ownbot/client-core";
 import { RELEASE_CHAT_QUEUE_TURN } from "./environment.ts";
 import { HTML_PAGE, HTML_PAGE_CDN, HTML_PAGE_PROMPT, HTML_PAGE_REPLY, HTML_REPLY_PROMPT, HTML_REPLY_TEXT, UPDATED_HTML_REPLY } from "./fixtures/html-page.ts";
 import { CUSTOM_ACTION_REPLY, CUSTOM_PROMPT } from "./fixtures/a2ui-blocks.ts";
@@ -46,6 +47,9 @@ test("contains bot pages and keeps them across reconnect, reload and clear conte
   await page.route(HTML_PAGE_CDN, (route) => route.fulfill({
     contentType: "application/javascript", body: "document.querySelector('#cdn').textContent = 'CDN loaded';",
   }));
+  await page.context().route("https://guide.example.test/**", (route) => route.fulfill({
+    contentType: "text/html", body: "<h1>Guide</h1>",
+  }));
   const requests: string[] = [];
   page.on("request", (request) => requests.push(new URL(request.url()).pathname));
   const bot = await openSeededBot(page);
@@ -58,12 +62,12 @@ test("contains bot pages and keeps them across reconnect, reload and clear conte
   await expect(outer).toBeVisible();
   await expect(outer).toHaveAttribute("title", HTML_PAGE.title);
   await expect(card.getByRole("heading")).toHaveCount(0);
-  await expect(outer).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(outer).toHaveAttribute("sandbox", HTML_PAGE_SANDBOX);
   await expect(outer).toHaveAttribute("referrerpolicy", "no-referrer");
-  await expect(content.locator("#checks")).toHaveText("parent blocked, storage blocked, cookies blocked, popup blocked, fetch blocked");
+  await expect(content.locator("#checks")).toHaveText("parent blocked, storage blocked, cookies blocked, fetch blocked");
   await expect(content.locator("#cdn")).toHaveText("CDN loaded");
   const fitsColumn = () => card.evaluate((element) => element.getBoundingClientRect().width
-    === Math.min(672, element.closest("[class~='group/message']")!.getBoundingClientRect().width));
+    === element.closest("[class~='group/message']")!.getBoundingClientRect().width);
   await expect.poll(fitsColumn).toBe(true);
   expect(requests.some((path) => path.includes("/api/page-fixture"))).toBe(false);
   expect(page.context().pages()).toHaveLength(1);
@@ -85,10 +89,13 @@ test("contains bot pages and keeps them across reconnect, reload and clear conte
     });
   });
   await expect.poll(() => outer.evaluate((frame) => frame.getBoundingClientRect().height)).toBe(2000);
-  await expect(card.getByRole("link", { name: "Open forged.test" })).toHaveCount(0);
-  await content.getByRole("link", { name: "Read the guide" }).click();
-  await expect(card.getByRole("link", { name: "Open guide.example.test" })).toHaveAttribute("rel", "noopener noreferrer");
-  await card.getByRole("button", { name: "Dismiss link" }).click();
+  expect(page.context().pages()).toHaveLength(1);
+  for (const [name, path] of [["Read the guide", "help"], ["View examples", "examples"]]) {
+    const [tab] = await Promise.all([page.context().waitForEvent("page"), content.getByRole("link", { name }).click()]);
+    await expect(tab).toHaveURL(`https://guide.example.test/${path}`);
+    expect(await tab.evaluate(() => ({ opener: window.opener, referrer: document.referrer }))).toEqual({ opener: null, referrer: "" });
+    await tab.close();
+  }
 
   await page.evaluate(() => {
     let previous = performance.now();
@@ -174,9 +181,9 @@ test("isolates a Custom block as a page and submits its value only through a cat
   await sendMessage(page, CUSTOM_PROMPT);
   await expectReady(page);
   const visual = conversation.getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
-  await expect(visual.locator('iframe[title="Seat map"]')).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(visual.locator('iframe[title="Seat map"]')).toHaveAttribute("sandbox", HTML_PAGE_SANDBOX);
   const content = visual.frameLocator('iframe[title="Seat map"]').frameLocator("iframe");
-  await expect(content.locator("#checks")).toHaveText("parent blocked, storage blocked, cookies blocked, popup blocked, fetch blocked");
+  await expect(content.locator("#checks")).toHaveText("parent blocked, storage blocked, cookies blocked, fetch blocked");
   await expect(content.locator("#cdn")).toHaveText("CDN loaded");
   await content.getByRole("button", { name: "Choose A1" }).click();
   await expect(content.locator("#selection")).toHaveText("Selected A1");

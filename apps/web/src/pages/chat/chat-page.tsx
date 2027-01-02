@@ -59,6 +59,7 @@ export default function ChatPage({ chat }: { chat: ChatUrl }) {
           onAppearanceChange={(patch) => frame.changeBotAppearance(target.bot.id, patch)}
           onAccountSettings={c.openAccountSettings}
           motion={frame.motionFor(target.bot, frame.now)}
+          chatMotion={(id) => frame.chatMotionFor(target.bot, id)}
           onRunActivity={frame.onRunActivity}
           onApprovalAnswered={frame.onApprovalAnswered}
           onRunCompleted={frame.onRunCompleted}

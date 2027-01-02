@@ -85,6 +85,28 @@ test("revocation between SSE reads suppresses the remaining frames in the fetche
   }
 });
 
+test("the tail checks access once after each read and once between frames, not twice around each read", async () => {
+  const scope = { userId: "user", threadId: "thread", runId: "run" };
+  vi.mocked(loadThreadEventsAfter).mockResolvedValueOnce([EventType.RUN_STARTED, EventType.TEXT_MESSAGE_CONTENT, EventType.RUN_FINISHED]
+    .map((type, index) => ({ seq: index + 1, runId: scope.runId, type, payload: { type, ...scope } })) as Awaited<ReturnType<typeof loadThreadEventsAfter>>);
+  const checks: string[] = [];
+  const tail = await createEventTail({ db: {} as Db, ...scope, authorize: async () => { checks.push("check"); return true; } });
+  try {
+    const frames = [];
+    for await (const frame of tail) {
+      frames.push(frame.type);
+      checks.push(`frame ${frame.type}`);
+    }
+    expect(frames).toEqual([EventType.RUN_STARTED, EventType.TEXT_MESSAGE_CONTENT, EventType.RUN_FINISHED]);
+    // Before the stream, after the page is read, then before each later frame the consumer takes.
+    expect(checks).toEqual([
+      "check", "check", `frame ${EventType.RUN_STARTED}`, "check", `frame ${EventType.TEXT_MESSAGE_CONTENT}`, "check", `frame ${EventType.RUN_FINISHED}`,
+    ]);
+  } finally {
+    await tail.return?.();
+  }
+});
+
 test.each([
   { subscribed: true, reads: 3 },
   { subscribed: false, reads: 41 },

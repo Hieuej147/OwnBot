@@ -2,12 +2,14 @@ import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { ThreadMessage, ThreadRuntime } from "@assistant-ui/react-native";
 import type { BotMailboxEntry, ThreadHistoryResponse } from "@ownbot/contracts";
 import {
-  chatBranch, chatBranchHead, chatSiblingVersions, getRunCompletion, contextMarkersByMessage, createRunStatusClock,
+  chatBranch, chatBranchHead, chatSiblingVersions, getRunCompletion, activeRunStartedAt, contextMarkersByMessage, createRunStatusClock,
   providerRetryLabel, runActivityParts, runStatus, subscribeProviderRetry, subscribeRunCompletion, taskReportsByMessage, type toThreadMessages,
+  type AvatarMotionState,
 } from "@ownbot/client-core";
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type ComponentProps, type ReactNode, type Ref } from "react";
-import { AccessibilityInfo, FlatList, Platform, Text, View, type FlatListProps, type LayoutRectangle, type ListRenderItem, type ListViewToken } from "react-native";
+import { AccessibilityInfo, FlatList, Platform, View, type FlatListProps, type LayoutRectangle, type ListRenderItem, type ListViewToken } from "react-native";
+import { Text } from "../shared/text";
 import type { HostRequest } from "../../lib/api/host";
 import { useReducedMotion } from "../../lib/avatar/use-reduced-motion";
 import { createMessageJump } from "../../lib/chat/message-jump";
@@ -44,7 +46,7 @@ function lastUserMessage(messages: readonly ThreadMessage[]) {
 }
 
 export const Transcript = memo(function Transcript({ thread, threadId, runId, delivery, loading, history, repository, readHead, readMessageId, readSeq, onVisibleSeq,
-  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, waitingApproval, stopped, taskFailure, bot, ref }: {
+  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, waitingApproval, stopped, stoppedFailure, taskFailure, bot, ref }: {
   thread: ThreadRuntime;
   /** The bot shown beside run status; undefined until the bot list loads. */
   bot?: ComponentProps<typeof BotAvatar>["bot"] | undefined;
@@ -61,6 +63,8 @@ export const Transcript = memo(function Transcript({ thread, threadId, runId, de
   onSelectVersion: (id: string) => void;
   onApproval?: ((id: string) => void) | undefined;
   stopped?: string | undefined;
+  /** What the stop notice's avatar shows: a rate limit or another failure. */
+  stoppedFailure?: AvatarMotionState["failure"];
   taskFailure?: ReactNode;
   waitingApproval?: boolean | undefined;
   ref: Ref<TranscriptHandle>;
@@ -81,7 +85,8 @@ export const Transcript = memo(function Transcript({ thread, threadId, runId, de
   const [clock] = useState(createRunStatusClock);
   const { startedAt, streaming } = useSyncExternalStore(clock.subscribe, clock.getSnapshot);
   useLayoutEffect(() => () => clock.reset(), [clock]);
-  useLayoutEffect(() => clock.update(running, threadId, activity.text), [activity.text, clock, running, threadId]);
+  const hostStartedAt = running ? activeRunStartedAt(history?.activeRun, runId) : undefined;
+  useLayoutEffect(() => clock.update(running, threadId, activity.text, hostStartedAt), [activity.text, clock, hostStartedAt, running, threadId]);
   const { container, measure, register, toolInView } = useToolVisibility(activity.active?.toolCallId);
   const toolViewport = useMemo(() => ({ register, measure }), [register, measure]);
   const completed = useSyncExternalStore(subscribeRunCompletion, () => getRunCompletion(threadId));
@@ -246,7 +251,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, runId, de
             <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
             <Text className="text-foreground">{delivery.text}</Text>
           </View>}
-          {showTaskFailure ? taskFailure : stopped ? <RunErrorNotice bot={bot} message={stopped} reduceMotion={reduceMotion} />
+          {showTaskFailure ? taskFailure : stopped ? <RunErrorNotice bot={bot} message={stopped} failure={stoppedFailure} />
             : visibleStatus && <Thinking key={completed?.runId} bot={bot} status={visibleStatus} startedAt={startedAt} reduceMotion={reduceMotion} />}
         </View> : undefined} />
     </View>

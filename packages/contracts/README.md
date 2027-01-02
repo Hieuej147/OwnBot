@@ -59,7 +59,7 @@ Run streams may include a `CUSTOM` event named `ownbot.provider_retry` with a va
 text, reasoning, tool, or terminal frames clear the status for that run.
 
 Current thread history can include `routineThread: true` for a chat used by a routine.
-An active run can include `activeRun.source` of `routine` or `handoff` for its chat status.
+An active run can include `activeRun.source` of `routine` or `handoff` for its chat status, and `activeRun.startedAt`, the ISO time the host created the run, so a status timer keeps its count when the chat is shown again.
 
 | Method and path | Contract |
 | --- | --- |
@@ -69,21 +69,23 @@ An active run can include `activeRun.source` of `routine` or `handoff` for its c
 | `POST /api/me/devices/web-session` | Device bearer key and no body. Returns `DesktopSessionCodeSchema` (201). |
 | `GET /api/desktop-session?code=<code>` | Query uses `DesktopSessionCodeSchema`. Sets the browser session cookie and redirects to `/` on success (303). |
 | `GET /api/desktop-session/expired` | Plain-text sign-in expiry page (410). |
-| `GET /api/bots`, `GET /api/bots/:id` | `BotsResponseSchema`, `BotResponseSchema`. `workspaceOwned` identifies bots owned by the signed-in person. The overview includes their `unreadChats` count for each bot. |
+| `GET /api/bots`, `GET /api/bots/:id` | `BotsResponseSchema`, `BotResponseSchema`. `workspaceOwned` identifies bots owned by the signed-in person. The overview includes their `unreadChats` count for each bot. Its `activity.chats` lists each of the caller's chats with an open run or a run from the last minute (`ThreadRunActivitySchema`): the open run's `queued`, `retry`, `hasParts`, `handoff` and `source`, a pending question or approval, a failure, or `completedAt`. Feed each entry to client-core `chatMotionState` and the bot's entries to `botMotionState`. `running` and `lastFailure` remain for older clients. |
 | `GET /api/connections/catalog?botId=<bot-id>` | `BotConnectionCatalogSchema` lists catalog logos for the actor's active connections granted to that bot. |
-| `POST /api/remote-agents/test` | Send `RemoteAgentTestBodySchema` and parse `RemoteAgentTestResultSchema`. A successful response includes observed event types and may include sanitized display metadata in `identity`. |
+| `POST /api/remote-agents/test` | Send `RemoteAgentTestBodySchema` and parse `RemoteAgentTestResultSchema`. A successful response includes observed event types and may include the agent's `identity`: a plain-text `name` (at most 100 characters) and `description` (at most 1,000), with no control or bidirectional characters. To create an external agent bot, send that name and description in `POST /api/bots`, or use `remoteAgentProfile` from `@ownbot/client-core` for the `Agent at <host>` name when none is reported. |
 | `GET /api/bots/:botId/threads`, `POST /api/bots/:botId/threads` | `ThreadsResponseSchema`, or `CreateThreadBodySchema` and `ThreadResponseSchema`. |
 | `GET /api/threads`, `GET /api/threads/:id`, `GET /api/threads/:id/messages` | `ThreadPageSchema`, `ThreadResponseSchema`, and the history contracts in [thread-history.ts](src/thread-history.ts). |
+| `GET /api/threads/:id/task-reports` | `ThreadTaskReportPageSchema`. History includes up to 100 reports in sequence order. If `taskReportsNextCursor` is present, pass it as `cursor` with the same `scope` to fetch older reports. Prepend each page and continue with `nextCursor` until it is `null`. |
 | `POST /api/threads/:id/read-state` | Send `ThreadReadStateBodySchema` and parse `ThreadReadPositionSchema`. |
 | `GET /api/channels/:id/read-state`, `POST /api/channels/:id/read-state` | Parse `ChannelReadPositionSchema`. POST uses `ReadThroughBodySchema` and advances through the latest message sequence the client displayed. A persisted change emits the existing `channel` hint to the owner. |
 | `GET /api/channels/unread-count` | `UnreadChannelCountSchema` counts active groups with bot messages beyond their read position. |
 | `GET /api/channels/:id/messages/:messageId` | `ChannelMessageSchema` for one message scoped to the signed-in person's group. |
+| `GET /api/channels/:id/tasks?state=open\|stopped` | `ChannelTaskListSchema`. A running task can include `runStartedAt`, the ISO time the host created its run, so a live reply timer keeps its count when the group is shown again. |
 | `GET /api/tasks?scope=active\|up_next\|resolved\|archived` | `TaskListSchema` includes the server-derived status, next step preview, and routine name when available. Each task can include `fileSummary` with up to three `files` in newest-first order and `total`, the number of distinct visible files produced by that task. Each file uses `AttachmentSchema` for its newest version from that task. Resolved and archived each return at most 50 tasks. |
 | `POST /api/tasks`, `GET /api/tasks/:id` | Create with `{ text, botId, start }` from `CreateTaskInputSchema`. Set `start` to false to save the task for later. Both endpoints return `TaskDetailSchema`, including the execution thread ID and `originThreadId` when a bot delegated in response to a person in a private chat. |
 | `POST /api/tasks/:id/actions` | Send `TaskActionInputSchema`. A successful action returns 204 and a conflicting action returns `409 task_conflict`. Pass the displayed `latestRunId` as `runId` on retry to target the failed run. The seen action records the latest activity timestamp the client displayed. |
 | `POST /api/agents/:botId/runs` | `RunSubmissionSchema`. The response is AG-UI SSE. |
 | `GET /api/threads/:id/events?runId=…` | AG-UI SSE. Reconnect with the thread, optional run ID and optional sequence cursor in `after` or `Last-Event-ID`, validated by `RunCursorSchema`. For a named run, send `Last-Event-ID` without `after` to continue an existing reducer from its applied sequence. Use `after` when rebuilding the run from its start. |
-| `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner for durable history and read-state changes. Refresh the thread history, chat lists, and bot counts. On `{"topic":"tasks"}`, refresh task lists and details. |
+| `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner for durable history changes. Refresh the thread history, chat lists, and bot counts. A read or unread mark sends only `{"topic":"thread-read","id":"<thread UUID>","position":{...}}` (or `channel-read` for a group) to the reader: set the unread state from `position` and refresh unread counts, not content. Ignore topics you do not know; older clients drop read hints and catch up on the next `ready`. On `{"topic":"tasks"}`, refresh task lists and details. |
 | `POST /api/threads/:threadId/runs/:runId/stop` | `StopRunResponseSchema`. |
 | `GET /api/approvals/inbox`, `POST /api/approvals/inbox/:interruptId/answer` | `ApprovalInboxSchema`, `AnswerApprovalBodySchema`, and an answer acknowledgement with `threadId` and `runId`. Pending named provider tools include `provider` and `providerTool`. |
 | `GET /api/bots/:botId/policy-rules`, `POST /api/bots/:botId/policy-rules`, `DELETE /api/bots/:botId/policy-rules/:ruleId` | Use `AllowRulesResponseSchema` to list rules and `AllowToolBodySchema` to save one. For `run_agent_tool`, send the pending `interruptId` and the `providerTool` qualifier object. Saved rules expose the qualifier in `match.providerTool`. Deletion returns 204. |
@@ -137,6 +139,24 @@ The bot calls `secret_request` by reference name with an HTTPS URL at the saved 
 ## Rich UI
 
 The [A2UI contracts](src/a2ui.ts) validate stored surfaces, previews, and Button actions. Use `ui_show` with `{"help":true}` for catalog fields and examples. The optional `width` is `normal`, `wide` for the chat column, or `full` for the available chat pane.
+
+Set `theme: {"primaryColor":"#336699"}` on a template or composition. Native surfaces put the same object on `createSurface.theme`. Colors use six-digit hex. Text, Icon, Badge, Button, Link, Progress, and new components with accents accept `color`. Card accepts `background`.
+
+| Components | Fields and behavior |
+| --- | --- |
+| Toggle | Bind a boolean `value`. Choose `switch`, `pill`, `square`, `button`, or `checkbox` and size `sm`, `md`, or `lg`. Add an optional label and on/off icons. |
+| SegmentedControl | Bind a string `value` to one of 2–6 options with a label and optional icon. Variants are `pill`, `underline`, and `boxed`. |
+| Rating | Choose `star`, `heart`, `circle`, or `thumb`. Bind a numeric `value` from zero to `max` (1–10, default 5). Use `allowHalf` for half steps or `readOnly` for display ratings that can also use a literal number. |
+| RadioCards | Choose 1–4 columns for 1–12 options. Options have a value and label, with optional description, icon, and `imageUrl` or `artifactId`. Bind a string or a string array when `multiSelect` is true. |
+| ColorPicker | Bind a hex `value`, supply up to 16 hex `swatches`, and set `allowCustom` to enable custom colors. |
+| Modal and Popover | Reference `trigger` and `content` component IDs. A Text or Icon trigger supplies the launcher label or icon. |
+| Accordion, Carousel, Tooltip | Accordion takes 1–20 `{title, child}` items and optional `allowMultiple` and zero-based `defaultOpen` indices. Carousel pages through `children` with 1–4 `itemsPerView` and optional dots. Tooltip adds short text to a child. |
+| Avatar and AvatarGroup | Avatar takes a name, size `sm`, `md`, or `lg`, and shape `circle`, `rounded`, or `square`. It can show an image URL or artifact and an optional online, away, busy, or offline status. AvatarGroup shows up to `max` of its 20 avatar items. |
+| Timeline, ProgressRing, Countdown | Timeline lays out up to 50 titled items with optional times, text, icons and colors. ProgressRing accepts a bound or literal 0–100 value, a label, size preset or 32–320, and optional thickness (1–16). Countdown uses a timezone-qualified ISO datetime and format `dhms`, `hms`, or `compact`, with optional label and finished text. |
+| Quote, Callout, TagGroup | Quote can add an author and source link to text. Callout adds an optional title and icon. TagGroup wraps up to 30 labeled tags with optional per-tag colors. |
+| Breadcrumb and Menu | Breadcrumb shows up to 8 items. Menu shows up to 20 items and accepts descriptions and icons. Each item has a label and can open a URL or send a Button-shaped `action.event`. Action names must be distinct within the component. |
+| Model3D | Show a binary glTF 2.0 (`.glb`) model from an HTTPS `url` or an authorized `artifactId`, with `alt` text. Optional `autoRotate` (off for reduced motion), `cameraControls` (default true), `background` hex color, and `height` `small`, `medium`, or `large`. The host downloads URLs like other media (50 MiB). Compressed meshes (Draco, meshopt, KTX2) are not supported. The web client renders the model; the mobile app shows its description and source link. |
+| Table and List | Set `pageSize` (1–1000) for client-side page controls. |
 
 The `flow` template and the composed `Flow` block take a title, unique node IDs, and directed edges between existing nodes. Use `top-down` (the default) or `left-to-right` for the layout. Steps items can include a display-ready `time` alongside their status. The composed `ImageGallery` block takes a title and up to ten items with an authorized image `artifactId` or an HTTPS `url`, alt text, and a caption. Each may have a `source` link, which is a citation the viewer can open. File URLs in the A2UI catalog are resolved by the bot’s computer. For bound and repeated components, the committed surface carries a host-generated `resolvedMedia` list of `{kind, url, artifactId}` entries alongside the model. Render the authorized artifact after resolving the media binding and keep the declared URL as an openable source link. See the [download limits](../../docs/computers.md#linked-media-in-chat).
 
@@ -238,7 +258,7 @@ Use `POST` on the gateway flow's `/login/:flowId/cancel` or the gateway account'
 
 ### Owner-shared provider access
 
-With the model gateway enabled, `GET /api/admin/people` includes `ownerProviders` for the owner. The owner can set access with `PUT /api/admin/people/:personId/owner-providers/:provider` using `OwnerProviderGrantBodySchema`, or revoke it with `DELETE` on the same path. Both operations return 204. `GET /api/me/providers` reports the member's access mode and `ownerUsage` when granted. Usage includes the daily and concurrent run counts, optional limits, and the daily reset time.
+With the model gateway enabled, `GET /api/admin/people` includes `ownerProviders` for the owner. The owner can set access with `PUT /api/admin/people/:personId/owner-providers/:provider` using `OwnerProviderGrantBodySchema`, or revoke it with `DELETE` on the same path. Both operations return 204. `GET /api/me/providers` reports the member's access mode and `ownerUsage` when granted. Usage includes the daily and concurrent run counts, optional limits, and the daily reset time. The grant body, `ownerProviders` and `ownerUsage` carry a `model` ID or `null` for the provider default. On grant updates, omitting `model` keeps its previous value. A run that uses the grant takes its model from the grant. The server ignores member model overrides for bots and routines that use the grant.
 
 Copilot and Antigravity owner grants accept `owner_api_key`. Their Team-key access uses the existing shared-provider settings and quota endpoints.
 

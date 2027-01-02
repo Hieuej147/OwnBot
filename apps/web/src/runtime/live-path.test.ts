@@ -456,7 +456,7 @@ test.each([["OwnBotStats", 2], ["UnknownVisual", 1]] as const)("falls back for %
  * Plays `frames` as the server's SSE answer through the bot agent and the pinned runtime: what is
  * visible when the run ends (before its live flags are forgotten), and after.
  */
-async function playLive(frames: readonly object[] | ((runId: string) => readonly object[]), followUp = false) {
+async function playLive(frames: readonly object[] | ((runId: string) => readonly object[]), followUp = false, drop?: Error) {
   const encode = (events: readonly object[]) => events.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("");
   const requests: Array<{ runId: string; messages: unknown }> = [];
   restore = configureApiClient({ fetch: async (input, init) => {
@@ -464,7 +464,14 @@ async function playLive(frames: readonly object[] | ((runId: string) => readonly
     requests.push(parsed);
     const replay = requests.length === 1 ? encode(typeof frames === "function" ? frames(parsed.runId) : frames) : ["RUN_STARTED", "RUN_FINISHED"].map((type) =>
       `data: ${JSON.stringify({ type, threadId, runId: parsed.runId })}\n\n`).join("");
-    return new Response(replay, { headers: { "content-type": "text/event-stream" } });
+    // A dropped connection fails the body read after the frames, as a browser reports a reset socket.
+    let delivered = false;
+    const body = drop && requests.length === 1 ? new ReadableStream<Uint8Array>({ pull(controller) {
+      if (delivered) controller.error(drop);
+      else controller.enqueue(new TextEncoder().encode(replay));
+      delivered = true;
+    } }) : replay;
+    return new Response(body, { headers: { "content-type": "text/event-stream" } });
   } });
   let atCompletion: ReturnType<typeof visible> | undefined;
   const agent = createBotAgent({
@@ -569,4 +576,25 @@ test.each(Object.entries(endings))("a run %s keeps its live flags until the hist
   expect(error?.title).toBe(name === "failed" ? "Something went wrong" : undefined);
   expect(atCompletion.find((part) => part.type === "reasoning")).toMatchObject({ flags: { truncated: true, interrupted: true } });
   expect(after.find((part) => part.type === "reasoning")).toMatchObject({ flags: { truncated: false, interrupted: false } });
+});
+
+test("a connection that drops after the run ended closes the run quietly, and one that drops before fails it", async () => {
+  const runId = "00000000-0000-4000-8000-000000000004";
+  const started = [{ type: "RUN_STARTED", threadId, runId }, { type: "TEXT_MESSAGE_START", messageId: "m", role: "assistant" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: "Done" }, { type: "TEXT_MESSAGE_END", messageId: "m" }];
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const finished = await playLive([...started, { type: "RUN_FINISHED", threadId, runId }], false, new TypeError("network error"));
+    expect(finished.error).toBeUndefined();
+    expect(finished.after).toMatchObject([{ type: "text", text: "Done" }]);
+    expect(logged.mock.calls.filter(([message]) => message === "Agent execution failed:")).toEqual([]);
+    mounted?.unmount();
+    mounted = undefined;
+    if (restore) configureApiClient(restore);
+
+    const dropped = await playLive(started, false, new TypeError("network error"));
+    expect(dropped.error).toBeDefined();
+  } finally {
+    logged.mockRestore();
+  }
 });

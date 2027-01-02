@@ -1,11 +1,11 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import {
   BOT_DESCRIPTION_MAX_LENGTH,
   BOT_INSTRUCTIONS_MAX_LENGTH,
   BOT_NAME_MAX_LENGTH,
   BOT_TITLE_MAX_LENGTH,
 } from "@ownbot/contracts";
-import { workspaceBotProviderIds } from "@ownbot/client-core";
+import { remoteAgentProfile, workspaceBotProviderIds } from "@ownbot/client-core";
 import type { BotInput, BotPatch, BotRecord, NewBotInput } from "../../lib/bots/types";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -13,10 +13,10 @@ import { Select } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { RUNTIME_OPTIONS, type RuntimeKind, creatableProviders, endpointUrlError, runtimeOf, sameRuntime } from "../../lib/bots/bot-runtime";
 import AvatarOptionGroup from "./avatar-option-group";
-import RemoteAgentConnection from "./remote-agent-connection";
+import RemoteAgentConnection, { type RemoteAgentTested } from "./remote-agent-connection";
 import { createSecret, deleteSecret, rotateSecret } from "../../lib/bots/remote-agent";
 import BotModelInput from "./bot-model-input";
-import { REMOTE_AGENT_DEFAULT_SECRET_HEADER, RichUiModeSchema, BusyMessageModeSchema, CLI_APPROVAL_LIMIT, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, type BusyMessageMode, type ThinkingLevel } from "@ownbot/contracts";
+import { REMOTE_AGENT_DEFAULT_SECRET_HEADER, RichUiModeSchema, BusyMessageModeSchema, CLI_APPROVAL_LIMIT, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, workspaceOwnerModel, type BusyMessageMode, type ThinkingLevel } from "@ownbot/contracts";
 import { useDraftState } from "../account/draft-guard";
 import { useWorkspaceProviders, useProviderModels, useProviderSettings } from "../../lib/providers/queries";
 import { useSkills } from "../../lib/skills";
@@ -124,7 +124,7 @@ export default function BotEditor(props: BotEditorProps) {
   const workspaceCatalog = member || props.privateWorkspace === true;
   const runtimeLocked = !creating && member && bot?.workspaceOwned !== true;
   const providerSettings = useProviderSettings(creating && !workspaceCatalog);
-  const workspaceProviders = useWorkspaceProviders(workspaceCatalog && runtimeKind === "cli" && !runtimeLocked && (!section || section === "runtime"));
+  const workspaceProviders = useWorkspaceProviders(workspaceCatalog && runtimeKind === "cli" && (!section || section === "runtime"));
   const workspaceIds = workspaceProviders.data ? workspaceBotProviderIds(workspaceProviders.data) : [];
   const skillLibrary = useSkills(creating);
   const choice = !creating ? undefined : workspaceCatalog
@@ -137,9 +137,13 @@ export default function BotEditor(props: BotEditorProps) {
     if (creating && provider === null && firstReady) setProvider(firstReady);
   }, [creating, provider, firstReady]);
 
-  const testedAddress = useRef(endpointUrl);
-  testedAddress.current = endpointUrl;
   const remote = runtimeKind === "agui_remote";
+  // A new external agent names itself: its identity comes from a passing connection test run
+  // with the address and key in the form now, never from typed fields.
+  const newAgent = creating && remote;
+  const [passed, setPassed] = useState<RemoteAgentTested | null>(null);
+  const passedTest = newAgent && passed?.endpointUrl === endpointUrl.trim() && passed.header === secretHeader && passed.keyValue === keyValue ? passed : null;
+  const profile = passedTest ? remoteAgentProfile(passedTest.endpointUrl, passedTest.identity) : null;
   // A saved key follows the bot only while the address stays on the origin it was saved for.
   const sameOrigin = savedRuntime !== null && originOf(endpointUrl) === originOf(savedRuntime.endpointUrl);
   const keptSecret = savedSecretId && sameOrigin ? { secretId: savedSecretId, secretHeader: secretHeader.trim() } : null;
@@ -148,13 +152,17 @@ export default function BotEditor(props: BotEditorProps) {
   const catalog = useProviderModels(catalogProvider, member);
   const loadingModels = !member && catalogProvider !== null && catalog.isPending;
   const models = catalogProvider && !catalog.isError && catalog.data?.models.length ? catalog.data.models : undefined;
-  const selectedModel = models?.find((entry) => modelId ? entry.id === modelId : entry.isDefault);
-  const efforts = models ? selectedModel?.efforts ?? [] : ThinkingLevelSchema.options;
+  const ownerModel = workspaceOwnerModel(workspaceProviders.data?.find(({ id }) => id === catalogProvider), bot?.memberPrivate ?? creating);
+  const displayedModel = ownerModel === undefined ? modelId : ownerModel;
+  const selectedModel = models?.find((entry) => displayedModel ? entry.id === displayedModel : entry.isDefault);
+  const efforts = models && (ownerModel === undefined || selectedModel) ? selectedModel?.efforts ?? [] : ThinkingLevelSchema.options;
   const noEffort = selectedModel?.efforts.length === 0;
   const selectedEffort = thinkingLevel && efforts.includes(thinkingLevel) ? thinkingLevel : "";
   // A remote agent keeps its own thinking level: the server accepts only null for one.
   const fields: BotInput = {
-    name: name.trim(), ...(title.trim() || bot?.title ? { title: title.trim() } : {}), description, instructions: remote ? bot?.instructions ?? "" : instructions, modelId: modelId.trim() || null, runtime,
+    name: newAgent ? profile?.name ?? "" : name.trim(), ...(title.trim() || bot?.title ? { title: title.trim() } : {}),
+    description: newAgent ? profile?.description ?? "" : description, instructions: remote ? bot?.instructions ?? "" : instructions,
+    modelId: newAgent || ownerModel !== undefined ? null : modelId.trim() || null, runtime,
     thinkingLevel: remote ? null : thinkingLevel || null, reasoningDisplay: showReasoning ? "on" : "off",
     busyMessageMode: busyMode || null, richUi, remoteFilesInPages,
     ...(bot || voice.trim() ? { voice: voice.trim() || null } : {}),
@@ -169,7 +177,8 @@ export default function BotEditor(props: BotEditorProps) {
   // A catalog can stop advertising a saved model or effort. Preserve the stored value until
   // the user changes the model, effort, or provider.
   const selectionChanged = bot === null || changed.modelId !== undefined || changed.thinkingLevel !== undefined || changed.runtime;
-  const submittedFields = models && selectionChanged ? { ...fields, thinkingLevel: selectedEffort || null } : fields;
+  const normalizedFields = models && selectionChanged ? { ...fields, thinkingLevel: selectedEffort || null } : fields;
+  const submittedFields = bot && ownerModel !== undefined ? { ...normalizedFields, modelId: base.modelId } : normalizedFields;
   const patch = changedFields(base, submittedFields);
   const typedKey = remote && keyValue !== "";
   const unchanged = bot !== null && Object.keys(patch).length === 0 && !typedKey;
@@ -180,19 +189,21 @@ export default function BotEditor(props: BotEditorProps) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (unavailableWorkspaceProvider) return;
+    if (unavailableWorkspaceProvider || (newAgent && !passedTest)) return;
     if (runtime.kind === "cli" && !runtime.provider && (props.bot === null || patch.runtime)) return;
     setSaving(true);
     setError(null);
     setUrlError(null);
     const previousSecretId = bot?.runtime.kind === "agui_remote" ? bot.runtime.secretId ?? null : null;
+    // A secret made for this save only, deleted again if the bot is not saved so a retry does not add another.
+    let createdSecretId: string | null = null;
     try {
       let submitted = submittedFields;
       let secretId = keptSecret?.secretId ?? null;
       if (typedKey) {
         // A new key replaces the saved secret's value in place, or becomes a new secret.
         if (secretId) await rotateSecret(secretId, { value: keyValue });
-        else secretId = (await createSecret({ name: secretName(name), value: keyValue })).id;
+        else secretId = createdSecretId = (await createSecret({ name: secretName(fields.name), value: keyValue })).id;
         submitted = { ...submittedFields, runtime: runtimeOf(runtimeKind, endpointUrl, provider, { secretId, secretHeader: secretHeader.trim() }) };
       }
       if (props.bot === null) await props.onSave({ ...submitted, ...(skillIds.size ? { skillIds: [...skillIds] } : {}) });
@@ -210,6 +221,7 @@ export default function BotEditor(props: BotEditorProps) {
       setSavedDraft(draft);
       clearDraft();
     } catch (cause) {
+      if (createdSecretId) await deleteSecret(createdSecretId).catch(() => {});
       const aboutUrl = endpointUrlError(cause);
       if (aboutUrl) setUrlError(aboutUrl);
       else setError(cause instanceof Error ? cause.message : String(cause));
@@ -256,7 +268,7 @@ export default function BotEditor(props: BotEditorProps) {
   return (
     <form onSubmit={submit} className={section ? "flex flex-1 flex-col gap-4" : "grid gap-4"}>
       <fieldset disabled={saving} className="grid min-w-0 flex-1 content-start gap-4">
-      {(!section || section === "general") && <>
+      {(!section || section === "general") && !newAgent && <>
       <Field label="Name" htmlFor={`${id}-name`}>
         <Input
           id={`${id}-name`}
@@ -294,7 +306,7 @@ export default function BotEditor(props: BotEditorProps) {
         />
       </Field>}
       {(!section || section === "runtime") && <>
-      {!creating && !runtimeLocked && runtimeGroup}
+      {((!creating && !runtimeLocked) || newAgent) && runtimeGroup}
       {runtimeKind === "cli" && choice?.known && choice.ids.length === 0 ? (
         <div className="grid gap-2 rounded-lg border border-border p-3">
           {workspaceCatalog
@@ -351,14 +363,19 @@ export default function BotEditor(props: BotEditorProps) {
           </p>
           <RemoteAgentConnection id={id} endpointUrl={endpointUrl} botId={bot?.id ?? null} keySaved={keptSecret !== null}
             header={secretHeader} keyValue={keyValue} disabled={saving}
-            onIdentity={creating ? (identity, address) => {
-              if (testedAddress.current.trim() !== address) return;
-              setName((current) => current || identity.name || "");
-              setDescription((current) => current || identity.description || "");
-            } : undefined}
+            onPassed={newAgent ? setPassed : undefined}
             onHeaderChange={setSecretHeader} onKeyChange={setKeyValue} onRemoveKey={() => setSavedSecretId(null)} />
+          {newAgent && (profile ? (
+            <section aria-label="Agent identity" className="grid gap-1 rounded-lg border border-border p-3">
+              <p className="text-sm font-medium">{profile.name}</p>
+              {profile.description && <p className="text-sm text-muted-foreground">{profile.description}</p>}
+              {!profile.reported && <p className="text-xs text-muted-foreground">The agent did not report a name. You can rename it later in the bot settings.</p>}
+            </section>
+          ) : <p className="text-xs text-muted-foreground">Test the connection to read the agent&apos;s name.</p>)}
         </Field>
-      )) : (
+      )) : ownerModel !== undefined ? (
+        <p className="text-sm text-muted-foreground">Model chosen by the host owner: {ownerModel === null ? "Provider default" : selectedModel?.name ?? ownerModel}</p>
+      ) : member && catalogProvider && !workspaceProviders.data ? null : (
         <Field label="Model" htmlFor={`${id}-model`}>
           <BotModelInput id={`${id}-model`} value={modelId} models={models} loading={loadingModels} showNote={!!catalogProvider}
             onChange={(next) => {
@@ -368,7 +385,7 @@ export default function BotEditor(props: BotEditorProps) {
             }} />
         </Field>
       )}
-      {(!section || !remote) && <Field label={catalogProvider ? "Effort" : "Thinking level"} htmlFor={`${id}-thinking`}>
+      {!newAgent && (!section || !remote) && <Field label={catalogProvider ? "Effort" : "Thinking level"} htmlFor={`${id}-thinking`}>
         <Select id={`${id}-thinking`} value={selectedEffort} disabled={remote || saving || loadingModels || efforts.length === 0}
           aria-describedby={noEffort ? `${id}-effort-note` : undefined}
           onChange={(event) => setThinkingLevel(event.target.value === "" ? "" : ThinkingLevelSchema.parse(event.target.value))}>
@@ -378,7 +395,7 @@ export default function BotEditor(props: BotEditorProps) {
         {noEffort && <p id={`${id}-effort-note`} className="text-xs text-muted-foreground">This model does not support effort settings.</p>}
         {remote && <p className="text-xs text-muted-foreground">The remote agent controls its thinking level.</p>}
       </Field>}
-      {creating ? (
+      {newAgent ? null : creating ? (
         <details className="grid gap-4 rounded-lg border border-border p-3 [&[open]>summary]:mb-4">
           <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
           <div className="grid gap-4">{!member && runtimeGroup}{behaviour}</div>
@@ -403,7 +420,7 @@ export default function BotEditor(props: BotEditorProps) {
       )}
       </fieldset>
       <div className={section ? "sticky -bottom-6 flex gap-2 border-t border-border bg-background/95 py-4 backdrop-blur" : "flex gap-2"}>
-        <Button type="submit" disabled={saving || unchanged || unavailableWorkspaceProvider || (runtime.kind === "cli" && !runtime.provider && (bot === null || Boolean(patch.runtime))) || name.trim().length === 0 || (remote && !member && endpointUrl.trim().length === 0)}>
+        <Button type="submit" disabled={saving || unchanged || unavailableWorkspaceProvider || (runtime.kind === "cli" && !runtime.provider && (bot === null || Boolean(patch.runtime))) || fields.name.length === 0 || (newAgent && !passedTest) || (remote && !member && endpointUrl.trim().length === 0)}>
           {saving ? "Saving…" : bot ? section ? "Save changes" : "Save" : "Create bot"}
         </Button>
         {onCancel && (

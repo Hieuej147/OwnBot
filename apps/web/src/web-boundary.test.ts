@@ -72,7 +72,6 @@ const folderRuleBaseline = [
   "components/bots/routines/routines-section.tsx -> api/threads.ts",
   "components/bots/settings/sandbox-section.tsx -> api/sandbox-egress.ts",
   "components/chat/empty-chat.tsx -> api/bots.ts",
-  "components/chat/thread-activity.tsx -> api/notifications.ts",
   "components/chat/tool-card.tsx -> api/policy-rules.ts",
   "components/export/export-menu.tsx -> api/export.ts",
   "main.tsx -> api/client.ts",

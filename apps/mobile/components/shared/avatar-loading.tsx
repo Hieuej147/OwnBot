@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "./text";
 import { useLoadingStatus } from "../../lib/appearance/use-loading-status";
 import { ownBotAvatar } from "../../lib/avatar/frame";
 import type { LoadingMotion } from "../../lib/avatar/loading-motion";

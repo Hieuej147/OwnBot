@@ -5,7 +5,7 @@ import type { BackgroundJobHandlers, JobWorkerHost, SecretStore } from "@ownbot/
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
 import { nextRoutineRun, ROUTINE_MIN_INTERVAL_MS } from "./schedule-timing.ts";
-import { ACTOR_REVOKED_CHANNEL, INTERACTIVE_RUN_CHANNEL, RUN_STOP_CHANNEL, listQueuedInteractiveRuns, getAccessibleBot, getHostOwnerId, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, pinPersonalGatewayIntent, getReadyPersonalGatewayRevision, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
+import { ACTOR_REVOKED_CHANNEL, INTERACTIVE_RUN_CHANNEL, RUN_STOP_CHANNEL, listQueuedInteractiveRuns, getAccessibleBot, getHostOwnerId, getThreadForUser, heartbeatRunLease, readActorRevocation, readRunLease, claimRunLease, loadExecutionIntent, pinPersonalGatewayIntent, getReadyPersonalGatewayRevision, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
 import { env } from "../env.ts";
 import { startClaimedRun, type RunExecutorDeps } from "../executor/run-executor.ts";
 import { admitRun, wakeCommittedInteractiveRun } from "../executor/admit-run.ts";
@@ -329,7 +329,9 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
       return deps.userComputers && intent ? userComputerForRun(deps.userComputers, scope, intent) : undefined;
     },
     async start() {
-      const revocations = await deps.listen?.(ACTOR_REVOKED_CHANNEL, (userId) => {
+      const revocations = await deps.listen?.(ACTOR_REVOKED_CHANNEL, (payload) => {
+        const { userId, feedOnly } = readActorRevocation(payload);
+        if (feedOnly) return;
         deps.abortMessagingForActor?.(userId);
         for (const run of active.values()) if (run.userId === userId) void run.check();
       }).catch(() => undefined);

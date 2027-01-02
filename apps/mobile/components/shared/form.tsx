@@ -1,5 +1,6 @@
 import { useState, type ReactNode, type Ref } from "react";
-import { KeyboardAvoidingView, Modal, Pressable, ScrollView, Switch, Text, TextInput, View, type TextInputInstance, type TextInputProps } from "react-native";
+import { KeyboardAvoidingView, Modal, Pressable, ScrollView, Switch, View, type TextInputInstance, type TextInputProps } from "react-native";
+import { Text, TextInput } from "./text";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon, type IconName } from "./icon";
 

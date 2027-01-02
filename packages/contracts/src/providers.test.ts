@@ -1,8 +1,6 @@
 import { expect, test } from "vitest";
-import { defaultProviderNativeToolMode, ProviderIdSchema } from "./providers.ts";
+import { DEFAULT_PROVIDER_NATIVE_TOOL_MODE } from "./providers.ts";
 
-test("Claude defaults to native tools and every other provider defaults to OwnBot tools", () => {
-  for (const provider of ProviderIdSchema.options) {
-    expect(defaultProviderNativeToolMode(provider)).toBe(provider === "claude" ? "native_on" : "ownbot_only");
-  }
+test("members get the provider's native tools until the owner turns them off", () => {
+  expect(DEFAULT_PROVIDER_NATIVE_TOOL_MODE).toBe("native_on");
 });

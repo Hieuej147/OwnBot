@@ -345,3 +345,85 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["opencode", "copilot"] as
     vi.unstubAllEnvs();
   }
 }, 60_000);
+
+test.skipIf(process.env.VERIFY_DATABASE !== "1")("member model writes are ignored and each run uses the current grant model", async () => {
+  const previous = process.env.MODEL_GATEWAY_ENABLED;
+  process.env.MODEL_GATEWAY_ENABLED = "true";
+  const scratch = await createScratchDatabase();
+  const { db } = scratch.handle;
+  const harness = createAgentHarness({ database: scratch.handle });
+  const selected: (string | undefined)[] = [];
+  const worker = createRunWorker({
+    db, runs: new RunRegistry({ db }), listen: scratch.handle.listen,
+    host: { async start() {}, async stop() {}, completion: Promise.resolve() },
+    cliRuntime: () => createCliRuntime({
+      provider: "claude",
+      async start({ model }) {
+        selected.push(model);
+        return {
+          async *turn() { yield { type: "done" }; },
+          async answerPermission() {},
+          async close() {},
+        };
+      },
+    }),
+  });
+  try {
+    await migrate(db, { migrationsFolder });
+    const [owner, member] = await db.insert(users)
+      .values([{ email: "owner-model@example.test" }, { email: "member-model@example.test" }]).returning();
+    const userId = member!.id;
+    await signInAs(db, owner!.id, "owner");
+    await signInAs(db, userId, "member");
+    const call = (actor: string, method: string, path: string, body?: unknown) => harness.app.request(path, {
+      method, headers: { ...asUser(actor), "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const grantPath = `/api/admin/people/${userId}/owner-providers/claude`;
+    const save = async (model: string | null) => {
+      expect((await call(owner!.id, "PUT", grantPath, { mode: "owner_subscription", termsVersion: 1, model })).status).toBe(204);
+      const workspace = await call(userId, "GET", "/api/me/providers");
+      expect(await workspace.json()).toMatchObject({ providers: expect.arrayContaining([
+        expect.objectContaining({ id: "claude", access: "owner_subscription", ownerUsage: expect.objectContaining({ model }) }),
+      ]) });
+    };
+    await save("host-model-one");
+    const created = await call(userId, "POST", "/api/bots", {
+      name: "Grant model fixture", runtime: { kind: "cli", provider: "claude" }, modelId: "member-create-model",
+    });
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({ bot: { modelId: null } });
+    const bot = await createBot(db, { userId, name: "Legacy model fixture", provider: "claude", modelId: "legacy-model" });
+    const updated = await call(userId, "PATCH", `/api/bots/${bot.id}`, { name: "Renamed", modelId: "member-edit-model" });
+    expect(updated.status).toBe(200);
+    expect(await updated.json()).toMatchObject({ bot: { name: "Renamed", modelId: "legacy-model" } });
+    const routine = await call(userId, "POST", "/api/routines", {
+      botId: bot.id, name: "Grant model routine", prompt: "Say hello", cron: "0 9 * * *", modelId: "member-routine-model",
+    });
+    expect(routine.status).toBe(201);
+    expect(await routine.json()).toMatchObject({ schedule: { modelId: null } });
+
+    await worker.start();
+    const run = async () => {
+      const thread = await createThread(db, { userId, botId: bot.id });
+      const scope = { userId, runId: crypto.randomUUID(), threadId: thread.id };
+      await admitRun(db, {
+        actorId: userId, bot, thread, runId: scope.runId,
+        userMessages: [{ id: crypto.randomUUID(), text: "Fixture" }],
+      }, { interactive: true });
+      await worker.wakeRun(scope);
+    };
+    await run();
+    await save("host-model-two");
+    await run();
+    await save(null);
+    await run();
+    expect(selected).toEqual(["host-model-one", "host-model-two", undefined]);
+  } finally {
+    await worker.stop();
+    await harness.close();
+    await scratch.drop();
+    if (previous === undefined) delete process.env.MODEL_GATEWAY_ENABLED;
+    else process.env.MODEL_GATEWAY_ENABLED = previous;
+  }
+}, 60_000);

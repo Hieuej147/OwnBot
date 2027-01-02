@@ -1,7 +1,8 @@
 // Adapted from OpenBot ToolLine (MIT, Copyright (c) 2026 CopilotKit).
 import { toolLineLabel, type ToolIcon } from "@ownbot/client-core";
 import { useCallback, useContext, useEffect, useState, type ComponentRef, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import Animated, { cancelAnimation, Easing, useAnimatedProps, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
 import Svg, { Defs, LinearGradient, Mask, Rect, Stop, Text as SvgText } from "react-native-svg";
 import { ToolViewport } from "../../lib/chat/tool-visibility";

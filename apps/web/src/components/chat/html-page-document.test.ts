@@ -8,9 +8,12 @@ const viewer = readFileSync(new URL("../../../public/html-page-viewer.html", imp
 
 test.each([true, false])("places CSP before scripts in the bot page with remote files = %s", (remote) => {
   const policy = htmlPageCsp(remote);
-  expect(HTML_PAGE_SANDBOX).toBe("allow-scripts");
-  for (const directive of ["default-src", "connect-src", "form-action", "base-uri", "frame-src", "object-src", "worker-src"]) {
+  expect(HTML_PAGE_SANDBOX).toBe("allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox");
+  for (const directive of ["default-src", "base-uri", "object-src", "worker-src"]) {
     expect(policy.split("; ")).toContain(`${directive} 'none'`);
+  }
+  for (const directive of ["connect-src", "form-action", "frame-src"]) {
+    expect(policy.split("; ")).toContain(`${directive} ${remote ? "https:" : "'none'"}`);
   }
   const source = "<!doctype html><script>document.body.dataset.rendered = 'yes';</script>";
   const page = htmlPageDocument(source, remote, ":root{color-scheme:dark}");
@@ -32,7 +35,7 @@ test("the HTTP viewer bounds inherited CSP and keeps bot HTML in an isolated chi
   expect(viewer).toContain(meta);
   expect(viewer.indexOf(meta)).toBeLessThan(viewer.indexOf("<script>"));
   expect(viewer).toContain('event.source === parent && event.origin === location.origin');
-  expect(viewer).toContain('page.setAttribute("sandbox", "allow-scripts")');
+  expect(viewer).toContain(`page.setAttribute("sandbox", "${HTML_PAGE_SANDBOX}")`);
   expect(viewer).toContain('page.referrerPolicy = "no-referrer"');
   expect(viewer).toContain("page.srcdoc = data.html");
   expect(viewer).toContain("data.key === media.key && event.ports.length === 1");
@@ -74,9 +77,32 @@ test.each([false, true])("the viewer uses a scriptless sandbox for previews with
     const final = htmlPageDocument("<h1>Final</h1>", remote, "", undefined, "page-key");
     send({ html: final });
     const finalFrame = window.document.querySelector("iframe")!;
-    expect(finalFrame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(finalFrame.getAttribute("sandbox")).toBe(HTML_PAGE_SANDBOX);
     expect(finalFrame.srcdoc).toContain("suggestReply");
     expect(frame.isConnected).toBe(false);
+  } finally {
+    window.close();
+  }
+});
+
+test("opens each trusted HTTP link directly and keeps the opener and referrer private", () => {
+  const html = '<a href="https://example.test/first">First</a><a href="http://example.test/second">Second</a>';
+  const { window } = new JSDOM(htmlPageDocument(html, false, "", undefined, undefined, false, true), { runScripts: "outside-only" });
+  try {
+    const open = vi.fn();
+    window.open = open;
+    Object.assign(window, { ResizeObserver: class { observe() {} } });
+    const listeners = vi.spyOn(window, "addEventListener").mockImplementation(() => {});
+    window.eval(window.document.querySelector("script")!.textContent!);
+    const click = listeners.mock.calls.find(([type]) => type === "click")?.[1] as EventListener;
+    const [first, second] = window.document.querySelectorAll("a");
+    for (const [anchor, isTrusted] of [[first, true], [second, true], [first, false]] as const) {
+      click({ composedPath: () => [anchor], isTrusted, button: 0, preventDefault: vi.fn() } as unknown as Event);
+    }
+    expect(open.mock.calls).toEqual([
+      ["https://example.test/first", "_blank", "noopener,noreferrer"],
+      ["http://example.test/second", "_blank", "noopener,noreferrer"],
+    ]);
   } finally {
     window.close();
   }

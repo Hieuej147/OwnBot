@@ -2,7 +2,8 @@ import { insertMention, mentionOptions, mentionQuery, sendAttempt, wireText, typ
 import { CHANNEL_MESSAGE_MAX_CHARACTERS, EVERYONE_MENTION, plainMentionText, type ChannelMessage } from "@ownbot/contracts";
 import { uuid } from "expo";
 import { useEffect, useRef, useState, type ComponentRef } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
+import { Text, TextInput } from "../shared/text";
 import { groupFailure, sendToGroup } from "../../lib/groups/api";
 import { useSession } from "../../lib/session/session";
 import { useSessionServices } from "../../lib/session/session-root";

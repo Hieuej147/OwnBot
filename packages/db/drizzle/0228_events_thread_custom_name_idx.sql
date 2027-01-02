@@ -1,0 +1,1 @@
+CREATE INDEX "events_thread_custom_name_idx" ON "events" USING btree ("thread_id",("payload" ->> 'name'),"seq") WHERE "events"."type" = 'CUSTOM';

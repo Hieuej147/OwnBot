@@ -5,13 +5,21 @@ import {
 import { agentRunPath, clearProviderRetry, clearRunCompletion, noteProviderRetryFrame, noteRunCompletionFrame, releaseRunCompletion, noteReasoningFrame, noteToolResult, omitChatAttachmentMetadata, threadReplayPath } from "@ownbot/client-core";
 import { A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, ChatArtifactIdsSchema, type ThreadHistoryActiveRun, type ThreadRecord } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
+import type { SseFrame } from "../api/sse";
 import { ATTACHMENTS_ACTIVITY } from "../content/surface-events";
+import { sendText } from "./pending-send";
 import { frameRunResponse, type ScheduleFrame } from "./run-stream";
 import type { RunTransport } from "./run-transport";
 
 export class ThreadAgent extends HttpAgent {
   replay: ThreadHistoryActiveRun | null = null;
+  /** The stored start of the replayed run, drawn before the host sends the rest. Used once. */
+  replayFrames: readonly SseFrame[] | undefined;
   completed = false;
+  /** The run id of the next send: a send resent after its request was cut off keeps its id. Used once. */
+  resendRunId: string | undefined;
+  /** Told when a text send got no answer from the host, and when a send got one. */
+  sends: { cutOff(runId: string, text: string): void; answered(runId: string): void } | undefined;
   private submittingRunId: string | undefined;
   private submittingArtifactMessageId: string | undefined;
 
@@ -33,7 +41,16 @@ export class ThreadAgent extends HttpAgent {
       const runId = this.submittingRunId;
       const messageId = this.submittingArtifactMessageId;
       const scope = this.transport?.current();
-      const response = await request(path, init);
+      let response: Response;
+      try {
+        response = await request(path, init);
+      } catch (error) {
+        // The host may have taken the run. Sends with files are not resent; their drafts handle them.
+        const text = runId && !messageId && !signal.aborted ? sendText(history) : undefined;
+        if (runId && text) this.sends?.cutOff(runId, text);
+        throw error;
+      }
+      if (runId) this.sends?.answered(runId);
       if (runId && response.ok && !signal.aborted) {
         if (messageId) this.onAdmitArtifacts?.(messageId);
         this.onAdmitted(runId);
@@ -47,7 +64,8 @@ export class ThreadAgent extends HttpAgent {
     clearRunCompletion(this.thread.id);
     this.completed = false;
     this.submittingArtifactMessageId = undefined;
-    const runId = this.createRunId();
+    const runId = this.resendRunId ?? this.createRunId();
+    this.resendRunId = undefined;
     this.submittingRunId = runId;
     return super.runAgent({ ...parameters, runId }, subscriber);
   }
@@ -63,9 +81,18 @@ export class ThreadAgent extends HttpAgent {
   protected override connect(input: RunAgentInput) {
     const signal = this.abortController.signal;
     const run = this.replay;
+    const stored = this.replayFrames;
+    this.replayFrames = undefined;
     const scope = this.transport?.current();
     return transformHttpEventStream(runHttpRequest(async () => {
       if (!run) throw new Error("OwnBot did not report an active run.");
+      const last = stored?.at(-1)?.seq;
+      if (stored && last !== undefined && this.transport && scope) {
+        // The stored frames draw the reply at once. The host sends only what came after them.
+        this.onAdmitted(run.runId);
+        const opened = new Response(null, { status: 200, headers: { "content-type": "text/event-stream" } });
+        return this.frameResponse(opened, signal, input.messages, run.runId, scope, last, stored);
+      }
       // History omits the active run's output. Starting at its first seq rebuilds it once.
       const path = threadReplayPath(this.thread.id, run.startSeq, run.runId);
       const response = await this.request(path, { signal, headers: { Accept: "text/event-stream" } });
@@ -93,7 +120,7 @@ export class ThreadAgent extends HttpAgent {
   }
 
   private frameResponse(response: Response, signal: AbortSignal, history: RunAgentInput["messages"],
-    runId: string | undefined, scope: AbortSignal | undefined, cursor: number) {
+    runId: string | undefined, scope: AbortSignal | undefined, cursor: number, stored?: readonly SseFrame[]) {
     const transport = this.transport;
     return frameRunResponse(response, signal, history, this.schedule, () => { this.completed = true; }, (event) => {
       if (!runId) return;
@@ -107,7 +134,12 @@ export class ThreadAgent extends HttpAgent {
         releaseRunCompletion(this.thread.id, runId);
       }
     }, transport && scope && runId
-      ? (reading, flush, completed) => transport.frames(response, scope, runId, cursor, reading, flush, completed)
+      ? (reading, flush, completed) => after(stored, transport.frames(stored ? undefined : response, scope, runId, cursor, reading, flush, completed))
       : undefined);
   }
+}
+
+async function* after(stored: readonly SseFrame[] | undefined, rest: AsyncIterable<SseFrame>): AsyncGenerator<SseFrame> {
+  if (stored) yield* stored;
+  yield* rest;
 }

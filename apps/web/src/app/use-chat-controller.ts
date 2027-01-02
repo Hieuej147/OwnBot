@@ -7,6 +7,7 @@ import { useChat, useDefaultThread } from "../lib/threads/queries";
 import { useShellNavigation } from "./use-shell-navigation";
 import { botSettingsRedirect, chatPath, computerPanelOpen, newChatPath, settingsPath, withComputerPanel, type AccountSection, type ChatUrl } from "./routes";
 import type { AppFrame } from "./use-app-frame";
+import { refreshChatList } from "../lib/threads/chat-list-sync";
 
 /** What the main pane shows: the chat to open, or why there is none. */
 type ChatTarget =
@@ -57,12 +58,13 @@ export function chatTarget(input: {
     const bot = bots.find((candidate) => candidate.id === chat.botId) ?? recentBot(bots);
     return bot ? { status: "ready", bot, threadId: undefined, session: `new:${input.locationKey}` } : { status: "missing" };
   }
+  if (input.lookup === "missing") return { status: "missing" };
   if (input.adopted) {
     const bot = bots.find((candidate) => candidate.id === input.adopted!.botId);
     return bot ? { status: "ready", bot, threadId: chat.threadId, session: input.adopted.session } : { status: "missing" };
   }
   if (input.lookup === "loading") return { status: "loading" };
-  if (input.lookup === "missing" || input.lookup === "error") return { status: input.lookup };
+  if (input.lookup === "error") return { status: "error" };
   // A chat of an archived bot is not listed and cannot be opened here.
   const bot = bots.find((candidate) => candidate.id === (input.lookup as { botId: string }).botId);
   return bot ? { status: "ready", bot, threadId: chat.threadId, session: `thread:${chat.threadId}` } : { status: "missing" };
@@ -74,14 +76,15 @@ export function useChatController(chat: ChatUrl, frame: AppFrame) {
   const adopted = useRef(new Map<string, Adopted>());
   const threadId = chat.kind === "thread" ? chat.threadId : undefined;
   const adoptedEntry = threadId ? adopted.current.get(threadId) : undefined;
-  const lookup = useChat(adoptedEntry ? undefined : threadId);
+  const lookup = useChat(threadId, { fetch: !adoptedEntry });
   const main = useDefaultThread(mainChatBot(chat, frame.bots));
   const target = chatTarget({
     chat,
     locationKey: location.key,
     bots: frame.bots,
     adopted: adoptedEntry,
-    lookup: lookup.data ? { botId: lookup.data.botId } : lookup.error instanceof ApiError && lookup.error.status === 404 ? "missing" : lookup.isError ? "error" : "loading",
+    lookup: lookup.data === null || (lookup.error instanceof ApiError && lookup.error.status === 404) ? "missing"
+      : lookup.data ? { botId: lookup.data.botId } : lookup.isError ? "error" : "loading",
     main: main.data !== undefined ? { threadId: main.data } : main.isError ? "error" : "loading",
   });
   const session = target.status === "ready" ? target.session : null;
@@ -101,7 +104,8 @@ export function useChatController(chat: ChatUrl, frame: AppFrame) {
     if (!id || !forSession.startsWith("new:") || sessionRef.current !== forSession) return;
     adopted.current.set(id, { botId: forBotId, session: forSession });
     writeThread(id);
-    void queryClient.invalidateQueries({ queryKey: queryKeys.chatList });
+    void refreshChatList(queryClient);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.botChats(forBotId) });
   }, [queryClient, writeThread]);
 
   return {

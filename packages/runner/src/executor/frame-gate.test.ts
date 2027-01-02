@@ -65,6 +65,19 @@ test("a display-only native snapshot can omit the data model", async () => {
   expect(await gate().admitRemoteA2ui(frame, true)).toMatchObject({ status: "ready", args: { data: {} } });
 });
 
+test("admits native themes and catalog overlay references", async () => {
+  const theme = { primaryColor: "#336699" };
+  const frame = snapshot([
+    { id: "root", component: "Modal", trigger: "open", content: "details" },
+    { id: "open", component: "Text", text: "Open" },
+    { id: "details", component: "Text", text: "Details", color: "#225588" },
+  ], A2UI_CATALOG, []);
+  frame.content.a2ui_operations[0] = { version, createSurface: { surfaceId, catalogId: A2UI_CATALOG, theme } };
+  expect(await gate().admitRemoteA2ui(frame, true)).toMatchObject({
+    status: "ready", name: "ui_show", args: { theme, components: expect.arrayContaining([{ id: "root", component: "Modal", trigger: "open", content: "details" }]) },
+  });
+});
+
 test("assembles A2A append patches after a create-only baseline", async () => {
   const receipt = { surfaceId: crypto.randomUUID(), revision: 1 };
   let persisted = false;
@@ -99,7 +112,7 @@ test("assembles A2A append patches after a create-only baseline", async () => {
 test.each([
   ["malformed content", { ...snapshot(), content: null }, "invalid_snapshot"],
   ["a forged stored revision", { ...snapshot(), content: { ...snapshot().content, revision: 2 } }, "invalid_snapshot"],
-  ["an unsupported component", snapshot([{ id: "root", component: "Modal" }]), "invalid_surface"],
+  ["an unsupported component", snapshot([{ id: "root", component: "UnsupportedComponent" }]), "invalid_surface"],
   ["a foreign operation target", snapshot([component], A2UI_CATALOG, [
     { ...model, updateDataModel: { ...model.updateDataModel, surfaceId: "other" } },
   ]), "invalid_snapshot"],

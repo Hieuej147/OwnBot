@@ -6,6 +6,7 @@ import {
 } from "@ownbot/contracts";
 import { ownerUsageText, queryKeys } from "@ownbot/client-core";
 import { changeOwnerProvider, setSharedProviderQuota } from "../../lib/people/management";
+import { useProviderModels } from "../../lib/providers/queries";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select } from "../ui/select";
@@ -26,8 +27,10 @@ function ProviderGrant({ personId, provider, grant }: { personId: string; provid
   const [mode, setMode] = useState<OwnerProviderMode>(grant?.mode ?? (subscription ? "owner_subscription" : "owner_api_key"));
   const [daily, setDaily] = useState(String(grant?.dailyRunLimit ?? ""));
   const [concurrent, setConcurrent] = useState(String(grant?.concurrentRunLimit ?? ""));
+  const [model, setModel] = useState(grant?.model ?? "");
   const [terms, setTerms] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const models = useProviderModels(provider).data?.models ?? [];
   const client = useQueryClient();
   const change = useMutation({
     mutationFn: (body?: import("@ownbot/contracts").OwnerProviderGrantBody) => changeOwnerProvider(personId, provider, body),
@@ -40,7 +43,7 @@ function ProviderGrant({ personId, provider, grant }: { personId: string; provid
     event.preventDefault();
     const body = OwnerProviderGrantBodySchema.safeParse({
       mode, dailyRunLimit: daily === "" ? null : Number(daily), concurrentRunLimit: concurrent === "" ? null : Number(concurrent),
-      termsVersion: OWNER_PROVIDER_TERMS_VERSION,
+      termsVersion: OWNER_PROVIDER_TERMS_VERSION, model: model || null,
     });
     setInvalid(!body.success);
     if (body.success && terms) change.mutate(body.data);
@@ -52,6 +55,13 @@ function ProviderGrant({ personId, provider, grant }: { personId: string; provid
         <Select className="w-full" value={mode} disabled={!subscription} onChange={(event) => setMode(OwnerProviderModeSchema.parse(event.target.value))}>
           {subscription && <option value="owner_subscription">My provider sign-in</option>}
           <option value="owner_api_key">My API key</option>
+        </Select>
+      </label>
+      <label className="space-y-1 text-xs text-muted-foreground">Model
+        <Select className="w-full" value={model} onChange={(event) => setModel(event.target.value)}>
+          <option value="">Provider default</option>
+          {model && !models.some(({ id }) => id === model) && <option value={model}>{model}</option>}
+          {models.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
         </Select>
       </label>
       <label className="space-y-1 text-xs text-muted-foreground">Daily run limit

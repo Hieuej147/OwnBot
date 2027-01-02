@@ -31,6 +31,7 @@ test.each<[VisualMediaKind, string, Buffer]>([
   ["audio", "audio/wav", Buffer.from("RIFF0000WAVE")],
   ["audio", "audio/mp4", Buffer.from("00000018667479704d3441200000000069736f6d6d703432", "hex")],
   ["audio", "audio/aac", Buffer.from("fff15080001ffc", "hex")],
+  ["model", "model/gltf-binary", Buffer.from("676c544602000000", "hex")],
 ])("sniffs %s as %s from its bytes", (kind, mime, bytes) => {
   expect(classifyVisualMedia(kind, "fixture", bytes).mediaType).toBe(mime);
 });

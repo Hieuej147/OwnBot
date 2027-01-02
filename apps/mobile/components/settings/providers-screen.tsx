@@ -1,7 +1,7 @@
 import { managedProviders, providerStatus } from "@ownbot/client-core";
 import { PROVIDER_NAMES } from "@ownbot/contracts";
 import { useRouter } from "expo-router";
-import { Text } from "react-native";
+import { Text } from "../shared/text";
 import { useProviderSettings } from "../../lib/settings/queries";
 import { Row, RowGroup } from "../shared/form";
 import { ListScreen } from "../shared/list-screen";

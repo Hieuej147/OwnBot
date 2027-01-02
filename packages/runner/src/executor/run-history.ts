@@ -51,9 +51,15 @@ export function withoutRuns<T extends Message>(
     if (message?.role === "tool" && calls.has(message.toolCallId)) dropped.add(row.id);
   }
   const parents = new Map(rows.map((row) => [row.id, row.parentId]));
-  let head = headId;
-  while (head !== null && dropped.has(head)) head = parents.get(head) ?? null;
-  return { rows: rows.filter((row) => !dropped.has(row.id)), headId: head };
+  const kept = (id: string | null) => {
+    while (id !== null && dropped.has(id)) id = parents.get(id) ?? null;
+    return id;
+  };
+  // A message steered into the running turn stays, but its parent is a dropped reply: it hangs off
+  // the last message before the run so the branch still reaches the rest of the history.
+  const shown = rows.flatMap((row) => dropped.has(row.id) ? []
+    : row.parentId !== null && dropped.has(row.parentId) ? [{ ...row, parentId: kept(row.parentId) }] : [row]);
+  return { rows: shown, headId: kept(headId) };
 }
 
 type Read<T> = (tx: DbTransaction) => Promise<T>;

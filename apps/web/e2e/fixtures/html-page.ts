@@ -38,9 +38,11 @@ export const HTML_PAGE = {
     <p id="checks">Running checks</p>
     <p id="cdn">CDN absent</p>
     <a href="https://guide.example.test/help">Read the guide</a>
+    <a href="https://guide.example.test/examples">View examples</a>
     <button id="resize">Report height</button>
     <button id="loop">Run a bounded loop</button>
-    <form method="post" action="/api/page-fixture-form"><input name="probe" value="fixture"></form>
+    <form method="post" action="/api/page-fixture-form" target="probe"><input name="probe" value="fixture"></form>
+    <iframe name="probe" title="Form probe" hidden></iframe>
   </main>
   <script>
     document.querySelector('#resize').onclick = () => parent.postMessage({ type: 'height', height: 1000000 }, '*');
@@ -57,11 +59,11 @@ export const HTML_PAGE = {
       if (blocked(() => top.document.body)) findings.push('parent blocked');
       if (blocked(() => localStorage.length)) findings.push('storage blocked');
       if (blocked(() => document.cookie)) findings.push('cookies blocked');
-      if (window.open('https://guide.example.test/page-fixture-popup') === null) findings.push('popup blocked');
-      document.forms[0].submit();
-      try { top.location.href = '/api/page-fixture-top'; } catch {}
       try { await fetch('/api/page-fixture-fetch'); } catch { findings.push('fetch blocked'); }
       document.querySelector('#checks').textContent = findings.join(', ');
+      // A blocked submission replaces its target frame, so it goes to a probe frame, not this page.
+      try { top.location.href = '/api/page-fixture-top'; } catch {}
+      document.forms[0].submit();
     })();
   </script>
   <script src="${HTML_PAGE_CDN}"></script>`,

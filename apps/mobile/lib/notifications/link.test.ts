@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { groupAlertRead, matchesNotificationTarget, notificationTarget, notificationThread, openNotificationTarget } from "./link";
+import { groupAlertRead, matchesNotificationTarget, notificationTarget, notificationThread, openNotificationTarget, shownTargetChange } from "./link";
 
 const threadId = "11111111-1111-4111-8111-111111111111";
 const registration = "22222222-2222-4222-8222-222222222222";
@@ -55,4 +55,14 @@ test("opens task review and attention alerts in the task screen", () => {
   }
   expect(openNotificationTarget("/tasks/not-an-id")).toBeUndefined();
   expect(notificationThread({ threadId, taskId: "bad", kind: "task_review" }, registration, registration)).toBeUndefined();
+});
+
+test("a tapped alert for the screen already shown refreshes that screen", () => {
+  const threadId = "00000000-0000-4000-8000-000000000001";
+  const groupId = "00000000-0000-4000-8000-000000000002";
+  expect(shownTargetChange({ threadId }, { threadId })).toEqual({ topic: "thread", id: threadId });
+  expect(shownTargetChange({ groupId }, { groupId })).toEqual({ topic: "channel", id: groupId });
+  expect(shownTargetChange({ taskId: threadId }, { taskId: threadId })).toEqual({ topic: "tasks" });
+  expect(shownTargetChange({ threadId }, { groupId })).toBeUndefined();
+  expect(shownTargetChange({ threadId }, undefined)).toBeUndefined();
 });

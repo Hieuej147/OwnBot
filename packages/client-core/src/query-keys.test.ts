@@ -8,6 +8,7 @@ describe("client query keys", () => {
     expect(queryKeys.botMcpGrants(id)).toEqual(["bots", id, "mcp-grants"]);
     expect(queryKeys.threadMessages("other")).not.toEqual(queryKeys.threadMessages(id));
     expect(queryKeys.chat(id)).toEqual(["chat", id]);
+    expect(queryKeys.botChats(id)).toEqual(["bot-chats", id]);
     // Invalidating the chat list (a prefix match) must not reach any thread history.
     expect(queryKeys.threadMessages(id).slice(0, queryKeys.chatList.length)).not.toEqual([...queryKeys.chatList]);
   });

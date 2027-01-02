@@ -569,6 +569,10 @@ export const threads = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    // When the chat last changed for the chat list: its record (title, activity, archive, read state) or whether
+    // the actor may see it. The threads_changed_at trigger keeps it for the record; access changes set it.
+    // Incremental sync reads it, so a change that is not activity never reorders chats by updated_at.
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index("threads_user_id_idx").on(table.userId),
@@ -576,8 +580,8 @@ export const threads = pgTable(
     // The chat sidebar (listThreadsForUser): one user's non-archived chats, newest activity first, keyset by
     // (updated_at, id). NULLS FIRST matches the query's ORDER BY ... DESC; drizzle's default NULLS LAST is not used.
     index("threads_user_id_updated_at_idx").on(table.userId, table.updatedAt.desc().nullsFirst(), table.id.desc().nullsFirst()).where(sql`${table.archivedAt} is null`),
-    // Incremental inbox sync also returns archive records so clients can remove cached rows.
-    index("threads_user_id_sync_idx").on(table.userId, table.updatedAt.desc().nullsFirst(), table.id.desc().nullsFirst()),
+    // Incremental inbox sync, keyset by (changed_at, id); it also returns archived and hidden chats so clients remove them.
+    index("threads_user_id_sync_idx").on(table.userId, table.changedAt.desc().nullsFirst(), table.id.desc().nullsFirst()),
     index("threads_user_bot_unread_idx").on(table.userId, table.botId).where(sql`${table.archivedAt} is null
       and greatest(${table.replySeq}, ${table.manualUnreadSeq}) > greatest(${table.readSeq}, ${table.resetSeq})`),
     unique("threads_id_user_bot_unique").on(table.id, table.userId, table.botId),
@@ -743,7 +747,11 @@ export const events = pgTable(
   (table) => [
     uniqueIndex("events_thread_id_seq_unique").on(table.threadId, table.seq),
     // A run's rows for replay, recovery, and projection catch-up (logRunEvents).
-    index("events_thread_id_run_id_idx").on(table.threadId, table.runId),
+    index("events_thread_id_run_id_idx").on(table.threadId, table.runId, table.seq),
+    // Opening a chat reads its named custom events (compaction markers, task reports, routine and
+    // memory changes). Without this, a long chat scans its whole event log on every open.
+    index("events_thread_custom_name_idx").on(table.threadId, sql`(${table.payload} ->> 'name')`, table.seq)
+      .where(sql`${table.type} = 'CUSTOM'`),
   ],
 );
 
@@ -810,7 +818,11 @@ export const runs = pgTable(
   (table) => [
     primaryKey({ columns: [table.threadId, table.id] }),
     foreignKey({ name: "runs_task_thread_fk", columns: [table.taskId, table.threadId], foreignColumns: [routineTasks.id, routineTasks.threadId] }).onDelete("cascade"),
-    index("runs_thread_id_idx").on(table.threadId),
+    // Opening or streaming a chat reads its open run and its latest run. Both stay one index probe
+    // however many runs the chat has had.
+    index("runs_thread_id_created_at_idx").on(table.threadId, table.createdAt, table.id),
+    index("runs_thread_id_status_idx").on(table.threadId, table.status),
+    index("runs_thread_id_finished_at_idx").on(table.threadId, table.finishedAt).where(sql`${table.finishedAt} is not null`),
     // At most one running run per thread: a second run on a busy thread fails its
     // insert with 23505 on this index (createRun -> ThreadBusyError).
     uniqueIndex(RUNS_ONE_RUNNING_PER_THREAD)
@@ -836,6 +848,7 @@ export const ownerProviderGrants = pgTable("owner_provider_grants", {
   mode: text("mode").$type<OwnerProviderMode>().notNull(),
   revision: uuid("revision").notNull().defaultRandom(),
   termsVersion: integer("terms_version").notNull(),
+  model: text("model"),
   dailyRunLimit: integer("daily_run_limit"),
   concurrentRunLimit: integer("concurrent_run_limit"),
   grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),

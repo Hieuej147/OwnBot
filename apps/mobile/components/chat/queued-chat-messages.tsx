@@ -1,6 +1,7 @@
 import type { PendingChatQueueItem } from "@ownbot/contracts";
 import { useEffect, useRef, useState } from "react";
-import { ScrollView, Text, TextInput, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Text, TextInput } from "../shared/text";
 import { foregroundRequest } from "../../lib/api/host";
 import { changeQueuedChatMessage, type ChatQueueAction } from "../../lib/chat/chat-queue";
 import { useSession } from "../../lib/session/session";

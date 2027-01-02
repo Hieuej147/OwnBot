@@ -48,8 +48,17 @@ function mediaFields(input: UiShowInput): MediaField[] {
     const path = ["components", indices.get(component.id)!];
     switch (component.component) {
       case "Image": add(component, "image", path); break;
+      case "Avatar": add(component, "image", path); break;
+      case "AvatarGroup":
+        component.items.forEach((item, index) => add(item, "image", [...path, "items", index]));
+        break;
+      case "RadioCards":
+        component.options.forEach(({ imageUrl, artifactId }, index) =>
+          add({ url: imageUrl, artifactId }, "image", [...path, "options", index]));
+        break;
       case "Video": add(component, "video", path); break;
       case "AudioPlayer": add(component, "audio", path); break;
+      case "Model3D": add(component, "model", path); break;
       case "Table":
         component.data.items.forEach(({ image }, index) => addImage(image, [...path, "data", "items", index, "image"]));
         break;
@@ -65,8 +74,14 @@ function mediaFields(input: UiShowInput): MediaField[] {
   return fields;
 }
 
+const componentRef = { format: "componentRef" };
+const childItems = { type: "array", items: { properties: { child: componentRef } } };
+const referenceProperties: Record<string, Record<string, unknown>> = {
+  Tabs: { tabs: childItems }, Accordion: { items: childItems },
+  Modal: { trigger: componentRef, content: componentRef }, Popover: { trigger: componentRef, content: componentRef },
+};
 const compositionCatalog = { components: Object.fromEntries(Object.keys(a2uiCompositionCatalog).map((name) => [
-  name, name === "Tabs" ? { properties: { tabs: { type: "array", items: { properties: { child: { format: "componentRef" } } } } } } : {},
+  name, { properties: referenceProperties[name] },
 ])) };
 const nativeUpdateInput = UiCloseInputSchema.extend({ input: UiShowInputSchema });
 
@@ -285,7 +300,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages, resolveM
     const base = data === undefined ? previousModel : components ? data : { data };
     const model = changes ? applyA2uiDataUpdates(base, changes) : base;
     if (!model) return failure("invalid_arguments", retriesLeft(), "Use existing containers and array indices, append to an array, and remove only existing entries.");
-    const parsed = components ? UiShowCompositionInputSchema.safeParse({ components, data: model, summary, width: previous.width })
+    const parsed = components ? UiShowCompositionInputSchema.safeParse({ components, data: model, summary, width: previous.width, theme: previous.theme })
       : UiShowTemplateInputSchema.safeParse({ ...previous, data: (model as Record<string, unknown>).data, summary });
     if (!parsed.success) return invalid(parsed.error, true);
     // Stored A2UI operations support writes. Materialize revisions that append or delete.
@@ -332,7 +347,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages, resolveM
     if (bytes.length > maxBytes) return failure("invalid_arguments", retriesLeft(), `The page exceeds the ${maxBytes}-byte storage limit.`);
     try {
       const { input: artifact } = await stageArtifactVersion(store, {
-        id: artifactId, userId, botId, channelId: null, operationKey: HTML_PAGE_OPERATION_PREFIX + toolCallId,
+        id: artifactId, userId, botId, channelId: null, operationKey: `${HTML_PAGE_OPERATION_PREFIX}${threadId}:${runId}:${toolCallId}`,
         name: `page-${surfaceId}.html`, source: { threadId, runId, toolCallId }, signal,
         bytes: (async function* () { yield bytes; })(),
       }, maxBytes);

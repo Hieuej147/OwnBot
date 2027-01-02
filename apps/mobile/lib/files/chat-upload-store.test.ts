@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { createMobileAttachmentDrafts, type DraftFile } from "./chat-upload-store";
+import { HostResponseError } from "../api/json";
+import { createMobileAttachmentDrafts, uploadFailure, type DraftFile } from "./chat-upload-store";
 
 function file(id: string): DraftFile {
   return { id, uri: "file:///cache/sample.txt", name: "sample.txt", sizeBytes: 6, mediaType: "text/plain", state: "ready", artifactId: `artifact-${id}` };
@@ -27,4 +28,14 @@ test("a late progress update cannot bring back a removed file", () => {
   store.write("chat", { files: [] });
   store.update("chat", "old", { percent: 100, state: "ready" });
   expect(store.read("chat").files).toEqual([]);
+});
+
+test("an upload stopped by leaving the app waits to start again, while a refused upload fails", () => {
+  const paused = uploadFailure(new DOMException("The operation was aborted.", "AbortError"), true, 1024);
+  expect(paused).toEqual({ state: "waiting", percent: undefined, error: undefined });
+  const store = createMobileAttachmentDrafts();
+  store.write("chat", { files: [{ ...file("sent"), state: "pending", artifactId: undefined, percent: 40 }] });
+  store.update("chat", "sent", paused);
+  expect(store.read("chat").files[0]).toMatchObject({ state: "waiting", percent: undefined, error: undefined });
+  expect(uploadFailure(new HostResponseError(413, "file_too_large"), false, 1024)).toMatchObject({ state: "failed", error: expect.any(String) });
 });

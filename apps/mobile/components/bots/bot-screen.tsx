@@ -1,7 +1,8 @@
 import { BotIdSchema, type BotOverview } from "@ownbot/contracts";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import type { ReactNode } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { useBotRecord } from "../../lib/bots/queries";
 import { useAuth } from "../../lib/session/session-root";
 import { ScreenHeader } from "../inbox/screen-header";

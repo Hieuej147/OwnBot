@@ -1,4 +1,4 @@
-import { queryKeys, taskKeys } from "@ownbot/client-core";
+import { createInvalidationCoalescer } from "@ownbot/client-core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { hostTransport } from "../api/transport";
 import * as SecureStore from "expo-secure-store";
@@ -6,7 +6,8 @@ import { createContext, useContext, useEffect, useMemo, useState, useSyncExterna
 import { createChangeFeed, type ChangeFeed } from "../api/changes";
 import { startChatCatchup } from "../inbox/chat-catchup";
 import { useForeground } from "../api/use-foreground";
-import { mobileBotsKey, mobileChatsKey } from "../inbox/inbox";
+import { changeInvalidations, subscribeToBotApprovalExpiry } from "./change-invalidations";
+import { applyReadChange } from "./read-changes";
 import { clearSavedChats, savedChatsFor } from "../saved/files";
 import type { SavedChats } from "../saved/saved-chats";
 import { createSessionController, SessionProvider } from "./session";
@@ -76,34 +77,21 @@ export function SessionRoot({ children }: { children: ReactNode }) {
   } : null, [origin, userId, lifetime]);
   const request = session?.request;
   const active = session?.foreground;
-  useEffect(() => services?.changes.subscribe((change) => {
-    if (change.topic === "chat-catchup") return;
-    if (change.topic === "thread" || change.topic === "ready") {
-      void client.invalidateQueries({ queryKey: queryKeys.routineCompletions });
-    }
-    if (change.topic === "thread" || change.topic === "bots" || change.topic === "safety") {
-      void client.invalidateQueries({ queryKey: mobileChatsKey }, { cancelRefetch: false });
-    }
-    if (change.topic === "bots" || change.topic === "chat-sync-fallback" || change.topic === "safety") {
-      void client.invalidateQueries({ queryKey: mobileBotsKey }, { cancelRefetch: false });
-    }
-    if (change.topic === "tasks" || change.topic === "chat-sync-fallback" || change.topic === "safety") {
-      void client.invalidateQueries({ queryKey: taskKeys.all });
-    }
-    if (change.topic === "channel") {
-      void client.invalidateQueries({ queryKey: queryKeys.channels, exact: true });
-      void client.invalidateQueries({ queryKey: queryKeys.channel(change.id) });
-    } else if (change.topic === "ready") void client.invalidateQueries({ queryKey: queryKeys.channels });
-    if (change.topic !== "bots") {
-      void client.invalidateQueries({ queryKey: queryKeys.approvalInbox });
-      void client.invalidateQueries({ queryKey: queryKeys.vaultRequests });
-    }
-  }), [client, services]);
+  useEffect(() => {
+    if (!services) return;
+    const invalidations = createInvalidationCoalescer((filters, options) => client.invalidateQueries(filters, options));
+    const unsubscribe = services.changes.subscribe((change) => {
+      applyReadChange(client, services.saved, change);
+      invalidations.add(changeInvalidations(change));
+    });
+    return () => { unsubscribe(); invalidations.dispose(); };
+  }, [client, services]);
   useEffect(() => {
     if (!services || !request || !active || active.aborted || services.lifetime.aborted) return;
     const closing = new AbortController();
     const signal = AbortSignal.any([active, services.lifetime, closing.signal]);
     startChatCatchup(client, services.saved, services.changes, request, signal);
+    subscribeToBotApprovalExpiry(client, signal);
     services.changes.start(request, signal);
     return () => closing.abort();
   }, [active, client, request, services]);

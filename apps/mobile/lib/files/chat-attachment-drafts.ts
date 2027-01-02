@@ -1,14 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { ATTACHMENTS_MAX_COUNT } from "@ownbot/contracts";
-import { chatUploadError, chatUploadSendStatus, checkChatUpload } from "@ownbot/client-core";
+import { chatUploadSendStatus, checkChatUpload } from "@ownbot/client-core";
 import { uuid } from "expo";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { foregroundRequest } from "../api/host";
-import { HostResponseError } from "../api/json";
 import { useSession } from "../session/session";
 import { useSessionServices } from "../session/session-root";
 import { discardChatUpload, pickChatFiles, readChatUploadConfig, uploadChatFile, type FileSource } from "./chat-uploads";
-import type { DraftFile } from "./chat-upload-store";
+import { uploadFailure, type DraftFile } from "./chat-upload-store";
 
 export function useMobileAttachmentDraft(threadId: string, botId: string, foreground?: AbortSignal) {
   const { request } = useSession();
@@ -52,9 +51,8 @@ export function useMobileAttachmentDraft(threadId: string, botId: string, foregr
       },
       (error: unknown) => {
         if (transfer.current?.controller === controller) transfer.current = null;
-        const message = active.aborted ? "Upload paused. Retry when you’re ready."
-          : chatUploadError(error instanceof HostResponseError ? error.code : undefined, maxBytes);
-        drafts.update(threadId, entry.id, { state: "failed", error: message });
+        // A stop by removing the file leaves nothing to update: the file is already gone.
+        drafts.update(threadId, entry.id, uploadFailure(error, active.aborted, maxBytes));
         if (controller.signal.aborted && !active.aborted) {
           void discardChatUpload(request, botId, entry.id, active).catch(() => {});
         }

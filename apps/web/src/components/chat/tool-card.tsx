@@ -2,7 +2,7 @@
 import { isUserComputerScreenAction, USER_COMPUTER_WINDOWS_TOOL, USER_COMPUTER_UI_TREE_TOOL, UserComputerUiNodesSchema, UserComputerWindowsSchema, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { isPlacedVisual, VisualTextPartIndex } from "./placed-visual";
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
 import {
   MessagePartPrimitive,
@@ -80,11 +80,64 @@ type PartRef = {
 };
 type BrowserGroup = { item: PartRef; details: NonNullable<ReturnType<typeof browserStepDetails>> }[];
 type MessageLayout = { parts: PartRef[]; finalAnswer: boolean };
-const TranscriptPartsContext = createContext<{
-  layouts: ReadonlyMap<string, MessageLayout>;
-  browserGroups: ReadonlyMap<PartRef, BrowserGroup>;
-  delays: ReadonlyMap<string, number>;
-} | null>(null);
+/** What one assistant message shows: its parts, the browser steps its rows fold in, their entrance delays. */
+type MessageParts = MessageLayout & { groups: ReadonlyMap<PartRef, BrowserGroup>; delays: ReadonlyMap<string, number> };
+
+function sameRefs(a: readonly PartRef[], b: readonly PartRef[]) {
+  return a.length === b.length && a.every((ref, index) => {
+    const other = b[index]!;
+    return ref.part === other.part && ref.index === other.index && ref.messageIndex === other.messageIndex &&
+      ref.messageId === other.messageId && ref.running === other.running;
+  });
+}
+
+/** A browser step's details follow from its part, so equal parts show the same entry. */
+function sameParts(a: MessageParts, b: MessageParts) {
+  return a.finalAnswer === b.finalAnswer && sameRefs(a.parts, b.parts) && a.parts.every((ref, index) => {
+    const other = b.parts[index]!;
+    const group = a.groups.get(ref);
+    const otherGroup = b.groups.get(other);
+    return (group === otherGroup || (!!group && !!otherGroup && sameRefs(group.map(({ item }) => item), otherGroup.map(({ item }) => item)))) &&
+      a.delays.get(rowKey(ref)) === b.delays.get(rowKey(other));
+  });
+}
+
+/**
+ * The transcript's layout, one entry per message. A row reads only its own entry, which keeps its
+ * identity while it shows the same parts: a streamed token redraws only the message it lands in.
+ */
+function createTranscriptParts() {
+  let entries = new Map<string, MessageParts>();
+  const listeners = new Set<() => void>();
+  return {
+    get: (id: string) => entries.get(id),
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    /** Called while the provider renders, so rows drawn in the same pass read the new layout. */
+    update(next: Map<string, MessageParts>) {
+      for (const [id, entry] of next) {
+        const previous = entries.get(id);
+        if (previous && sameParts(previous, entry)) next.set(id, previous);
+      }
+      entries = next;
+    },
+    notify() {
+      for (const listener of listeners) listener();
+    },
+  };
+}
+type TranscriptParts = ReturnType<typeof createTranscriptParts>;
+const TranscriptPartsContext = createContext<TranscriptParts | null>(null);
+const noSubscription = () => () => {};
+
+/** This message's entry in the transcript layout, or undefined outside one. */
+function useMessageParts(): MessageParts | undefined {
+  const transcript = useContext(TranscriptPartsContext);
+  const id = useAuiState((state) => state.message.id);
+  return useSyncExternalStore(transcript?.subscribe ?? noSubscription, () => transcript?.get(id));
+}
 
 function visibleParts(message: ThreadMessage, messageIndex: number, threadId: string | undefined, omitPart?: number) {
   if (message.role !== "assistant") return [];
@@ -144,20 +197,24 @@ export function TranscriptPartsProvider({ waitingApproval, children }: { waiting
   useEffect(() => { if (hasMessages) arrivals.settle(); }, [arrivals, hasMessages]);
   const ids = [...layouts.values()].flatMap(({ parts }) => parts.filter(({ part }) => part.type !== "text").map(rowKey));
   const delays = new Map(ids.map((id, index) => [id, arrivals.delayFor(id, index, ids.length)]));
-  return <TranscriptPartsContext.Provider value={{ layouts, browserGroups, delays }}>{children}</TranscriptPartsContext.Provider>;
+  const transcript = useState(createTranscriptParts)[0];
+  transcript.update(new Map([...layouts].map(([id, { parts, finalAnswer }]) => [id, {
+    parts, finalAnswer,
+    groups: new Map(parts.flatMap((item) => { const group = browserGroups.get(item); return group ? [[item, group] as const] : []; })),
+    delays: new Map(parts.map((item) => [rowKey(item), delays.get(rowKey(item)) ?? 0])),
+  }])));
+  useLayoutEffect(() => transcript.notify());
+  return <TranscriptPartsContext.Provider value={transcript}>{children}</TranscriptPartsContext.Provider>;
 }
 
 export function useMessageActions(): boolean {
-  const layout = useContext(TranscriptPartsContext);
-  const id = useAuiState((state) => state.message.id);
+  const layout = useMessageParts();
   const role = useAuiState((state) => state.message.role);
-  return role !== "assistant" || (layout?.layouts.get(id)?.finalAnswer ?? true);
+  return role !== "assistant" || (layout?.finalAnswer ?? true);
 }
 
 export function useHiddenAssistantMessage(): boolean {
-  const layout = useContext(TranscriptPartsContext);
-  const id = useAuiState((state) => state.message.id);
-  return layout?.layouts.get(id)?.parts.length === 0;
+  return useMessageParts()?.parts.length === 0;
 }
 
 /** The run's open interrupts and whether it runs, as the real thread sees them. */
@@ -616,13 +673,12 @@ function ThreadPlan({ data }: { data: unknown }) {
 const visualParts = { by_name: { [A2UI_PART_NAME]: ThreadVisual, [PLAN_PART_NAME]: ThreadPlan } };
 
 export function ToolParts({ Text, omitPart }: { Text: TextMessagePartComponent; omitPart?: number | undefined }) {
-  const context = useContext(TranscriptPartsContext);
+  const shared = useMessageParts();
   const message = useAuiState((state) => state.message);
   const threadId = useAuiState((state) => state.threadListItem.remoteId);
   const { running } = useRunState();
   if (message.role !== "assistant") return null;
 
-  const shared = context?.layouts.get(message.id);
   const parts = shared?.parts ?? visibleParts(message, -1, threadId, omitPart);
   const components = { Text, Reasoning, tools: toolRenderers, data: visualParts };
   const renderPart = ({ index, part, messageIndex, messageId }: PartRef) => {
@@ -648,9 +704,9 @@ export function ToolParts({ Text, omitPart }: { Text: TextMessagePartComponent; 
 
   return parts.map((item) => {
     const key = rowKey(item);
-    const group = context?.browserGroups.get(item);
+    const group = shared.groups.get(item);
     return item.part.type === "text"
       ? <VisualTextPartIndex.Provider key={key} value={item.index}><MessagePrimitive.PartByIndex index={item.index} components={components} /></VisualTextPartIndex.Provider>
-      : <Arriving key={key} delay={context?.delays.get(key) ?? 0}>{group ? renderGroup(group) : renderPart(item)}</Arriving>;
+      : <Arriving key={key} delay={shared.delays.get(key) ?? 0}>{group ? renderGroup(group) : renderPart(item)}</Arriving>;
   });
 }

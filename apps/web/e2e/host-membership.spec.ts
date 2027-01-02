@@ -36,6 +36,9 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
     contexts.push(context);
     await context.route(/^https?:\/\/[^/]+\/api\//, async (route) => {
       const request = route.request();
+      // route.fulfill needs the whole body, so the change feed cannot stream through this harness.
+      // Refuse it instead of leaving a stream open past the test's database; change-events tests cover it.
+      if (new URL(request.url()).pathname === "/api/events") return route.abort();
       const response = await harness.app.request(new Request(request.url(), {
         method: request.method(), headers: await request.allHeaders(), body: request.postData(),
       }));
@@ -87,6 +90,8 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
     await expect(member).toHaveURL(new URL("/", baseURL).href);
     await expect(member.getByRole("heading", { name: "People" })).toHaveCount(0);
 
+    // Without the change feed here, the owner's page learns of the acceptance on its next load.
+    await owner.reload();
     await expect(owner.getByLabel("Invitation link", { exact: false })).toHaveCount(0);
     await expect(pendingInvite).toHaveCount(0);
     await expect(memberRow.getByText("Member", { exact: true })).toBeVisible();

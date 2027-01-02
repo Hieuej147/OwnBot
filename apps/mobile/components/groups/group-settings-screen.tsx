@@ -2,7 +2,8 @@ import { CHANNEL_INSTRUCTIONS_MAX_LENGTH, CHANNEL_MEMBER_MAX, CHANNEL_MEMORY_LIM
   type ChannelRecord } from "@ownbot/contracts";
 import { useIsFocused, useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, ScrollView, Text, View } from "react-native";
+import { Alert, ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { addGroupMemory, addMember, deleteGroupMemory, groupFailure, removeMember, resetGroup, updateGroup } from "../../lib/groups/api";
 import { useGroupChanged, useGroupMemories } from "../../lib/groups/queries";
 import { useBots } from "../../lib/inbox/use-inbox";

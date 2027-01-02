@@ -3,7 +3,7 @@ import { eq, inArray } from "drizzle-orm";
 import { createDb, type DatabaseHandle, type Db } from "./client.ts";
 import { messages, users } from "./schema.ts";
 import { createThread, getThreadForUser } from "./repos/threads.ts";
-import { replayEvents } from "./repos/events.ts";
+import { loadThreadEvents, loadThreadEventsAfter } from "./repos/events.ts";
 import { appendMessages, countMessages, loadMessages } from "./repos/messages.ts";
 import { appendRunBatch } from "./repos/run-batch.ts";
 import { createRun } from "./repos/runs.ts";
@@ -131,7 +131,7 @@ describe.skipIf(!enabled)("db isolation + message dedup", () => {
     expect(rows[0]?.content).toEqual({ text: "partial answer complete" });
   });
 
-  test("logged events get increasing seq and replay resumes after lastSeenEventId", async () => {
+  test("logged events get increasing seq and replay resumes after a stored sequence", async () => {
     const thread = await createThread(handle.db, { userId: userA, botId: botA });
 
     const { events: logged } = await appendMessages(handle.db, {
@@ -149,12 +149,13 @@ describe.skipIf(!enabled)("db isolation + message dedup", () => {
 
     expect(second!.seq).toBe(first!.seq + 1);
 
-    const all = await replayEvents(handle.db, { threadId: thread.id });
+    const all = await loadThreadEvents(handle.db, { threadId: thread.id, userId: userA });
     expect(all.map((event) => event.type)).toEqual(["RUN_STARTED", "RUN_FINISHED"]);
 
-    const after = await replayEvents(handle.db, {
+    const after = await loadThreadEventsAfter(handle.db, {
       threadId: thread.id,
-      lastSeenEventId: first!.id,
+      userId: userA,
+      afterSeq: first!.seq,
     });
     expect(after.map((event) => event.type)).toEqual(["RUN_FINISHED"]);
   });

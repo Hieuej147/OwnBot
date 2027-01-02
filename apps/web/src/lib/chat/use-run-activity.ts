@@ -1,41 +1,36 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useAuiState } from "@assistant-ui/react";
-import type { RunErrorKind } from "@ownbot/client-core";
-import type { RunPhase } from "../avatar/avatar-motion";
+import { liveRunState, runFailure, type AvatarMotionState, type RunMotionState } from "@ownbot/client-core";
+import { useLiveRun } from "./live-run";
 import { useRunError } from "./run-errors";
-import { threadActivityParts } from "./thread-activity";
 
 export interface RunActivity {
-  phase: RunPhase;
-  /** The failure RunErrorNotice shows for the open chat; null once dismissed or a new run began. */
-  failure: RunErrorKind | null;
+  /** The open chat; undefined for a new chat that has no thread yet. */
+  threadId: string | undefined;
+  /** The live run, the same state the status line shows; undefined while no run is open. */
+  run: RunMotionState | undefined;
+  /** The failure RunErrorNotice shows for the open chat, until dismissed or a new run began. */
+  failure: AvatarMotionState["failure"];
   /** The current run is waiting for an approval or answer, including while its stream is open. */
   waitingApproval: boolean;
 }
 
 /**
- * What the open chat's run is doing, for the avatar: `thinking` from the start of a run until
- * assistant text arrives, `streaming` after that, and whether it waits for an approval.
+ * What the open chat's run is doing, for the bot's avatars: the same run state as the status line,
+ * the failure the chat shows, and whether it waits for an approval.
  * `onCompleted` is called when a run ends and its assistant message is complete (not failed, not
  * stopped, not waiting); `onAnswered` when the chat stops waiting for an approval because it was
  * answered (or a message was sent instead), not because another chat was opened.
  */
-export function useRunActivity(onCompleted: () => void, onAnswered: () => void, liveApproval: boolean): RunActivity {
+export function useRunActivity(threadId: string | undefined, onCompleted: () => void, onAnswered: () => void, liveApproval: boolean): RunActivity {
   const threadKey = useAuiState((state) => state.threadListItem.id);
-  const running = useAuiState((state) => state.thread.isRunning);
-  const hasText = useAuiState((state) => {
-    const last = state.thread.messages.at(-1);
-    return (
-      last?.role === "assistant" && last.content.some((part) => part.type === "text" && part.text.trim() !== "")
-    );
-  });
+  const { running, activity, retry, source, workerNotice } = useLiveRun(threadId, liveApproval);
   const lastStatus = useAuiState((state) => {
     const last = state.thread.messages.at(-1);
     return last?.role === "assistant" ? last.status?.type : undefined;
   });
-  const awaitingInput = useAuiState((state) => threadActivityParts(state.thread.messages, state.thread.isRunning).waiting);
-  const waitingApproval = awaitingInput || liveApproval;
-  const failure = useRunError(threadKey)?.kind ?? null;
+  const waitingApproval = activity.waiting;
+  const failure = runFailure(useRunError(threadKey)?.kind);
 
   // A run that just ended is judged by its message's final status, which may land in a later render.
   const wasRunning = useRef(false);
@@ -60,5 +55,11 @@ export function useRunActivity(onCompleted: () => void, onAnswered: () => void, 
     wasWaiting.current = { threadKey, waiting: waitingApproval };
   }, [threadKey, waitingApproval, onAnswered]);
 
-  return { phase: running ? (hasText ? "streaming" : "thinking") : "idle", failure, waitingApproval };
+  // One object per change of the run state, not per streamed token: the app frame stores it.
+  const { queued, retry: retrying, hasParts, handoff } = liveRunState(activity, { retry, workerNotice, source });
+  const run = useMemo<RunMotionState | undefined>(
+    () => running ? { queued, waiting: waitingApproval, retry: retrying, hasParts, handoff, source } : undefined,
+    [running, queued, waitingApproval, retrying, hasParts, handoff, source],
+  );
+  return { threadId, run, failure, waitingApproval };
 }

@@ -1,6 +1,7 @@
 import { PendingChatQueueItemSchema } from "./chat-queue.ts";
 import { VoiceTurnSchema } from "./voice.ts";
 import { z } from "zod";
+import { CHANNEL_ASSIGN_TOOL, CHANNEL_REPLY_TOOL, CHANNEL_TRANSFER_TOOL, SEND_TO_CHANNEL_TOOL } from "./channels.ts";
 import { RichUiSurfaceHeaderSchema } from "./a2ui.ts";
 import { AttachmentsSchema } from "./artifacts.ts";
 import { StoredActivitySchema } from "./activity.ts";
@@ -21,6 +22,16 @@ export const ThreadHistoryQuerySchema = z.object({
   messageId: MessageIdSchema.optional(),
 });
 export type ThreadHistoryQuery = z.infer<typeof ThreadHistoryQuerySchema>;
+
+const taskReportCursor = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+export const ThreadTaskReportQuerySchema = ThreadHistoryQuerySchema.pick({ scope: true }).extend({
+  cursor: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(taskReportCursor),
+});
+export const ThreadTaskReportPageSchema = z.object({
+  taskReports: z.array(TaskReportSchema),
+  nextCursor: taskReportCursor.nullable(),
+});
+export type ThreadTaskReportPage = z.infer<typeof ThreadTaskReportPageSchema>;
 
 const StoredToolCallSchema = z.object({
   id: z.string(),
@@ -67,10 +78,18 @@ const WireInterruptSchema = z.object({
 export const RunActivitySourceSchema = z.enum(["routine", "handoff"]);
 export type RunActivitySource = z.infer<typeof RunActivitySourceSchema>;
 
+/** Tools that pass work to another bot, a task, or a group: while one runs, the bot hands off. */
+export const RUN_HANDOFF_TOOLS: readonly string[] = [
+  "send_message", "task_create", "task_continue", CHANNEL_ASSIGN_TOOL, CHANNEL_REPLY_TOOL,
+  CHANNEL_TRANSFER_TOOL, SEND_TO_CHANNEL_TOOL, "agent", "task", "spawn_agent", "subagent", "run_subagent",
+];
+
 export const ThreadHistoryActiveRunSchema = z.object({
   runId: z.string(),
   startSeq: z.number(),
   source: RunActivitySourceSchema.optional(),
+  /** When the host created the run, so a status timer keeps its count when the chat is shown again. */
+  startedAt: z.string().datetime().optional(),
 });
 
 /** One persisted message row returned by GET /api/threads/:id/messages. */
@@ -140,6 +159,7 @@ export const ThreadHistoryResponseSchema = z.object({
   }).optional(),
   mailbox: z.array(BotMailboxEntrySchema).optional(),
   taskReports: z.array(TaskReportSchema).optional(),
+  taskReportsNextCursor: taskReportCursor.optional(),
 });
 
 export type ThreadHistoryActiveRun = z.infer<typeof ThreadHistoryActiveRunSchema>;

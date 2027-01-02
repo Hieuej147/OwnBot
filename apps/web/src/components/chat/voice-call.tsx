@@ -5,7 +5,7 @@ import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { IconBadgeCc, IconMicrophone, IconMicrophoneOff, IconPhone, IconPhoneOff, IconX } from "@tabler/icons-react";
 import { A2UI_PART_NAME, stepLabel, STEP_LABEL_TOOLS, storedCallTarget } from "@ownbot/contracts";
-import { queryKeys } from "@ownbot/client-core";
+import { avatarMotion, queryKeys } from "@ownbot/client-core";
 import type { Bot } from "../../lib/bots/types";
 import { getActiveRun, subscribeActiveRuns } from "../../lib/chat/active-run";
 import { enqueueChatMessage } from "../../lib/chat/chat-queue";
@@ -64,7 +64,10 @@ function CallAvatar({ bot, call, phase }: { bot: Bot; call: BrowserCall; phase: 
     <div className="absolute inset-3 -z-10 rounded-full bg-primary/12 blur-3xl motion-safe:scale-[calc(1_+_var(--voice-level)_*_0.3)] dark:bg-primary/18" />
     <div className="motion-safe:scale-[calc(1_+_var(--voice-level)_*_0.09)]">
       <Avatar bot={bot} size="xl" className="size-40 sm:size-56"
-        motion={phase === "speaking" ? "working" : phase === "thinking" ? "thinking" : phase === "waiting" ? "waiting" : "idle"} />
+        motion={avatarMotion({
+          waiting: phase === "waiting",
+          run: phase === "speaking" || phase === "thinking" ? { hasParts: phase === "speaking" } : undefined,
+        })} />
     </div>
   </div>;
 }

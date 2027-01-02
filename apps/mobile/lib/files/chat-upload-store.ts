@@ -1,4 +1,6 @@
+import { chatUploadError } from "@ownbot/client-core";
 import type { Attachment } from "@ownbot/contracts";
+import { HostResponseError } from "../api/json";
 import type { PickedChatFile } from "./chat-uploads";
 
 export type DraftFile = PickedChatFile & {
@@ -10,6 +12,15 @@ export type DraftFile = PickedChatFile & {
   error?: string;
 };
 type Draft = { files: DraftFile[]; error?: string };
+
+/**
+ * How a draft file reads after its upload stopped. Leaving the app or the chat only pauses it: the file waits
+ * and uploads again once the chat is open in the foreground. Any other stop is a failure the person retries.
+ */
+export function uploadFailure(error: unknown, paused: boolean, maxBytes: number): Partial<DraftFile> {
+  if (paused) return { state: "waiting", percent: undefined, error: undefined };
+  return { state: "failed", error: chatUploadError(error instanceof HostResponseError ? error.code : undefined, maxBytes) };
+}
 const empty: Draft = { files: [] };
 
 export function createMobileAttachmentDrafts() {

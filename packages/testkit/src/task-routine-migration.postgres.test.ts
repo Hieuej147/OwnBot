@@ -10,6 +10,9 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("retargets task routines and re
   onTestFinished(() => scratch.drop());
   await applyMigrationsBefore(scratch.handle, 197);
   const { db } = scratch.handle;
+  // The seed below writes threads with the current repository code, whose rows carry changed_at (0230).
+  // Give the old table that column while seeding and take it away before migrating.
+  await db.execute(sql`alter table threads add column changed_at timestamptz not null default now()`);
   // No session: the sessions table at this migration predates its device_id column.
   const userId = crypto.randomUUID();
   await seedDevUser(db, { id: userId, email: `actor-${userId}@example.com` });
@@ -48,6 +51,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("retargets task routines and re
       status: index === 0 ? "started" : "pending" });
   }
 
+  await db.execute(sql`alter table threads drop column changed_at`);
   await migrate(db, { migrationsFolder });
   const retargeted = await db.select().from(schedules).where(eq(schedules.userId, userId)).orderBy(schedules.name);
   expect(retargeted[0]?.threadId).toBe(origin.id);

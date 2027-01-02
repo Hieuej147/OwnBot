@@ -1,6 +1,7 @@
 import type { ScreenSession } from "@ownbot/contracts";
 import { useEffect, useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { screenSource } from "../../lib/computer/screen-session";
 import { useSession } from "../../lib/session/session";

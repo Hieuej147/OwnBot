@@ -1,5 +1,6 @@
-import { and, asc, desc, eq, getTableColumns, isNull, ne, sql } from "drizzle-orm";
-import { A2UI_ACTION_MESSAGE_PREFIX, PROVIDER_RUN_ERROR_MESSAGES, REMOTE_MODEL_ERROR_MESSAGES, type AvatarConfig, type BotRunActivity, type MemoryReviewInterval, type ProviderId, type RuntimeKind, type ThinkingLevel } from "@ownbot/contracts";
+import { type AnyColumn, and, asc, desc, eq, getTableColumns, inArray, isNull, ne, notExists, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { A2UI_ACTION_MESSAGE_PREFIX, PROVIDER_RUN_ERROR_MESSAGES, REMOTE_MODEL_ERROR_MESSAGES, PROVIDER_RETRY_EVENT, RUN_HANDOFF_TOOLS, type AvatarConfig, type BotRunActivity, type MemoryReviewInterval, type ProviderId, type RuntimeKind, type ThinkingLevel } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { auditEvents, botDeliveries, bots, events, hostBotGrants, messageSearchText, messages, notSetupMessage, runs, schedules, tasks, threads, type Bot } from "../schema.ts";
 import { botAccessCondition, hasActiveBotAccess, hostManagerCondition, publishBotChanges, visibleBotLevel } from "./host-access.ts";
@@ -8,7 +9,7 @@ import { hasBotMemoryEmbeddings, stageBotMemorySync } from "./bot-memory-embeddi
 import { insertAuditEvent } from "./audit.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { cancelTaskContinuations } from "./task-continuations.ts";
-import { publishThreadChangesWhere } from "./thread-changes.ts";
+import { publishThreadChangesWhere, publishThreadVisibilityChanges } from "./thread-changes.ts";
 import { archiveBotApiKeys } from "./api-keys.ts";
 import { getHostOwnerId } from "./auth.ts";
 import { unreadThread } from "./thread-read-state.ts";
@@ -127,33 +128,82 @@ export async function listBotActivity(db: Db, input: { userId: string }): Promis
   return rows;
 }
 
+/** A chat's newest relevant run, for the avatars of the bot list. */
+export interface ThreadRunActivityRow {
+  botId: string;
+  threadId: string;
+  runId: string;
+  createdAt: Date;
+  /** Running with a current lease, or a local run. */
+  active: boolean;
+  /** Queued or leased and not started. */
+  queued: boolean;
+  /** Paused until the person answers or hands back the computer. */
+  paused: boolean;
+  hasParts: boolean;
+  /** The provider's latest signal in the run is a retry. */
+  retry: boolean;
+  /** A tool that passes work on is open, or a message to a bot is undelivered. */
+  handoff: boolean;
+  /** The motion older clients read (BotRunActivity.running). */
+  legacyRunning: BotRunActivity["running"];
+  failure: BotRunActivity["lastFailure"];
+  failedAt: Date | null;
+  completedAt: Date | null;
+}
+
 /**
- * One summary per visible bot with relevant runs in the caller's own non-archived threads.
- * Include mailbox and channel execution threads. Prefer active work, then the newest run.
+ * One row per chat of the caller (non-archived, visible bot) with open or recent runs: its open run,
+ * else its newest run. Includes mailbox and channel execution threads. Recent means the last minute.
  */
-export async function listBotRunActivity(db: Db, { userId }: { userId: string }): Promise<({ botId: string } & BotRunActivity)[]> {
+export async function listThreadRunActivity(db: Db, { userId }: { userId: string }): Promise<ThreadRunActivityRow[]> {
   // Unleased local runs use status alone. A worker run is active only while its lease is current.
   const active = sql<boolean>`(${runs.status} = 'running' and ${runs.stopRequestedAt} is null
     and (${runs.leaseOwner} is null or ${runs.leaseUntil} > now()))`;
+  const queued = sql<boolean>`(${runs.status} in ('queued', 'leased') and ${runs.stopRequestedAt} is null)`;
+  const paused = sql<boolean>`(${runs.status} in ('waiting_input', 'waiting_takeover'))`;
+  const open = sql`(${active} or ${queued} or ${paused})`;
   const recent = sql`now() - interval '1 minute'`;
-  const selectedRun = db.selectDistinctOn([threads.botId], {
-    botId: threads.botId,
+  const candidates = (condition: ReturnType<typeof and>) => db.select({
     threadId: runs.threadId,
-    resetSeq: threads.resetSeq,
     runId: runs.id,
     status: runs.status,
+    createdAt: runs.createdAt,
     finishedAt: runs.finishedAt,
     initiator: runs.initiator,
     taskId: runs.taskId,
     active: active.as("active"),
+    queued: queued.as("queued"),
+    paused: paused.as("paused"),
+    open: open.as("is_open"),
+  }).from(runs).where(and(eq(runs.threadId, threads.id), condition));
+  // Each branch can use its own index range. Overlap is harmless when picking one row.
+  const eligible = candidates(and(inArray(runs.status, ["running", "queued", "leased", "waiting_input", "waiting_takeover"]), open))
+    .unionAll(candidates(sql`${runs.createdAt} > ${recent}`))
+    .unionAll(candidates(sql`${runs.finishedAt} > ${recent}`))
+    .as("eligible_run");
+  const newest = db.select().from(eligible)
+    .orderBy(desc(eligible.open), desc(eligible.createdAt), desc(eligible.runId))
+    .limit(1).as("newest_run");
+  const selectedRun = db.select({
+    botId: threads.botId,
+    threadId: newest.threadId,
+    resetSeq: threads.resetSeq,
+    runId: newest.runId,
+    status: newest.status,
+    createdAt: newest.createdAt,
+    finishedAt: newest.finishedAt,
+    initiator: newest.initiator,
+    taskId: newest.taskId,
+    active: newest.active,
+    queued: newest.queued,
+    paused: newest.paused,
   })
     .from(threads)
     .innerJoin(bots, eq(bots.id, threads.botId))
-    .innerJoin(runs, eq(runs.threadId, threads.id))
+    .innerJoinLateral(newest, sql`true`)
     .where(and(eq(threads.userId, userId), isNull(threads.archivedAt),
-      botAccessCondition(userId), isNull(bots.archivedAt),
-      sql`(${active} or ${runs.createdAt} > ${recent} or ${runs.finishedAt} > ${recent})`))
-    .orderBy(threads.botId, desc(active), desc(runs.createdAt), desc(runs.id), desc(threads.id))
+      botAccessCondition(userId), isNull(bots.archivedAt)))
     .as("selected_run");
 
   const error = db.select({
@@ -166,27 +216,58 @@ export async function listBotRunActivity(db: Db, { userId }: { userId: string })
     .limit(1)
     .as("run_error");
 
+  const ofRun = (table: { threadId: AnyColumn; runId: AnyColumn }) => and(eq(table.threadId, selectedRun.threadId), eq(table.runId, selectedRun.runId));
+  const progress = alias(events, "progress_event");
+  const call = alias(events, "handoff_call");
+  const result = alias(events, "handoff_result");
+  const delivering = sql<boolean>`exists (select 1 from ${botDeliveries}
+    where ${botDeliveries.userId} = ${userId}
+      and ${botDeliveries.senderBotId} = ${selectedRun.botId}
+      and ${botDeliveries.sourceThreadId} = ${selectedRun.threadId}
+      and ${botDeliveries.sourceRunId} = ${selectedRun.runId}
+      and ${botDeliveries.originEffectId} is not null
+      and ${botDeliveries.replyToMessageId} is null
+      and ${botDeliveries.interruptedAt} is null
+      and ${botDeliveries.status} in ('queued', 'admitted'))`;
+  const handoffCall = db.select({ seq: call.seq }).from(call).where(and(ofRun(call), eq(call.type, "TOOL_CALL_START"),
+    inArray(sql`lower(${call.payload} ->> 'toolCallName')`, [...RUN_HANDOFF_TOOLS]),
+    notExists(db.select({ seq: result.seq }).from(result).where(and(ofRun(result), eq(result.type, "TOOL_CALL_RESULT"),
+      sql`${result.payload} ->> 'toolCallId' = ${call.payload} ->> 'toolCallId'`)))));
+  // The retry notice lasts until the next text, reasoning, or tool frame (client-core live-retry.ts).
+  const latestProgress = db.select({ retry: sql<boolean>`${progress.type} = 'CUSTOM'` }).from(progress).where(and(ofRun(progress),
+    sql`(${progress.type} like 'TEXT_MESSAGE_%' or ${progress.type} like 'REASONING_%' or ${progress.type} like 'TOOL_CALL_%'
+      or (${progress.type} = 'CUSTOM' and ${progress.payload} ->> 'name' = ${PROVIDER_RETRY_EVENT}))`))
+    .orderBy(desc(progress.seq)).limit(1);
+
+  // A failure shows for a minute, unless the chat was cleared after the error.
+  const failedRecently = sql`(${selectedRun.status} = 'failed' and ${selectedRun.finishedAt} > ${recent}
+    and coalesce(${error.seq} > ${selectedRun.resetSeq}, ${selectedRun.resetSeq} = 0))`;
   return db.select({
     botId: selectedRun.botId,
-    running: sql<BotRunActivity["running"]>`case when ${selectedRun.active} then case
-      when exists (select 1 from ${botDeliveries}
-        where ${botDeliveries.userId} = ${userId}
-          and ${botDeliveries.senderBotId} = ${selectedRun.botId}
-          and ${botDeliveries.sourceThreadId} = ${selectedRun.threadId}
-          and ${botDeliveries.sourceRunId} = ${selectedRun.runId}
-          and ${botDeliveries.originEffectId} is not null
-          and ${botDeliveries.replyToMessageId} is null
-          and ${botDeliveries.interruptedAt} is null
-          and ${botDeliveries.status} in ('queued', 'admitted')) then 'handoff'
+    threadId: selectedRun.threadId,
+    runId: selectedRun.runId,
+    createdAt: selectedRun.createdAt,
+    active: selectedRun.active,
+    queued: selectedRun.queued,
+    paused: selectedRun.paused,
+    hasParts: sql<boolean>`exists (${db.select({ seq: progress.seq }).from(progress).where(and(ofRun(progress),
+      inArray(progress.type, ["TEXT_MESSAGE_CONTENT", "TOOL_CALL_START", "REASONING_MESSAGE_CONTENT"])))})`,
+    retry: sql<boolean>`coalesce((${latestProgress}), false)`,
+    handoff: sql<boolean>`(${delivering} or exists (${handoffCall}))`,
+    legacyRunning: sql<BotRunActivity["running"]>`case when ${selectedRun.active} then case
+      when ${delivering} then 'handoff'
       when ${selectedRun.initiator} = 'routine' or ${selectedRun.taskId} is not null then 'routine'
       else 'working' end end`,
-    lastFailure: sql<BotRunActivity["lastFailure"]>`case
-      when ${selectedRun.status} = 'failed' and ${selectedRun.finishedAt} > ${recent}
-        and coalesce(${error.seq} > ${selectedRun.resetSeq}, ${selectedRun.resetSeq} = 0)
+    failure: sql<BotRunActivity["lastFailure"]>`case
+      when ${failedRecently}
       then case when ${error.message} in (${PROVIDER_RUN_ERROR_MESSAGES.rateLimit}, ${PROVIDER_RUN_ERROR_MESSAGES.limit}, ${REMOTE_MODEL_ERROR_MESSAGES.model_rate_limited})
         then 'rate-limit' else 'failed' end end`,
+    failedAt: sql<Date | null>`case when ${failedRecently} then ${selectedRun.finishedAt} end`.mapWith((value: string | Date) => new Date(value)),
+    completedAt: sql<Date | null>`case when ${selectedRun.status} = 'completed' and ${selectedRun.finishedAt} > ${recent}
+      then ${selectedRun.finishedAt} end`.mapWith((value: string | Date) => new Date(value)),
   }).from(selectedRun)
-    .leftJoinLateral(error, eq(selectedRun.status, "failed"));
+    .leftJoinLateral(error, eq(selectedRun.status, "failed"))
+    .orderBy(selectedRun.threadId);
 }
 
 export async function getBotForUser(
@@ -246,6 +327,7 @@ export async function updateBot(
       ...(input.memberActorId ? { memberEdited: true } : {}),
     }).where(and(scope, input.memberActorId ? botAccessCondition(input.memberActorId, "manage") : undefined)).returning();
     if (bot || revokedUsers.length) await publishBotChanges(tx, [input.botId], { also: revokedUsers });
+    if (revokedUsers.length) await publishThreadVisibilityChanges(tx, and(eq(threads.botId, input.botId), inArray(threads.userId, revokedUsers))!);
     if (bot && (input.fields.provider !== undefined || input.fields.modelId !== undefined || input.fields.runtimeKind !== undefined)) {
       await publishThreadChangesWhere(tx, eq(threads.botId, bot.id));
     }
@@ -304,7 +386,7 @@ export async function archiveBot(
       await archiveBotApiKeys(tx, input);
       await cancelTaskContinuations(tx, eq(tasks.botId, bot.id));
       await publishBotChanges(tx, [bot.id], { includeArchived: true });
-      await publishThreadChangesWhere(tx, eq(threads.botId, bot.id));
+      await publishThreadVisibilityChanges(tx, eq(threads.botId, bot.id));
       await pauseRoutines(tx, and(eq(schedules.botId, bot.id), eq(schedules.enabled, true))!, input.actorId ?? input.userId, "bot_archived");
       if (input.semanticMemoryEnabled || await hasBotMemoryEmbeddings(tx, input)) await stageBotMemorySync(tx, input);
     }

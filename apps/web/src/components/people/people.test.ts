@@ -161,7 +161,7 @@ test("the owner can set a member's bot access and private bots stay off the gran
     id: botId, name: "Shared bot", description: "", instructions: "", color: "#123456", avatar: null,
     modelId: null, thinkingLevel: null, reasoningDisplay: "on", runtime: { kind: "cli", provider: null },
     pinned: false, position: 0, memoryLimit: 64, memoryReviewInterval: 20, archivedAt: null,
-    createdAt: at, updatedAt: at, lastActivityAt: null, lastMessagePreview: null, activity: { running: null, lastFailure: null }, pendingApprovals: 0,
+    createdAt: at, updatedAt: at, lastActivityAt: null, lastMessagePreview: null, activity: { running: null, lastFailure: null, chats: [] }, pendingApprovals: 0,
   };
   answers["GET /api/me"] = { status: 200, body: { user: { id: BOSS, email: "boss@example.com", name: null, role: "owner" } } };
   answers["GET /api/admin/member-providers"] = { status: 200, body: { providers: [] } };

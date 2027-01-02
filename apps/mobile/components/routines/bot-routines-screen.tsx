@@ -1,7 +1,8 @@
 import type { BotOverview } from "@ownbot/contracts";
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { RefreshControl, ScrollView, Text, View } from "react-native";
+import { RefreshControl, ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { cancelWait, routineFailure } from "../../lib/routines/api";
 import { useRoutines, useRoutinesChanged, useWaits } from "../../lib/routines/queries";

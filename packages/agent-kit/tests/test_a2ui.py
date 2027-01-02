@@ -35,6 +35,47 @@ def test_grid_custom_placement_and_width_are_available_in_both_encodings():
     assert envelope["a2ui_operations"][1]["updateComponents"]["components"] == surface.components
 
 
+def test_new_catalog_components_and_theme_are_available_in_both_encodings():
+    avatar = {"name": "Ada Lovelace", "size": "sm", "shape": "circle"}
+    components = [
+        {"id": "root", "component": "Column", "children": [
+            "toggle", "segmented", "rating", "radio", "picker", "modal", "popover", "accordion",
+            "carousel", "tooltip", "avatar", "group", "timeline", "ring", "timer", "quote", "callout", "tags", "trail", "menu", "model",
+        ]},
+        {"id": "toggle", "component": "Toggle", "value": {"path": "/enabled"}, "variant": "switch", "size": "md"},
+        {"id": "segmented", "component": "SegmentedControl", "value": {"path": "/section"}, "variant": "boxed",
+         "options": [{"label": "A", "value": "a"}, {"label": "B", "value": "b"}]},
+        {"id": "rating", "component": "Rating", "value": 3, "readOnly": True, "shape": "star"},
+        {"id": "radio", "component": "RadioCards", "value": {"path": "/card"}, "columns": 1,
+         "options": [{"value": "a", "label": "Plan A"}]},
+        {"id": "picker", "component": "ColorPicker", "value": {"path": "/color"}},
+        {"id": "modal", "component": "Modal", "trigger": "label", "content": "details"},
+        {"id": "popover", "component": "Popover", "trigger": "label", "content": "details"},
+        {"id": "accordion", "component": "Accordion", "items": [{"title": "More", "child": "details"}]},
+        {"id": "carousel", "component": "Carousel", "children": ["details"], "itemsPerView": 1},
+        {"id": "tooltip", "component": "Tooltip", "child": "details", "text": "A hint"},
+        {"id": "label", "component": "Text", "text": "Open"},
+        {"id": "details", "component": "Text", "text": "Details"},
+        {"id": "avatar", "component": "Avatar", **avatar},
+        {"id": "group", "component": "AvatarGroup", "items": [avatar], "max": 1},
+        {"id": "timeline", "component": "Timeline", "items": [{"title": "Started"}], "orientation": "horizontal"},
+        {"id": "ring", "component": "ProgressRing", "label": "Delivery", "value": 40, "size": 96},
+        {"id": "timer", "component": "Countdown", "target": "2030-01-01T00:00:00Z", "format": "hms"},
+        {"id": "quote", "component": "Quote", "text": "Example"},
+        {"id": "callout", "component": "Callout", "text": "Refill"},
+        {"id": "tags", "component": "TagGroup", "tags": [{"label": "Featured"}]},
+        {"id": "trail", "component": "Breadcrumb", "items": [{"label": "Home"}]},
+        {"id": "menu", "component": "Menu", "items": [{"label": "More"}]},
+        {"id": "model", "component": "Model3D", "alt": "Sample chair", "url": "https://example.com/chair.glb", "autoRotate": True},
+    ]
+    theme = {"primaryColor": "#336699"}
+    surface = A2uiSurface(components, "Catalog preview", {"enabled": False, "section": "a", "card": "a", "color": "#112233"}, theme=theme)
+    assert surface.as_tool_arguments()["theme"] == theme
+    assert surface.as_envelope(surface_id="catalog")["a2ui_operations"][0]["createSurface"]["theme"] == theme
+    with pytest.raises(A2uiValidationError, match="invalid_theme"):
+        A2uiSurface(components, "Catalog preview", theme={"primaryColor": "green"}).as_tool_arguments()
+
+
 async def test_recovery_is_bounded_and_does_not_echo_invalid_content():
     attempts = []
 

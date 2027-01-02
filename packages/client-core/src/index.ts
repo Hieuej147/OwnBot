@@ -33,6 +33,7 @@ export * from "./tasks.ts";
 
 export * from "./live-retry.ts";
 export * from "./run-status.ts";
+export * from "./avatar-motion.ts";
 export * from "./run-completion.ts";
 export * from "./run-status-clock.ts";
 export * from "./worker-status.ts";
@@ -48,3 +49,10 @@ export * from "./trace-timing.ts";
 export * from "./tool-app.ts";
 export * from "./browser-activity.ts";
 export * from "./live-tool-errors.ts";
+export * from "./remote-agent-profile.ts";
+
+export { changeInvalidations, createInvalidationCoalescer } from "./change-invalidations.js";
+export { fallbackInterval, FEED_STALE_MS } from "./feed-polling.js";
+export { catchUpChatPages, mergeChatPages, orderedChats, type ChatPages } from "./chat-catchup.js";
+export { recentBotActivity } from "./recent-bot-activity.js";
+export { createBotApprovalRefresh } from "./bot-approval-expiry.js";

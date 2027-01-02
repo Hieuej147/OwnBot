@@ -2,6 +2,7 @@ import { LIVE_DRAFT_LIMIT, type LiveDraftTarget } from "./channel-work.ts";
 import type { LiveDraft } from "./live-draft.ts";
 import { RUN_DONE_MS } from "./run-completion.ts";
 import { runStatus } from "./run-status.ts";
+import { hostRunStart } from "./run-status-clock.ts";
 
 export interface GroupLiveReply {
   target: LiveDraftTarget;
@@ -13,10 +14,16 @@ type StreamDraft = (target: LiveDraftTarget, signal: AbortSignal, publish: (draf
 type Entry = {
   controller: AbortController;
   reply?: GroupLiveReply | undefined;
+  startedAt: number;
   active: boolean;
   finished: boolean;
   timer?: ReturnType<typeof setTimeout> | undefined;
 };
+
+/** The run's start on the host once the task list knows it, else when this device first follows it. */
+function targetStart(target: LiveDraftTarget, fallback: number) {
+  return target.runStartedAt === undefined ? fallback : Math.min(hostRunStart(target.runStartedAt), fallback);
+}
 
 /** Shares the group's bounded set of streams between the live replies and the activity faces. */
 export function createGroupLiveReplies(stream: StreamDraft) {
@@ -40,12 +47,11 @@ export function createGroupLiveReplies(stream: StreamDraft) {
   }
 
   function start(key: string, target: LiveDraftTarget) {
-    const startedAt = Date.now();
-    const entry: Entry = { controller: new AbortController(), active: true, finished: false };
+    const entry: Entry = { controller: new AbortController(), startedAt: targetStart(target, Date.now()), active: true, finished: false };
     entries.set(key, entry);
     stream(target, entry.controller.signal, (draft) => {
       if (entry.controller.signal.aborted) return;
-      entry.reply = { target: desired.get(key) ?? target, draft, startedAt };
+      entry.reply = { target: desired.get(key) ?? target, draft, startedAt: entry.startedAt };
       if (draft.finished) {
         entry.finished = true;
         entry.controller.abort();
@@ -86,7 +92,10 @@ export function createGroupLiveReplies(stream: StreamDraft) {
         entry.active = !!target;
         if (target) {
           if (!wasActive && !entry.finished) clearTimeout(entry.timer);
-          if (entry.reply && target.waitingForPerson !== entry.reply.target.waitingForPerson) entry.reply = { ...entry.reply, target };
+          entry.startedAt = targetStart(target, entry.startedAt);
+          if (entry.reply && (target.waitingForPerson !== entry.reply.target.waitingForPerson || entry.startedAt !== entry.reply.startedAt)) {
+            entry.reply = { ...entry.reply, target, startedAt: entry.startedAt };
+          }
         } else if (entry.finished) {
           if (!entry.reply) remove(key, entry);
         } else if (wasActive) {

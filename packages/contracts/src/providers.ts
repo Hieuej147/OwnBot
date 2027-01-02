@@ -8,9 +8,8 @@ export type ProviderId = z.infer<typeof ProviderIdSchema>;
 export const ProviderNativeToolModeSchema = z.enum(["ownbot_only", "native_on"]);
 export type ProviderNativeToolMode = z.infer<typeof ProviderNativeToolModeSchema>;
 
-export function defaultProviderNativeToolMode(provider: ProviderId): ProviderNativeToolMode {
-  return provider === "claude" ? "native_on" : "ownbot_only";
-}
+/** Members get the provider's own tools until the owner turns them off; their computer is a sandbox. */
+export const DEFAULT_PROVIDER_NATIVE_TOOL_MODE: ProviderNativeToolMode = "native_on";
 
 // Pins with an isolated native-off configuration that retains the OwnBot bridge.
 export function supportsOwnBotOnly(provider: ProviderId): boolean {
@@ -144,6 +143,22 @@ export function piGatewayBackend(name: string): PiGatewayBackend | undefined {
   return Object.hasOwn(PI_GATEWAY_BACKENDS, name) ? PI_GATEWAY_BACKENDS[name as keyof typeof PI_GATEWAY_BACKENDS] : undefined;
 }
 
+// Fixed relay destinations also inform the supervisor's proxy policy.
+export const ANTHROPIC_GATEWAY_ORIGIN = "https://api.anthropic.com";
+export const OPENAI_GATEWAY_ORIGIN = "https://api.openai.com";
+export const PI_GATEWAY_UPSTREAMS = {
+  anthropic: ANTHROPIC_GATEWAY_ORIGIN,
+  openai: OPENAI_GATEWAY_ORIGIN + "/v1",
+  deepseek: "https://api.deepseek.com/v1",
+  openrouter: "https://openrouter.ai/api/v1",
+  mistral: "https://api.mistral.ai/v1",
+  groq: "https://api.groq.com/openai/v1",
+  cerebras: "https://api.cerebras.ai/v1",
+  xai: "https://api.x.ai/v1",
+  together: "https://api.together.ai/v1",
+  fireworks: "https://api.fireworks.ai/inference/v1",
+} satisfies Record<PiGatewayBackend, string>;
+
 const inceptionModel = (id: string, name: string, contextWindow: number, maxTokens: number) => ({
   id, name, reasoning: true, input: ["text"], contextWindow, maxTokens,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -171,9 +186,11 @@ const ProviderQuota = {
   dailyRunLimit: z.number().int().min(1).max(10_000).nullable(),
   concurrentRunLimit: z.number().int().min(1).max(100).nullable(),
 };
+const OwnerGrantModelSchema = z.string().trim().min(1).max(200).nullable();
 export const OwnerProviderGrantBodySchema = z.object({
   mode: OwnerProviderModeSchema,
   termsVersion: z.literal(OWNER_PROVIDER_TERMS_VERSION),
+  model: OwnerGrantModelSchema.optional(),
   dailyRunLimit: ProviderQuota.dailyRunLimit.optional(),
   concurrentRunLimit: ProviderQuota.concurrentRunLimit.optional(),
 }).strict();
@@ -195,6 +212,7 @@ export type SharedProviderUsage = z.infer<typeof SharedProviderUsageSchema>;
 export const OwnerProviderUsageSchema = z.object({
   provider: OwnerGatewayProviderSchema,
   mode: OwnerProviderModeSchema,
+  model: OwnerGrantModelSchema.optional(),
   ...ProviderQuota,
   ...ProviderUsage,
 }).strict();
@@ -223,6 +241,14 @@ export const WorkspaceProvidersSchema = z.object({
   providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema, personal: z.enum(["signed_out", "connecting", "ready", "unavailable"]).optional(), signInUnavailableReason: CliSignInUnavailableReasonSchema.optional(), gatewaySignIn: GatewaySignInAvailabilitySchema.optional(), ownerUsage: OwnerProviderUsageSchema.optional(), sharedUsage: SharedProviderUsageSchema.optional() })),
 });
 export type WorkspaceProvider = z.infer<typeof WorkspaceProvidersSchema>["providers"][number];
+
+/** An undefined result leaves the model editable. A null model uses the provider default. */
+export function workspaceOwnerModel(provider: WorkspaceProvider | undefined, privateBot = true): string | null | undefined {
+  if (provider?.access === "owner_subscription" || provider?.access === "owner_api_key" ||
+      (provider?.access === "own_sign_in" && !privateBot && provider.ownerUsage && provider.gatewaySignIn?.state !== "ready")) {
+    return provider.ownerUsage?.model ?? null;
+  }
+}
 
 /** Codex config the locked CLI always gets (sign-in and runs): no analytics, telemetry or update check, file credentials. */
 export const CODEX_CONFIG_FLAGS: readonly string[] = [

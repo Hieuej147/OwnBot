@@ -35,7 +35,15 @@ interface RemoteAgentConnectionProps {
   onHeaderChange(header: string): void;
   onKeyChange(value: string): void;
   onRemoveKey(): void;
-  onIdentity?: ((identity: RemoteAgentIdentity, address: string) => void) | undefined;
+  /** A passing test, with the address and key it was run with. */
+  onPassed?: ((tested: RemoteAgentTested) => void) | undefined;
+}
+
+export interface RemoteAgentTested {
+  endpointUrl: string;
+  header: string;
+  keyValue: string;
+  identity: RemoteAgentIdentity | undefined;
 }
 
 /**
@@ -52,12 +60,13 @@ export default function RemoteAgentConnection(props: RemoteAgentConnectionProps)
     setResult(null);
     try {
       const typed = keyValue.trim() !== "" && header.trim() !== "";
+      const tested = { endpointUrl: endpointUrl.trim(), header, keyValue };
       const answer = await testRemoteAgent({
-        endpointUrl: endpointUrl.trim(),
+        endpointUrl: tested.endpointUrl,
         ...(typed ? { credential: { header: header.trim(), value: keyValue } } : {}),
         ...(!typed && keySaved && botId ? { botId } : {}),
       });
-      if (answer.ok && answer.identity) props.onIdentity?.(answer.identity, endpointUrl.trim());
+      if (answer.ok) props.onPassed?.({ ...tested, identity: answer.identity });
       setResult({ ok: answer.ok, text: testResultText(answer) });
     } catch {
       setResult({ ok: false, text: "The test could not run. Check the URL and the header name." });

@@ -19,7 +19,8 @@ export function workingBots(tasks: readonly ChannelTask[]): string[] {
 export const LIVE_DRAFT_LIMIT = 3;
 
 /** A running reply the group page streams. */
-export interface LiveDraftTarget { id: string; recipientBotId: string; executionThreadId: string; runId: string; waitingForPerson?: boolean }
+/** `runStartedAt`: the run's start on the host in milliseconds, when the task list knows it. */
+export interface LiveDraftTarget { id: string; recipientBotId: string; executionThreadId: string; runId: string; waitingForPerson?: boolean; runStartedAt?: number }
 
 /** The replies the group page streams, giving active work the first slots and following the oldest requests first. */
 export function liveDraftTargets(tasks: readonly ChannelTask[]): LiveDraftTarget[] {
@@ -27,7 +28,10 @@ export function liveDraftTargets(tasks: readonly ChannelTask[]): LiveDraftTarget
     .filter((task) => task.status === "admitted" && task.runId !== null && task.executionThreadId !== null)
     .sort((left, right) => Number(left.waitingForPerson) - Number(right.waitingForPerson) || left.request.seq - right.request.seq)
     .slice(0, LIVE_DRAFT_LIMIT)
-    .map((task) => ({ id: task.id, recipientBotId: task.recipientBotId, executionThreadId: task.executionThreadId!, runId: task.runId!, waitingForPerson: task.waitingForPerson }));
+    .map((task) => ({
+      id: task.id, recipientBotId: task.recipientBotId, executionThreadId: task.executionThreadId!, runId: task.runId!, waitingForPerson: task.waitingForPerson,
+      ...(task.runStartedAt ? { runStartedAt: Date.parse(task.runStartedAt) } : {}),
+    }));
 }
 
 /** "Writer is working","Writer and Editor are working", "A, B and C are working". */

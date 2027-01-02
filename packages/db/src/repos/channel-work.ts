@@ -479,12 +479,12 @@ export async function stopChannelTask(db: Db, scope: { userId: string; channelId
   });
 }
 
-/** The status of each of these runs of the user, by run id (runs of other users are left out). */
-export async function runStatuses(db: Db | DbTransaction, userId: string, scopes: readonly { threadId: string; runId: string }[]): Promise<Map<string, string>> {
+/** The status and start of each of these runs of the user, by run id (runs of other users are left out). */
+export async function runStates(db: Db | DbTransaction, userId: string, scopes: readonly { threadId: string; runId: string }[]): Promise<Map<string, { status: string; createdAt: Date }>> {
   if (scopes.length === 0) return new Map();
-  const rows = await db.select({ id: runs.id, status: runs.status }).from(runs).innerJoin(threads, eq(threads.id, runs.threadId))
+  const rows = await db.select({ id: runs.id, status: runs.status, createdAt: runs.createdAt }).from(runs).innerJoin(threads, eq(threads.id, runs.threadId))
     .where(and(eq(threads.userId, userId), inArray(runs.id, scopes.map((scope) => scope.runId)), inArray(runs.threadId, scopes.map((scope) => scope.threadId))));
-  return new Map(rows.map((row) => [row.id, row.status]));
+  return new Map(rows.map(({ id, status, createdAt }) => [id, { status, createdAt }]));
 }
 
 /**

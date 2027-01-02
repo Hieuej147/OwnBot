@@ -3,7 +3,8 @@ import {
   type AnswerQuestionBody, type ConfirmBlock, type InterruptQuestions,
 } from "@ownbot/contracts";
 import { useState, type ReactNode, type Ref } from "react";
-import { Text, TextInput, View, type TextInputInstance, type TextInputProps } from "react-native";
+import { View, type TextInputInstance, type TextInputProps } from "react-native";
+import { Text, TextInput } from "../shared/text";
 import { Checkable } from "../content/checkable";
 import { Button } from "../shared/button";
 import { Icon } from "../shared/icon";

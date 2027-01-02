@@ -10,6 +10,8 @@ import { Input, fieldClassName } from "../../ui/input";
 import { Select } from "../../ui/select";
 import { routineError } from "../../../lib/routines/routine-error";
 import { PRESET_FREQS, WEEKDAY_NAMES, cronFromPreset, defaultPreset, describePreset, presetFromCron, type CronPreset, type IntervalUnit, type PresetFreq } from "@ownbot/client-core";
+import { useBotList } from "../../../lib/bots/queries";
+import { useOwnerModelLabel } from "../../../lib/providers/queries";
 import { useDraftState } from "../../account/draft-guard";
 
 type Draft = CronPreset & { key: number };
@@ -24,6 +26,8 @@ const PROVIDER_NAMES: Record<MessagingProvider, string> = { slack: "Slack", team
 /** `channelId`: a group routine, which posts to that group for `botId` instead of running in a thread. */
 export default function RoutineForm({ botId, routine, initial, threads, channelId, member = false, onSaved, onCancel }: { botId: string; routine?: Schedule; initial?: { name: string; prompt: string }; threads: Thread[]; channelId?: string; member?: boolean; onSaved: () => Promise<void>; onCancel: () => void }) {
   const id = useId();
+  const bot = useBotList().data?.find(({ id }) => id === botId);
+  const ownerModel = useOwnerModelLabel(bot?.runtime.kind === "cli" ? bot.runtime.provider : null, bot?.memberPrivate === true);
   const [name, setName] = useState(routine?.name ?? initial?.name ?? "Routine");
   const [prompt, setPrompt] = useState(routine?.prompt ?? initial?.prompt ?? "");
   const [target, setTarget] = useState(routine?.threadId ?? "");
@@ -58,7 +62,7 @@ export default function RoutineForm({ botId, routine, initial, threads, channelI
   async function save() {
     setBusy(true); setError(null);
     try {
-      const fields = { name, prompt, modelId: model.trim() || null, thinkingLevel: thinking ? thinking as ThinkingLevel : null, webhookEnabled: webhook, githubEnabled: github, ...(notify !== (routine?.notify ?? true) ? { notify } : {}), ...(JSON.stringify(notificationBindingIds) !== JSON.stringify(routine?.notificationBindingIds ?? []) ? { notificationBindingIds } : {}), ...(messageProvider !== (routine?.messageProvider ?? null) ? { messageProvider } : {}) };
+      const fields = { name, prompt, ...(ownerModel.label === undefined && !ownerModel.loading ? { modelId: model.trim() || null } : {}), thinkingLevel: thinking ? thinking as ThinkingLevel : null, webhookEnabled: webhook, githubEnabled: github, ...(notify !== (routine?.notify ?? true) ? { notify } : {}), ...(JSON.stringify(notificationBindingIds) !== JSON.stringify(routine?.notificationBindingIds ?? []) ? { notificationBindingIds } : {}), ...(messageProvider !== (routine?.messageProvider ?? null) ? { messageProvider } : {}) };
       const start = startAt && crons.length > 0 ? { startAt: new Date(startAt).toISOString() } : {};
       if (routine) {
         const entries = crons.map((cron) => ({ type: "cron" as const, cron, timezone }));
@@ -108,12 +112,13 @@ export default function RoutineForm({ botId, routine, initial, threads, channelI
       </section>
 
       <details className="group rounded-xl border border-border p-3">
-        <summary className="flex cursor-pointer list-none items-center gap-2 text-sm"><IconAdjustmentsHorizontal className="size-4 text-muted-foreground" />Advanced<span className="ml-auto text-xs text-muted-foreground">{[!readOnlyTiming && schedules.length > 0 ? timezone : null, model.trim() || null, thinking || null].filter(Boolean).join(" · ")}</span></summary>
+        <summary className="flex cursor-pointer list-none items-center gap-2 text-sm"><IconAdjustmentsHorizontal className="size-4 text-muted-foreground" />Advanced<span className="ml-auto text-xs text-muted-foreground">{[!readOnlyTiming && schedules.length > 0 ? timezone : null, ownerModel.label ?? (model.trim() || null), thinking || null].filter(Boolean).join(" · ")}</span></summary>
         <div className="mt-3 grid gap-3">
           {!readOnlyTiming && schedules.length > 0 && label("First run (optional, your local time)", "start", <Input id={`${id}-start`} type="datetime-local" value={startAt} onChange={(e) => setStartAt(e.target.value)} />)}
           {!readOnlyTiming && label("Timezone", "zone", <Select id={`${id}-zone`} value={timezone} onChange={(e) => setTimezone(e.target.value)}>{[...new Set([timezone, ...zones])].map((zone) => <option key={zone}>{zone}</option>)}</Select>)}
           {!channelId && !routine?.channelId && label("Target thread", "thread", <Select id={`${id}-thread`} value={target} onChange={(e) => setTarget(e.target.value)}><option value="">New thread for this routine</option>{threads.map((thread) => <option key={thread.id} value={thread.id}>{thread.title ?? "Untitled thread"}</option>)}</Select>)}
-          {label("Model override", "model", <Input id={`${id}-model`} maxLength={200} placeholder="Bot default" value={model} onChange={(e) => setModel(e.target.value)} />)}
+          {ownerModel.label !== undefined ? <p className="text-xs text-muted-foreground">Model chosen by the host owner: {ownerModel.label}</p>
+            : !ownerModel.loading && label("Model override", "model", <Input id={`${id}-model`} maxLength={200} placeholder="Bot default" value={model} onChange={(e) => setModel(e.target.value)} />)}
           {label("Thinking level", "thinking", <Select id={`${id}-thinking`} value={thinking} onChange={(e) => setThinking(e.target.value as typeof thinking)}><option value="">Bot default</option>{ThinkingLevelSchema.options.map((level) => <option key={level}>{level}</option>)}</Select>)}
           <p className="text-xs text-muted-foreground">Overrides apply to scheduled runs. Message runs use an override only when all matched routines agree on the same explicit model and thinking level.</p>
         </div>

@@ -1,7 +1,8 @@
 import { isConnected, managedProviders, providerStatus } from "@ownbot/client-core";
-import { CLI_APPROVAL_LIMIT, defaultProviderNativeToolMode, NATIVE_TOOL_APPROVAL_NOTICE, OWNBOT_ONLY_UNAVAILABLE_NOTICE, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, supportsOwnBotOnly, type ProviderNativeToolMode, type ProviderCommand, type ProviderSetting } from "@ownbot/contracts";
+import { CLI_APPROVAL_LIMIT, DEFAULT_PROVIDER_NATIVE_TOOL_MODE, NATIVE_TOOL_APPROVAL_NOTICE, OWNBOT_ONLY_UNAVAILABLE_NOTICE, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, supportsOwnBotOnly, type ProviderNativeToolMode, type ProviderCommand, type ProviderSetting } from "@ownbot/contracts";
 import { useLocalSearchParams } from "expo-router";
-import { Alert, Switch, Text, View } from "react-native";
+import { Alert, Switch, View } from "react-native";
+import { Text } from "../shared/text";
 import { useAction } from "../../lib/api/use-action";
 import { useSession } from "../../lib/session/session";
 import { commandProvider, setProviderNativeTools } from "../../lib/settings/api";
@@ -51,7 +52,7 @@ function Provider({ setting, changed, nativeTools }: {
       <View className="flex-row items-center justify-between">
         <Text className="text-foreground">Native tools for members</Text>
         <Switch accessibilityLabel="Native tools for members" disabled={busy}
-          value={(nativeTools ?? defaultProviderNativeToolMode(id)) === "native_on"}
+          value={(nativeTools ?? DEFAULT_PROVIDER_NATIVE_TOOL_MODE) === "native_on"}
           onValueChange={(enabled) => void run(async () => {
             await setProviderNativeTools(request, id, enabled ? "native_on" : "ownbot_only");
             await changed();

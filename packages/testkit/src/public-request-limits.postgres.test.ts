@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
-import { createBot, createThread, createHostDeviceKey, memberRequestLimits, memberStreamLeases, rateLimits, reserveMemberStream, revokeHostSession, revokedAccess, sessions, users } from "@ownbot/db";
+import { CHANGE_CHANNEL, createBot, createThread, createHostDeviceKey, memberRequestLimits, memberStreamLeases, rateLimits, reserveMemberStream, revokeHostSession, revokedAccess, sessions, users } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { createApp } from "@ownbot/server";
 import { asUser, seedActor } from "./harness.ts";
@@ -100,8 +100,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("public request limits on P
   async function openFeed(userId: string, headers: Record<string, string>) {
     const db = scratch.handle.db;
     let notify!: (payload: string) => void;
-    const app = createApp({ db, listen: async (_channel, deliver) => {
-      notify = deliver;
+    const app = createApp({ db, listen: async (channel, deliver) => {
+      // The feed also listens for revocations; these tests drive only the change channel.
+      if (channel === CHANGE_CHANNEL) notify = deliver;
       return { async unlisten() {} };
     } });
     const response = await app.request("/api/events", { headers });

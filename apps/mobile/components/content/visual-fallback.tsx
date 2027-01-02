@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 
 export function VisualFallback({ title, summary }: { title?: string | undefined; summary?: string | undefined }) {
   return <View className="min-w-0 gap-1 rounded-md border border-border p-3">

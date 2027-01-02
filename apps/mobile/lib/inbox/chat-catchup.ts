@@ -1,5 +1,6 @@
-import type { ThreadPage, ThreadRecord } from "@ownbot/contracts";
-import { infiniteQueryOptions, type InfiniteData, type QueryClient } from "@tanstack/react-query";
+import { catchUpChatPages, mergeChatPages, type ChatPages } from "@ownbot/client-core";
+import type { ThreadRecord } from "@ownbot/contracts";
+import { infiniteQueryOptions, type QueryClient, type QueryFilters } from "@tanstack/react-query";
 import type { ChangeFeed } from "../api/changes";
 import type { HostRequest } from "../api/host";
 import { HostResponseError } from "../api/json";
@@ -7,9 +8,8 @@ import { readChatHistory, saveChatHistory, type ChatHistorySnapshot } from "../c
 import type { SavedChats } from "../saved/saved-chats";
 import { listChats, mobileBotsKey, mobileChatsKey, orderedChats, type Inbox } from "./inbox";
 
-const MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 const chatSyncKey = ["mobile", "chat-watermark"] as const;
-type ChatPages = InfiniteData<ThreadPage, string | undefined>;
+export { mergeChatPages };
 
 export function chatListOptions(request: HostRequest, foreground?: AbortSignal) {
   return infiniteQueryOptions({
@@ -21,49 +21,33 @@ export function chatListOptions(request: HostRequest, foreground?: AbortSignal) 
   });
 }
 
-function validWatermark(since: string | undefined, now: number): since is string {
-  const time = since ? Date.parse(since) : NaN;
-  return Number.isFinite(time) && Math.abs(now - time) <= MAX_AGE_MS;
+export function catchUpChats(request: HostRequest, signal: AbortSignal, since: string | undefined,
+  apply: Parameters<typeof catchUpChatPages>[3], fallback: () => Promise<void>, now = Date.now()) {
+  return catchUpChatPages((signal, cursor, watermark) => listChats(request, signal, cursor, watermark),
+    signal, since, apply, fallback, { now });
 }
 
-/** Drain all delta pages against the same lower bound before committing the first page's watermark. */
-export async function catchUpChats(request: HostRequest, signal: AbortSignal, since: string | undefined,
-  apply: (changes: ReadonlyMap<string, ThreadRecord>, syncedAt: string, since: string) => Promise<void>, fallback: () => Promise<void>,
-  now = Date.now()) {
-  if (signal.aborted) return;
-  if (validWatermark(since, now)) {
-    try {
-      const rows = new Map<string, ThreadRecord>();
-      const cursors = new Set<string>();
-      let next: string | null = null;
-      let syncedAt: string | undefined;
-      do {
-        const page = await listChats(request, signal, next ?? undefined, since);
-        if (signal.aborted) return;
-        if (!page.syncedAt || Date.parse(page.syncedAt) < Date.parse(since)) throw new Error("Invalid chat sync time.");
-        syncedAt ??= page.syncedAt;
-        for (const thread of page.threads) rows.set(thread.id, thread);
-        next = page.nextCursor;
-        if (next && cursors.has(next)) throw new Error("Repeated chat sync cursor.");
-        if (next) cursors.add(next);
-      } while (next);
-      if (!syncedAt) throw new Error("Missing chat sync time.");
-      await apply(rows, syncedAt, since);
-      return;
-    } catch {
-      if (signal.aborted) return;
+/** How many changed saved chats get their history copied in one catch-up. Older ones refresh when opened. */
+export const CATCHUP_HISTORIES = 20;
+const CATCHUP_PARALLEL = 3;
+
+/**
+ * Copies the history of the changed chats that have a saved copy, most recently updated first, a few at a
+ * time, so the chat list is not held up behind a long queue. The first failure stops further copies.
+ */
+export async function copyChangedHistories(rows: ReadonlyMap<string, ThreadRecord>, local: ReadonlySet<string>, signal: AbortSignal,
+  copy: (thread: ThreadRecord) => Promise<void>) {
+  const targets = [...rows.values()].filter((thread) => local.has(thread.id) && !thread.archivedAt)
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, CATCHUP_HISTORIES);
+  let next = 0;
+  let failed = false;
+  async function worker() {
+    while (next < targets.length && !failed && !signal.aborted) {
+      const thread = targets[next++]!;
+      try { await copy(thread); } catch (error) { failed = true; throw error; }
     }
   }
-  if (!signal.aborted) await fallback();
-}
-
-export function mergeChatPages(data: ChatPages, rows: ReadonlyMap<string, ThreadRecord>, syncedAt: string): ChatPages {
-  const additions = Array.from(rows.values()).filter((thread) => !thread.archivedAt);
-  return { ...data, pages: data.pages.map((page, index) => {
-    const existing = rows.size ? page.threads.filter(({ id }) => !rows.has(id)) : page.threads;
-    return index === 0 ? { ...page, syncedAt, threads: additions.length ? [...additions, ...existing] : existing }
-      : existing.length === page.threads.length ? page : { ...page, threads: existing };
-  }) };
+  await Promise.all(Array.from({ length: Math.min(CATCHUP_PARALLEL, targets.length) }, worker));
 }
 
 export function saveInboxSnapshot(saved: SavedChats, data: Pick<ChatPages, "pages">, bots: Inbox["bots"], signal: AbortSignal) {
@@ -102,8 +86,8 @@ export function startChatCatchup(client: QueryClient, saved: SavedChats, changes
     if (!signal.aborted) await persist(data);
   }
 
-  async function apply(rows: ReadonlyMap<string, ThreadRecord>, syncedAt: string, since: string) {
-    if (!rows.size) {
+  async function apply(rows: ReadonlyMap<string, ThreadRecord>, syncedAt: string, since: string, removed: ReadonlySet<string>) {
+    if (!rows.size && !removed.size) {
       const base = readPages()?.pages[0]?.syncedAt;
       if (base && watermark() === since) {
         client.setQueryData(chatSyncKey, { base, syncedAt });
@@ -111,30 +95,43 @@ export function startChatCatchup(client: QueryClient, saved: SavedChats, changes
       }
       return;
     }
+    // Apply access revocations even if a changed chat's history cannot be copied.
+    if (removed.size) {
+      const chats: QueryFilters = { predicate: ({ queryKey: [app, kind, id] }) =>
+        app === "mobile" && kind === "chat" && typeof id === "string" && removed.has(id) };
+      await client.cancelQueries(chats);
+      await finishPaging();
+      if (signal.aborted) return;
+      for (const [key] of client.getQueriesData(chats)) client.setQueryData(key, null);
+      const data = client.setQueryData<ChatPages>(mobileChatsKey, (current) => current && mergeChatPages(current, new Map(),
+        rows.size ? current.pages[0]?.syncedAt : syncedAt, removed));
+      if (!data) throw new Error("The chat list changed during synchronization.");
+      await Promise.all([...removed].map((id) => saved.removeChat(id, signal)));
+      await persist(data);
+      if (!rows.size) return;
+    }
     const copied = new Map<string, ChatHistorySnapshot>();
     const local = new Set(await saved.chatIds());
     for (const [id, thread] of rows) {
       if (signal.aborted) return;
-      if (!local.has(id)) continue;
-      if (thread.archivedAt) {
-        await saved.removeChat(id, signal);
-        continue;
-      }
+      if (local.has(id) && thread.archivedAt) await saved.removeChat(id, signal);
+    }
+    await copyChangedHistories(rows, local, signal, async (thread) => {
       try {
-        const snapshot = await readChatHistory(request, id, signal);
+        const snapshot = await readChatHistory(request, thread.id, signal);
         if (signal.aborted) return;
         await saveChatHistory(saved, thread, snapshot, signal);
-        copied.set(id, snapshot);
+        copied.set(thread.id, snapshot);
       } catch (error) {
         if (signal.aborted) return;
-        if (error instanceof HostResponseError && (error.status === 403 || error.status === 404)) await saved.removeChat(id, signal);
+        if (error instanceof HostResponseError && (error.status === 403 || error.status === 404)) await saved.removeChat(thread.id, signal);
         throw error;
       }
-    }
-    // Let an already requested inbox page finish before merging so it cannot overwrite the delta.
-    await client.getQueryCache().find({ queryKey: mobileChatsKey, exact: true })?.promise?.catch(() => undefined);
+    });
     if (signal.aborted) return;
-    const data = client.setQueryData<ChatPages>(mobileChatsKey, (current) => current && mergeChatPages(current, rows, syncedAt));
+    await finishPaging();
+    if (signal.aborted) return;
+    const data = client.setQueryData<ChatPages>(mobileChatsKey, (current) => current && mergeChatPages(current, rows, syncedAt, removed));
     if (!data) throw new Error("The chat list changed during synchronization.");
     for (const [id, thread] of rows) {
       const key = ["mobile", "chat", id];
@@ -145,8 +142,14 @@ export function startChatCatchup(client: QueryClient, saved: SavedChats, changes
     await persist(data);
   }
 
+  async function finishPaging() {
+    // Let an already requested inbox page finish before merging so it cannot overwrite the delta.
+    await client.getQueryCache().find({ queryKey: mobileChatsKey, exact: true })?.promise?.catch(() => undefined);
+  }
+
   let pending = false;
   let running = false;
+  let refresh: ReturnType<typeof setTimeout> | undefined;
   async function drain() {
     if (running || signal.aborted) return;
     running = true;
@@ -163,11 +166,19 @@ export function startChatCatchup(client: QueryClient, saved: SavedChats, changes
       if (pending && !signal.aborted) void drain();
     }
   }
-  const unsubscribe = changes.subscribe((change) => {
-    if (change.topic !== "ready" && !(change.topic === "safety" && !readPages())) return;
+  function catchUp() {
+    refresh = undefined;
     pending = true;
     void drain();
+  }
+  const unsubscribe = changes.subscribe((change) => {
+    if (change.topic === "ready" || (change.topic === "safety" && (!change.connected || !readPages()))) {
+      clearTimeout(refresh);
+      catchUp();
+    } else if ((change.topic === "thread" || change.topic === "bots") && refresh === undefined) {
+      refresh = setTimeout(catchUp, 250);
+    }
   });
-  signal.addEventListener("abort", unsubscribe, { once: true });
+  signal.addEventListener("abort", () => { clearTimeout(refresh); unsubscribe(); }, { once: true });
   void drain();
 }

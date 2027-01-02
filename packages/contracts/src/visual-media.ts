@@ -2,11 +2,11 @@ import { z } from "zod";
 
 const MiB = 1024 ** 2;
 export const VISUAL_MEDIA_LIMITS = {
-  image: 10 * MiB, video: 50 * MiB, audio: 25 * MiB,
+  image: 10 * MiB, video: 50 * MiB, audio: 25 * MiB, model: 50 * MiB,
   runBytes: 100 * MiB, runUrls: 12, timeoutMs: 15_000, redirects: 3,
 } as const;
 export const VISUAL_MEDIA_OPERATION_PREFIX = "visual-media:";
-export const VisualMediaKindSchema = z.enum(["image", "video", "audio"]);
+export const VisualMediaKindSchema = z.enum(["image", "video", "audio", "model"]);
 export type VisualMediaKind = z.infer<typeof VisualMediaKindSchema>;
 
 /** Validate the initial URL and every redirect independently of the network route. */

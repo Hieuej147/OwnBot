@@ -21,7 +21,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 
 from ..context import LEGACY_DESCRIPTIONS
-from ..core import RunContext
+from ..core import AgentSettings, RunContext
 from ..core.run_context import ResumeUnavailable
 from ..storage import ConversationStorage
 from ..storage.memory import InMemoryStorage
@@ -161,6 +161,13 @@ class LangGraphAdapter:
             name=name, graph=graph, emit_raw_events=False, emit_interrupt_outcome=True,
             enable_legacy_on_interrupt_event=False, subagent_visibility="attributed",
         )
+
+    def asgi_app(self, *, settings: AgentSettings, identity: dict[str, str], path: str = "/"):
+        """Serve this adapter and advertise the same host tool names it can accept."""
+        from ..http import create_app
+
+        return create_app(self, settings=settings, identity=identity, path=path,
+                          host_tools=sorted(self.allowed_host_tools))
 
     async def run(self, context: RunContext) -> AsyncGenerator[BaseEvent, None]:
         incoming = context.request

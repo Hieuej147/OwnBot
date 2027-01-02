@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { defaultProviderNativeToolMode, type ProviderId, type ProviderNativeToolMode } from "@ownbot/contracts";
+import { DEFAULT_PROVIDER_NATIVE_TOOL_MODE, type ProviderId, type ProviderNativeToolMode } from "@ownbot/contracts";
 import type { Db } from "../client.ts";
 import { providerNativeToolSettings } from "../schema.ts";
 
@@ -10,7 +10,7 @@ export async function listProviderNativeToolModes(db: Db): Promise<Partial<Recor
 
 export async function getProviderNativeToolMode(db: Db, provider: ProviderId): Promise<ProviderNativeToolMode> {
   const [row] = await db.select().from(providerNativeToolSettings).where(eq(providerNativeToolSettings.provider, provider));
-  return row?.mode ?? defaultProviderNativeToolMode(provider);
+  return row?.mode ?? DEFAULT_PROVIDER_NATIVE_TOOL_MODE;
 }
 
 export async function setProviderNativeToolMode(db: Db, provider: ProviderId, mode: ProviderNativeToolMode): Promise<void> {

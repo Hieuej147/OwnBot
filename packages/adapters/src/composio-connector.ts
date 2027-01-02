@@ -60,6 +60,8 @@ export class ComposioRequestError extends Error {
   constructor(
     readonly failure: ComposioFailure,
     readonly detail: ComposioFailureDetail = { errorName: "ComposioRequestError" },
+    /** Composio's own reply, for the bot that made the call only: never logged, never in a response. */
+    readonly answer?: string,
   ) {
     super(`composio request failed: ${failure}`);
     this.name = "ComposioRequestError";
@@ -67,6 +69,8 @@ export class ComposioRequestError extends Error {
 }
 
 const FAILURE_MESSAGE_MAX_CHARS = 200;
+/** How much of Composio's reply to a failed call the bot reads. */
+const ANSWER_MAX_CHARS = 8192;
 /** What a logged code, slug or error name may look like; anything else is text and stays out. */
 const IDENTIFIER = /^[A-Za-z0-9_.:\/@-]{1,80}$/;
 const API_KEY_SLUG_PREFIX = "APIKey_";
@@ -85,10 +89,10 @@ const textOf = (value: unknown): string | undefined =>
   typeof value === "string" && value !== "" ? value : typeof value === "number" ? String(value) : undefined;
 
 /**
- * Status, Composio's error code, slug and message, from the error or what it wraps: the HTTP client's
- * error carries the response's envelope as `details`, the SDK may wrap it as `cause`.
+ * Status, Composio's error code, slug and message as it sent them, from the error or what it wraps: the
+ * HTTP client's error carries the response's envelope as `details`, the SDK may wrap it as `cause`.
  */
-function failureDetail(error: unknown, apiKey: string): ComposioFailureDetail {
+function readFailure(error: unknown) {
   const chain: Array<Record<string, unknown>> = [];
   for (let current: unknown = error; chain.length < 4 && typeof current === "object" && current !== null; current = (current as { cause?: unknown }).cause) {
     chain.push(current as Record<string, unknown>);
@@ -110,23 +114,47 @@ function failureDetail(error: unknown, apiKey: string): ComposioFailureDetail {
       return undefined;
     }
   });
-  const status = first((entry) => (typeof entry.status === "number" ? entry.status : typeof entry.statusCode === "number" ? entry.statusCode : undefined));
+  const tag = (error as { _tag?: unknown } | null)?._tag;
+  return {
+    status: first((entry) => (typeof entry.status === "number" ? entry.status : typeof entry.statusCode === "number" ? entry.statusCode : undefined)),
+    code: textOf(envelope?.code) ?? first((entry) => (typeof entry.code === "string" ? entry.code : undefined)),
+    slug: textOf(envelope?.slug),
+    message: textOf(envelope?.message),
+    name: typeof tag === "string" ? tag : error instanceof Error ? error.name : typeof error,
+  };
+}
+
+/** What the server log may hold of a failure (see ComposioFailureDetail). */
+function failureDetail(failure: ReturnType<typeof readFailure>, apiKey: string): ComposioFailureDetail {
   // Identifiers only: a code or slug that is not one is left out rather than logged as text.
   const identifier = (value: string | undefined) => (value !== undefined && IDENTIFIER.test(value) ? value : undefined);
-  const code = identifier(textOf(envelope?.code) ?? first((entry) => (typeof entry.code === "string" ? entry.code : undefined)));
-  const slug = identifier(textOf(envelope?.slug));
+  const code = identifier(failure.code);
+  const slug = identifier(failure.slug);
   // Composio's free text may repeat a call's arguments or a user's tokens, so it is never logged; the
   // one exception is an API key error, whose text names the route or permission the key lacks.
-  const message = slug?.startsWith(API_KEY_SLUG_PREFIX) ? textOf(envelope?.message) : undefined;
-  const tag = (error as { _tag?: unknown } | null)?._tag;
-  const name = typeof tag === "string" ? tag : error instanceof Error ? error.name : typeof error;
+  const message = slug?.startsWith(API_KEY_SLUG_PREFIX) ? failure.message : undefined;
+  const status = failure.status;
   return {
-    errorName: identifier(name) ?? "Error",
+    errorName: identifier(failure.name) ?? "Error",
     ...(status !== undefined ? { status } : {}),
     ...(code !== undefined ? { code } : {}),
     ...(slug !== undefined ? { slug } : {}),
     ...(message !== undefined ? { message: scrubComposioText(message, apiKey) } : {}),
   };
+}
+
+/**
+ * Composio's reply as the bot may read it, e.g. "HTTP 413 Upstream_PayloadTooLarge (code 1613): <message>":
+ * its own words, so the bot can act on them (ask for less, fix an argument). Undefined when Composio sent
+ * no reply (a network failure). The key is redacted here; the caller redacts the account and cuts it.
+ */
+function composioAnswer(failure: ReturnType<typeof readFailure>, apiKey: string): string | undefined {
+  const { status, code, slug, message } = failure;
+  if (status === undefined && slug === undefined && message === undefined) return undefined;
+  const head = [status !== undefined ? `HTTP ${status}` : undefined, slug, code !== undefined ? `(code ${code})` : undefined]
+    .filter((part) => part !== undefined).join(" ");
+  const text = [head || undefined, message].filter((part) => part !== undefined).join(": ");
+  return apiKey ? text.replaceAll(apiKey, "[redacted]") : text;
 }
 
 /** One tool as Composio lists it. */
@@ -161,7 +189,7 @@ function failureOf(error: unknown): ComposioFailure {
 
 /**
  * Runs one SDK request; its error, which may repeat what was sent or received, never goes further:
- * only the fixed failure, and the scrubbed detail for the log.
+ * only the fixed failure, the scrubbed detail for the log, and Composio's own reply for the calling bot.
  */
 async function request<T>(signal: AbortSignal, timeoutMs: number, apiKey: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const deadline = AbortSignal.timeout(timeoutMs);
@@ -171,7 +199,8 @@ async function request<T>(signal: AbortSignal, timeoutMs: number, apiKey: string
     signal.throwIfAborted();
     if (error instanceof ComposioRequestError) throw error;
     if (deadline.aborted) throw new ComposioRequestError("timeout", { errorName: "TimeoutError" });
-    throw new ComposioRequestError(failureOf(error), failureDetail(error, apiKey));
+    const failure = readFailure(error);
+    throw new ComposioRequestError(failureOf(error), failureDetail(failure, apiKey), composioAnswer(failure, apiKey));
   }
 }
 
@@ -542,7 +571,11 @@ export function createComposioConnector(options: ComposioConnectorOptions): Conn
       } catch (error) {
         context.signal.throwIfAborted();
         options.onRequestFailed({ operation: "execute", connectionId: connection.id, toolkit: connection.toolkit, error });
-        return { ok: false, message: `composio call failed: ${error instanceof ComposioRequestError ? error.failure : "invalid_response"}` };
+        if (!(error instanceof ComposioRequestError)) return { ok: false, message: "composio call failed: invalid_response" };
+        // Composio's own reply is what the bot can act on; redacted whole before the cut, so no part is left at the edge.
+        const answer = error.answer === undefined ? undefined
+          : Array.from(redactFor(connection.connectedAccountId)(error.answer)).slice(0, ANSWER_MAX_CHARS).join("");
+        return { ok: false, message: `composio call failed: ${answer ?? error.failure}` };
       }
     },
   };

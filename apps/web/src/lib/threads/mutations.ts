@@ -4,6 +4,7 @@ import type { ThreadHistoryResponse } from "@ownbot/contracts";
 import { clearThreadContext, compactThreadContext, deleteThread, renameThread } from "../../api/threads";
 import { ApiError } from "../../api/client";
 import { applyThreadContextReset } from "./history";
+import { botChatsForThread, refreshChatList } from "./chat-list-sync";
 
 export function useClearThreadContext() {
   const client = useQueryClient();
@@ -38,7 +39,8 @@ export function useRenameChat() {
     mutationFn: ({ id, title }: { id: string; title: string }) => renameThread(id, title),
     onSuccess: (thread) => {
       queryClient.setQueryData(queryKeys.chat(thread.id), thread);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chatList });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.botChats(thread.botId) });
+      void refreshChatList(queryClient);
     },
   });
 }
@@ -49,8 +51,10 @@ export function useDeleteChat() {
   return useMutation({
     mutationFn: (id: string) => deleteThread(id),
     onSuccess: (_result, id) => {
+      const botChats = botChatsForThread(queryClient, id);
       queryClient.removeQueries({ queryKey: queryKeys.chat(id) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chatList });
+      void queryClient.invalidateQueries({ queryKey: botChats });
+      void refreshChatList(queryClient);
       void queryClient.invalidateQueries({ queryKey: queryKeys.bots });
     },
   });

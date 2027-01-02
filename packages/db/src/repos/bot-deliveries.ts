@@ -2,8 +2,8 @@ import { lockActorAccess } from "./actor-access.ts";
 import { and, desc, eq, getTableColumns, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { Attachment } from "@ownbot/contracts";
 import { backgroundJobKey, BOT_MESSAGE_MAX_CHARACTERS, BOT_MESSAGE_QUOTE_MAX_CHARACTERS, DEFAULT_BUSY_MESSAGE_MODE, QueueBotMessageSchema, RunLeaseSchema, SEND_BOT_MESSAGE_TOOL, type BotDeliveryReceipt, type BotMailboxEntry, type BotMailboxProgress, type BotMessageOrigin, type BotMessageView, type JobReceipt, type QueueBotMessage, type RunLease } from "@ownbot/contracts";
-import type { Db, DbTransaction } from "../client.ts";
-import { botAccessCondition, publishBotChanges } from "./host-access.ts";
+import { publishChanges, type Db, type DbTransaction } from "../client.ts";
+import { botAccessCondition } from "./host-access.ts";
 import { botDeliveries, botInboxes, bots, channelTasks, externalEffects, runs, threads, type Bot, type Run, type Thread } from "../schema.ts";
 import { readRunResultText, TERMINAL_RUN_STATUSES } from "./run-result.ts";
 import { deferBackgroundJob, deferBusyBackgroundJob, isCurrentBackgroundJob, lockCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
@@ -174,8 +174,9 @@ async function publishDeliveryThreadChanges(tx: DbTransaction, deliveries: reado
   await publishThreadChanges(tx, deliveries.flatMap(({ sourceThreadId, recipientThreadId }) => [sourceThreadId, recipientThreadId]));
 }
 
-async function publishDeliveryChanges(tx: DbTransaction, deliveries: readonly Pick<Delivery, "senderBotId" | "recipientBotId" | keyof typeof deliveryThreads>[]) {
-  await publishBotChanges(tx, deliveries.flatMap(({ senderBotId, recipientBotId }) => [senderBotId, recipientBotId]));
+/** Bot-to-bot work is part of only its owner's bot list, so the rest of a shared bot's audience is not told. */
+async function publishDeliveryChanges(tx: DbTransaction, deliveries: readonly Pick<Delivery, "userId" | keyof typeof deliveryThreads>[]) {
+  await publishChanges(tx, [{ userIds: deliveries.map(({ userId }) => userId), change: { topic: "bots" } }]);
   await publishDeliveryThreadChanges(tx, deliveries);
 }
 
@@ -467,7 +468,7 @@ export async function interruptBotWork(db: Db, input: {
     const run = working[0]?.run;
     const turn = run ? working.filter((row) => row.run.threadId === run.threadId && row.run.id === run.id).map((row) => row.delivery) : [];
     if (run && !turn.every((delivery) => delivery.senderBotId === input.callerBotId)) {
-      if (cancelledMessages) await publishBotChanges(tx, [input.callerBotId, targetBotId]);
+      if (cancelledMessages) await publishChanges(tx, [{ userIds: [input.userId], change: { topic: "bots" } }]);
       await publishDeliveryThreadChanges(tx, cancelled);
       return {
         status: "refused", reason: turn.some((delivery) => delivery.senderBotId === input.callerBotId) ? "shared_work" : "other_work",
@@ -496,7 +497,7 @@ export async function interruptBotWork(db: Db, input: {
         if (notice) cancelled.push(notice);
       }
     }
-    if (run || cancelledMessages) await publishBotChanges(tx, [input.callerBotId, targetBotId]);
+    if (run || cancelledMessages) await publishChanges(tx, [{ userIds: [input.userId], change: { topic: "bots" } }]);
     await publishDeliveryThreadChanges(tx, cancelled);
     return {
       status: "done", interruptedRunId: run?.id ?? null, cancelledMessages,
@@ -537,7 +538,7 @@ export async function admitSteeredDelivery(db: Db, scope: { userId: string; thre
     const [delivery] = await tx.update(botDeliveries).set({ status: "admitted", recipientRunId: scope.runId, recipientMessageId: scope.messageId }).where(and(
       eq(botDeliveries.userId, scope.userId), eq(botDeliveries.id, scope.deliveryId), eq(botDeliveries.recipientThreadId, scope.threadId),
       eq(botDeliveries.status, "queued"), isNull(botDeliveries.attachments),
-    )).returning({ ...deliveryThreads, senderBotId: botDeliveries.senderBotId, recipientBotId: botDeliveries.recipientBotId });
+    )).returning({ ...deliveryThreads, userId: botDeliveries.userId });
     if (delivery) await publishDeliveryChanges(tx, [delivery]);
     return delivery !== undefined;
   });

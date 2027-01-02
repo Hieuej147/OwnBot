@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
@@ -10,13 +10,15 @@ import { installBotTemplate } from "../lib/bots/templates";
 import type { AppearancePatch } from "../lib/avatar/avatar";
 import type { AvatarMotionId } from "../lib/avatar/avatar-motion";
 import { botsWithNewMessages } from "../lib/bots/bot-activity";
+import { useRecentBotActivity } from "../lib/bots/recent-activity";
 import { useBotMotion } from "../lib/bots/use-bot-motion";
-import { ChangeFeedReady } from "../lib/use-change-events";
+import { useFeedQueryOptions } from "../lib/feed-query";
 import type { RunActivity } from "../lib/chat/use-run-activity";
 import { useNow } from "../hooks/use-now";
 import { useSidebarDrawer } from "../hooks/use-sidebar-drawer";
 import { useShellNavigation } from "./use-shell-navigation";
 import { adminPath, botChatPath, chatPath, groupPath, paths, settingsPath } from "./routes";
+import { refreshChatList } from "../lib/threads/chat-list-sync";
 
 /** What every page inside the app frame (chat, bots) shares with it. */
 export interface AppFrame {
@@ -24,9 +26,11 @@ export interface AppFrame {
   bots: Bot[] | undefined;
   now: number;
   motionFor: (bot: Pick<Bot, "id" | "lastActivityAt" | "pendingApprovals" | "activity">, now: number) => AvatarMotionId;
-  onRunActivity: (botId: string, activity: RunActivity) => void;
+  /** The motion of one chat of a bot: its own run, or Idle. */
+  chatMotionFor: (bot: Pick<Bot, "id" | "activity">, threadId: string) => AvatarMotionId;
+  onRunActivity: (botId: string, activity: RunActivity | null) => void;
   onApprovalAnswered: (botId: string) => void;
-  onRunCompleted: (botId: string) => void;
+  onRunCompleted: (botId: string, threadId: string | undefined) => void;
   /** Opens the chat list; given on mobile, where the list is a drawer. */
   openSidebar: (() => void) | undefined;
   /** The bot whose chat is open, so its avatar does not wiggle for its own messages. */
@@ -46,19 +50,17 @@ export interface AppFrame {
 /** The frame's state: the bot list, the sidebar, avatars in motion and the New bot dialog. */
 export function useAppFrameController() {
   const queryClient = useQueryClient();
-  const liveChanges = useContext(ChangeFeedReady);
   const bots = useQuery({
     queryKey: queryKeys.bots,
     queryFn: listBots,
-    refetchInterval: liveChanges ? 5 * 60_000 : 30_000,
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+    ...useFeedQueryOptions(),
   });
   const me = useQuery({ queryKey: queryKeys.me, queryFn: getMe, staleTime: Infinity });
   const { isMobile, drawerOpen, setDrawerOpen } = useSidebarDrawer();
   const { navigate, state: url } = useShellNavigation();
   const [newBotOpen, setNewBotOpen] = useState(false);
-  const { onRunActivity, onApprovalAnswered, onRunCompleted, onBotCreated, wigglingBotIds, wiggle, motionFor } = useBotMotion(bots.data);
+  const roster = useRecentBotActivity(bots.data, bots.dataUpdatedAt);
+  const { onRunActivity, onApprovalAnswered, onRunCompleted, onBotCreated, wiggle, motionFor, chatMotionFor } = useBotMotion(roster);
   const now = useNow();
   const openBotIdRef = useRef<string | null>(null);
   const [openBotId, setOpenBotIdState] = useState<string | null>(null);
@@ -74,14 +76,16 @@ export function useAppFrameController() {
   }, [bots.data, wiggle]);
 
   const invalidateChats = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.chatList });
+    void refreshChatList(queryClient);
+    const botId = openBotIdRef.current;
+    if (botId) void queryClient.invalidateQueries({ queryKey: queryKeys.botChats(botId) }, { cancelRefetch: false });
     void queryClient.invalidateQueries({ queryKey: queryKeys.bots });
   }, [queryClient]);
 
   function openCreatedBot(created: Awaited<ReturnType<typeof createBot>>) {
     queryClient.setQueryData<Bot[]>(queryKeys.bots, (current) => [
       ...(current ?? []),
-      { ...created, lastActivityAt: null, lastMessagePreview: null, pendingApprovals: 0, unreadChats: 0, activity: { running: null, lastFailure: null } },
+      { ...created, lastActivityAt: null, lastMessagePreview: null, pendingApprovals: 0, unreadChats: 0, activity: { running: null, lastFailure: null, chats: [] } },
     ]);
     void queryClient.invalidateQueries({ queryKey: queryKeys.bots });
     onBotCreated(created.id);
@@ -130,7 +134,7 @@ export function useAppFrameController() {
   const go = (to: string) => { setDrawerOpen(false); void navigate(to); };
 
   const frame: AppFrame = {
-    bots: bots.data, now, motionFor, onRunActivity, onApprovalAnswered, onRunCompleted,
+    bots: roster, now, motionFor, chatMotionFor, onRunActivity, onApprovalAnswered, onRunCompleted,
     openSidebar: isMobile ? () => setDrawerOpen(true) : undefined,
     setOpenBotId, invalidateChats, saveBot, changeBotAppearance,
     openNewBot: () => { setDrawerOpen(false); setNewBotOpen(true); },
@@ -139,9 +143,9 @@ export function useAppFrameController() {
     openProviderSettings: () => { setNewBotOpen(false); go(settingsPath("providers")); },
   };
   return {
-    frame, botList: bots, me: me.data, isMobile, drawerOpen, setDrawerOpen, newBotOpen, setNewBotOpen,
+    frame, botList: { ...bots, data: roster }, me: me.data, isMobile, drawerOpen, setDrawerOpen, newBotOpen, setNewBotOpen,
     isChat: Boolean(url.chat),
-    wigglingBotIds, activeBotId: url.chat ? openBotId : null, activeChannelId: url.groups?.kind === "group" ? url.groups.channelId : undefined,
+    activeBotId: url.chat ? openBotId : null, activeChannelId: url.groups?.kind === "group" ? url.groups.channelId : undefined,
     pages: {
       home: paths.root,
       bots: paths.bots,

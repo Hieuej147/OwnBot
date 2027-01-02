@@ -224,6 +224,8 @@ Every OwnBot tool execution goes through `govern()`. An adapter can execute a ho
 | Execute | For allowed calls, issue a permit. Use the effect ledger where applicable before performing the action. |
 | Resume or finish | Persist results, pending approval, handoff, or failure. Check the current policy on replay. |
 
+Chat and history keep the first 64 KiB of a tool result. A provider session receives the whole result, up to the agent relay limit. A remote agent receives the stored copy. When the copy an agent receives is shortened, OwnBot keeps the full masked text in memory for the run, up to 64 MiB per result and 128 MiB per run. A notice at the start of the shortened copy names an ID. The agent reads the rest in pages with `read_tool_result`. The kept text is gone when the run execution ends.
+
 When a provider reports a retry, chat shows **Reconnecting to the provider…**, with an attempt number when available, until the next text, reasoning, tool, or terminal event.
 Retry notices reset the idle timer. The [total run limit](configuration.md#set-run-and-routine-limits) still applies. Terminal failures use fixed `RUN_ERROR` messages,
 including separate messages for a busy computer, a lost computer connection, and an unreachable or interrupted external agent.
@@ -266,7 +268,7 @@ To [share the desktop between conversations](computers.md#work-in-the-browser-sh
 | Boundary | Enforcement |
 | --- | --- |
 | Computer outside the model gateway profile with Web access off | Internal bridge and egress proxy. Allow provider destinations and the intersection of operator and bot allowlists for additional hosts. |
-| Computer on the model gateway profile | Internal bridge. The CLI reaches the host gateway through the authenticated worker stdio channel. For an owner bot with Web access on or a non-empty effective allowlist, only the validating proxy uses a firewalled routed bridge. |
+| Computer on the model gateway profile | Internal bridge. The CLI reaches the host gateway through the authenticated worker stdio channel. The validating proxy uses a firewalled routed bridge for Web access or a non-empty effective allowlist. The proxy denies direct requests to provider model and sign-in hosts. |
 | Owner computer outside the model gateway profile with Web access on | Routed bridge and host firewall. The supervisor verifies the host boundary before starting. |
 | Member computer with Web access on | Internal bridge to a public HTTP/HTTPS proxy. The supervisor verifies the host firewall on the proxy’s outbound bridge. The host owner grants permission and can revoke the running generation. |
 | Remote agent | Guarded HTTP with per-endpoint validation, public HTTPS by default, and explicit private origin opt-in. |

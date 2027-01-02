@@ -50,7 +50,7 @@ export function createSurfaceForm() {
     async submit(input: A2uiComposition, version: Model, componentId: string, actionId: string,
       newKey: () => string, send: (request: A2uiActionRequest) => Promise<void>, onPending: () => void, shownValues = edits) {
       if (pending || version !== model || version.preview) return;
-      const fields = a2uiActionBindings(input, componentId).filter(({ path }) => shownValues.has(path));
+      const fields = a2uiActionBindings(input, componentId, actionId).filter(({ path }) => shownValues.has(path));
       const values = Object.fromEntries(fields.map(({ key, path }) => [key, shownValues.get(path)]));
       const body = { componentId, actionId, revision: version.revision, values };
       const payload = JSON.stringify(body);

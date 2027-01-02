@@ -268,13 +268,18 @@ export function createApp(deps: AppDeps): Hono {
   const requireHomeSignIn = env.sandbox.provider === "kubernetes" ? KubernetesSandboxProvider.requireInAppCliSignIn : undefined;
   // Shared by every API replica; each use adds its own domain label before signing.
   const providerSigningKey = secretsKey ?? env.sandbox.supervisorToken ?? crypto.randomUUID();
+  const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
+    url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
+    account: { db: deps.db, ownerId: async () => (await getHostOwnerId(deps.db)) ?? (auth.mode === "single_user" ? DEV_USER_ID : undefined) },
+  } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit), requireHomeSignIn);
   const personalProviders = createPersonalProviders({
     db: deps.db, signingKey: providerSigningKey,
     executor: deps.personalProviderExecutor ?? createPersonalProviderExecutor(env.sandbox.provider === "docker" ? {
       url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
     } : undefined, requireHomeSignIn),
     kubernetesSignIn: requireHomeSignIn,
-    ownerCatalog: deps.ownerProviderCatalog ?? listModelGatewayCatalog,
+    ownerCatalog: deps.ownerProviderCatalog ?? ((provider, mode) =>
+      provider === "claude" && mode !== "shared" ? providerSettings.models(provider) : listModelGatewayCatalog(provider, mode)),
   });
   const gatewaySignIn = createPersonalGatewaySignIn(undefined, providerSigningKey);
   app.get("/api/me/providers", async (c) => {
@@ -311,10 +316,6 @@ export function createApp(deps: AppDeps): Hono {
     return c.json(WorkspaceProvidersSchema.parse({ providers }));
   });
   app.route("/api/me/providers", personalProviderRoutes(personalProviders, gatewaySignIn));
-  const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
-    url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
-    account: { db: deps.db, ownerId: async () => (await getHostOwnerId(deps.db)) ?? (auth.mode === "single_user" ? DEV_USER_ID : undefined) },
-  } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit), requireHomeSignIn);
   app.route("/api/provider-settings", providerSettingsRoutes(providerSettings, providerNativeToolPreferences(deps.db)));
   const templates = createBotTemplateService({ db: deps.db, readyProviders: deps.readyTemplateProviders ?? (async () => {
     try {

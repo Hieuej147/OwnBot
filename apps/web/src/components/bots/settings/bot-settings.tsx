@@ -1,3 +1,4 @@
+import { useOwnerModelLabel } from "../../../lib/providers/queries";
 import { useState, type ReactNode } from "react";
 import {
   IconArrowLeft,
@@ -134,6 +135,7 @@ function SettingsPanelBody(props: Props) {
   const leave = useLeaveGuard();
   const { bot, motion, onSection, onClose, onAppearanceChange } = props;
   const member = props.member ?? false;
+  const ownerModel = useOwnerModelLabel(bot.runtime.kind === "cli" ? bot.runtime.provider : null, bot.memberPrivate === true, member);
   const available = (id: BotSection) => (!member || id !== "messaging") &&
     (bot.runtime.kind !== "agui_remote" || (id !== "instructions" && id !== "sandbox" && id !== "computer"));
   const section = props.section && available(props.section) ? props.section : null;
@@ -142,7 +144,7 @@ function SettingsPanelBody(props: Props) {
     const runtimeSummary =
       bot.runtime.kind === "agui_remote"
         ? "External AG-UI agent"
-        : `${bot.runtime.provider ? PROVIDER_NAMES[bot.runtime.provider] : "Choose a provider"} · ${bot.modelId ?? "Default model"}`;
+        : `${bot.runtime.provider ? PROVIDER_NAMES[bot.runtime.provider] : "Choose a provider"} · ${ownerModel.label === undefined ? bot.modelId ?? "Default model" : `Model chosen by the host owner: ${ownerModel.label}`}`;
 
     return (
       <div className="flex flex-col gap-5">

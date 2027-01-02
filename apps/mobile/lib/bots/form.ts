@@ -1,4 +1,5 @@
-import { PROVIDER_NAMES, REMOTE_AGENT_DEFAULT_SECRET_HEADER, type BotRecord, type ProviderId, type UpdateBotBody } from "@ownbot/contracts";
+import { remoteAgentProfile } from "@ownbot/client-core";
+import { PROVIDER_NAMES, REMOTE_AGENT_DEFAULT_SECRET_HEADER, type BotRecord, type ProviderId, type RemoteAgentIdentity, type UpdateBotBody } from "@ownbot/contracts";
 import { HostResponseError } from "../api/json";
 
 export function botProviderOptions(offered: readonly ProviderId[], current: ProviderId | null, workspaceCatalogLoaded: boolean) {
@@ -39,6 +40,21 @@ function origin(url: string) {
 export function keepsKey(saved: BotForm, form: BotForm) {
   return form.secretId !== null && form.secretId === saved.secretId && origin(form.endpointUrl) !== undefined
     && origin(form.endpointUrl) === origin(saved.endpointUrl);
+}
+
+/** A passing connection test, with the address, key header and key it ran with. */
+export interface AgentTest {
+  endpointUrl: string; secretHeader: string; keyText: string; identity: RemoteAgentIdentity | undefined;
+}
+
+/**
+ * A new external agent names itself: the form to create it with, once a test of the address and
+ * key in the form now has passed. Text typed for a provider bot is not sent.
+ */
+export function testedAgentForm(form: BotForm, keyText: string, test: AgentTest | undefined): BotForm | undefined {
+  if (!test || test.endpointUrl !== form.endpointUrl.trim() || test.secretHeader !== form.secretHeader || test.keyText !== keyText) return undefined;
+  const { name, description } = remoteAgentProfile(test.endpointUrl, test.identity);
+  return { ...form, name, description, title: "", instructions: "", modelId: "" };
 }
 
 export function botBody(form: BotForm) {

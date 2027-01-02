@@ -13,7 +13,7 @@ from langsmith.utils import tracing_is_enabled
 from openai import APIError
 import pytest
 
-from ownbot_agent_kit import AgentSettings
+from ownbot_agent_kit import CHAT_HOST_TOOLS, AgentSettings, WireProfile
 from ownbot_agent_kit.storage.memory import InMemoryStorage
 from research_agent.config import ResearchSettings
 from research_agent.search import SearchResponse, SearchResult
@@ -249,6 +249,60 @@ async def test_mixed_host_and_task_continuation_keeps_turn_budget():
         ])
     assert_finished(second, "Host replied.")
     assert not any(event["type"] == "SUBAGENT_STARTED" for event in second)
+
+
+@pytest.mark.parametrize("profile", [WireProfile.OWNBOT, WireProfile.AG_UI_1_0])
+async def test_html_render_is_offered_directly_and_the_model_receives_the_host_receipt(profile):
+    render = {"name": "html_render", "description": "Render an HTML page",
+              "parameters": {"type": "object", "properties": {"html": {"type": "string"}}}}
+    html = call("html_render", "render-page", title="Report", summary="Sample report", html="<h1>Report</h1>")
+
+    async def leader(messages, tools):
+        assert "html_render" in tools
+        if not isinstance(messages[-1], ToolMessage):
+            return calls(html)
+        assert messages[-1].tool_call_id == "render-page"
+        assert messages[-1].status == "success"
+        assert json.loads(messages[-1].text)["status"] == "shown"
+        return AIMessage(content="Report is ready.")
+
+    async with client(leader, settings=AgentSettings(token=TOKEN, profile=profile)) as agent:
+        identity = (await agent.get("/info")).json()
+        assert "html_render" in identity["custom"]["ownbot"]["hostTools"]
+        first = await post(agent, tools=[render])
+        assert_finished(first)
+        assert any(event["type"] == "TOOL_CALL_END" and event["toolCallId"] == "render-page" for event in first)
+        if profile == WireProfile.AG_UI_1_0:
+            assert first[-1]["outcome"]["pendingToolCallIds"] == ["render-page"]
+        assert "render-page" not in outputs(first)
+        second = await post(agent, run="continue", tools=[render], messages=[
+            USER, wire_call(html), wire_result("render-page", '{"status":"shown"}'),
+        ])
+    assert_finished(second, "Report is ready.")
+
+
+async def test_every_chat_host_tool_is_handed_back_to_ownbot_with_its_original_id():
+    names = sorted(CHAT_HOST_TOOLS)
+    prototypes = [{"name": name, "description": "Host test tool", "parameters": {"type": "object"}} for name in names]
+    requests = [call(name, f"host-{index}") for index, name in enumerate(names)]
+
+    async def leader(messages, tools):
+        assert CHAT_HOST_TOOLS.issubset(tools)
+        receipts = [message for message in messages if isinstance(message, ToolMessage)]
+        if not receipts:
+            return calls(*requests)
+        assert [message.tool_call_id for message in receipts] == [item["id"] for item in requests]
+        return AIMessage(content="The host answered every tool.")
+
+    async with client(leader) as agent:
+        first = await post(agent, tools=prototypes)
+        assert_finished(first)
+        assert {event["toolCallName"] for event in first if event["type"] == "TOOL_CALL_START"} == set(names)
+        assert outputs(first) == {}
+        second = await post(agent, run="continue", tools=prototypes, messages=[
+            USER, wire_call(*requests), *(wire_result(item["id"], "Fixture receipt") for item in requests),
+        ])
+    assert_finished(second, "The host answered every tool.")
 
 
 @pytest.mark.parametrize("approved", [True, False])

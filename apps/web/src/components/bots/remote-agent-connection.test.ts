@@ -88,23 +88,113 @@ test("Test shows the event names on success and fixed words on failure", async (
   expect(text(mounted.container)).toContain("The agent refused the request.");
 });
 
-test("a remote connection fills empty create fields and preserves the person's edits", async () => {
-  mounted = await mount(createElement(BotEditor, { bot: null, onSave: vi.fn() }));
+
+const labels = (container: HTMLElement) => [...container.querySelectorAll("label, summary")].map((node) => node.textContent?.trim());
+async function newExternalAgent(save = vi.fn(async () => {})) {
+  mounted = await mount(createElement(BotEditor, { bot: null, onSave: save }));
   await click(mounted.container.querySelector<HTMLInputElement>('input[value="agui_remote"]')!);
-  expect(text(mounted.container)).not.toContain("Instructions (system prompt)");
-  const name = field<HTMLInputElement>(mounted.container, "Name");
-  const description = field<HTMLTextAreaElement>(mounted.container, "What should this bot help with?");
-  await type(field(mounted.container, "Agent endpoint URL"), "https://agent.example/");
-  let finish!: (result: { ok: boolean; events: string[]; identity: { name: string; description: string } }) => void;
-  remote.testRemoteAgent.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-  await click(button(mounted.container, "Test"));
-  await type(name, "My ledger");
-  await settled(() => finish({ ok: true, events: ["RUN_STARTED"], identity: { name: "Agent", description: "Tracks expenses." } }));
-  expect(name.value).toBe("My ledger");
-  expect(description.value).toBe("Tracks expenses.");
-  await settled(() => {
-    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(description, "Team expenses only.");
-    description.dispatchEvent(new window.Event("input", { bubbles: true }));
+  return { container: mounted.container, save };
+}
+
+test("a new external agent asks only for its address, key and skills", async () => {
+  const { container } = await newExternalAgent();
+  expect(labels(container)).toEqual(expect.arrayContaining(["Agent endpoint URL", "Key header", "Key", "Skills"]));
+  for (const hidden of ["Name", "Title", "What should this bot help with?", "Instructions (system prompt)", "Model", "Thinking level", "Effort", "Advanced", "Show reasoning"]) {
+    expect(labels(container), hidden).not.toContain(hidden);
+  }
+  // The runtime choice stays in reach to go back to a provider CLI.
+  expect(container.querySelector<HTMLInputElement>('input[value="cli"]')).not.toBeNull();
+  await type(field(container, "Agent endpoint URL"), "https://agent.example/");
+  expect(button(container, "Create bot").disabled).toBe(true);
+  expect(text(container)).toContain("Test the connection to read the agent's name.");
+});
+
+test("a passing test previews the agent's identity and creates the bot with it", async () => {
+  const { container, save } = await newExternalAgent();
+  await type(field(container, "Agent endpoint URL"), "https://agent.example/");
+  remote.testRemoteAgent.mockResolvedValueOnce({ ok: true, events: ["RUN_STARTED"], identity: { name: "Ledger Agent", description: "Tracks expenses.", version: "1.0" } });
+  await click(button(container, "Test"));
+  await settled(() => {});
+  const preview = container.querySelector('[aria-label="Agent identity"]')!;
+  expect(preview.textContent).toContain("Ledger Agent");
+  expect(preview.textContent).toContain("Tracks expenses.");
+  expect(button(container, "Create bot").disabled).toBe(false);
+  await submit(container);
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    name: "Ledger Agent", description: "Tracks expenses.", instructions: "", modelId: null, thinkingLevel: null,
+    runtime: { kind: "agui_remote", endpointUrl: "https://agent.example/" },
+  }));
+});
+
+test("a failed create deletes the key it stored, so a retry stores one key and keeps the form", async () => {
+  const save = vi.fn(async () => {}).mockRejectedValueOnce(new Error("The host is busy."));
+  const { container } = await newExternalAgent(save);
+  await type(field(container, "Agent endpoint URL"), "https://agent.example/");
+  await type(field(container, "Key"), "Bearer typed_key_0123456789");
+  remote.testRemoteAgent.mockResolvedValueOnce({ ok: true, events: ["RUN_STARTED"], identity: { name: "Ledger Agent" } });
+  await click(button(container, "Test"));
+  await settled(() => {});
+  await submit(container);
+  await settled(() => {});
+  expect(text(container)).toContain("The host is busy.");
+  expect(remote.deleteSecret).toHaveBeenCalledWith(NEW_SECRET);
+  expect(field<HTMLInputElement>(container, "Key").value).toBe("Bearer typed_key_0123456789");
+  expect(button(container, "Create bot").disabled).toBe(false);
+  await submit(container);
+  await settled(() => {});
+  expect(remote.createSecret).toHaveBeenCalledTimes(2);
+  expect(remote.deleteSecret).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
+    runtime: { kind: "agui_remote", endpointUrl: "https://agent.example/", secretId: NEW_SECRET, secretHeader: "Authorization" },
+  }));
+});
+
+test("an agent without a name gets one from its host and can be renamed later", async () => {
+  const { container, save } = await newExternalAgent();
+  await type(field(container, "Agent endpoint URL"), "https://agent.example/v1/");
+  remote.testRemoteAgent.mockResolvedValueOnce({ ok: true, events: ["RUN_STARTED"] });
+  await click(button(container, "Test"));
+  await settled(() => {});
+  const preview = container.querySelector('[aria-label="Agent identity"]')!;
+  expect(preview.textContent).toContain("Agent at agent.example");
+  expect(preview.textContent).toContain("The agent did not report a name. You can rename it later in the bot settings.");
+  await submit(container);
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: "Agent at agent.example", description: "" }));
+});
+
+test("changing the address or key after a test needs a new test before creating", async () => {
+  const { container, save } = await newExternalAgent();
+  await type(field(container, "Agent endpoint URL"), "https://agent.example/");
+  await type(field(container, "Key"), "Bearer typed_key_0123456789");
+  remote.testRemoteAgent.mockResolvedValue({ ok: true, events: ["RUN_STARTED"], identity: { name: "Ledger Agent" } });
+  await click(button(container, "Test"));
+  await settled(() => {});
+  expect(remote.testRemoteAgent).toHaveBeenLastCalledWith({
+    endpointUrl: "https://agent.example/", credential: { header: "Authorization", value: "Bearer typed_key_0123456789" },
   });
-  expect(description.value).toBe("Team expenses only.");
+  await type(field(container, "Key"), "Bearer other_key_0123456789");
+  expect(button(container, "Create bot").disabled).toBe(true);
+  expect(container.querySelector('[aria-label="Agent identity"]')).toBeNull();
+  await submit(container);
+  expect(save).not.toHaveBeenCalled();
+  await click(button(container, "Test"));
+  await settled(() => {});
+  await type(field(container, "Agent endpoint URL"), "https://other.example/");
+  expect(button(container, "Create bot").disabled).toBe(true);
+  await type(field(container, "Agent endpoint URL"), "https://agent.example/");
+  expect(button(container, "Create bot").disabled).toBe(false);
+  await submit(container);
+  expect(remote.createSecret).toHaveBeenCalledWith({ name: expect.stringMatching(/^Remote agent Ledger Agent /), value: "Bearer other_key_0123456789" });
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: "Ledger Agent",
+    runtime: { kind: "agui_remote", endpointUrl: "https://agent.example/", secretId: NEW_SECRET, secretHeader: "Authorization" } }));
+});
+
+test("a failed test shows no identity and keeps Create off", async () => {
+  const { container } = await newExternalAgent();
+  await type(field(container, "Agent endpoint URL"), "https://agent.example/");
+  remote.testRemoteAgent.mockResolvedValueOnce({ ok: false, reason: "not_agui" });
+  await click(button(container, "Test"));
+  await settled(() => {});
+  expect(container.querySelector('[aria-label="Agent identity"]')).toBeNull();
+  expect(button(container, "Create bot").disabled).toBe(true);
 });

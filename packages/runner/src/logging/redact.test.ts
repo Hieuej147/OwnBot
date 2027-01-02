@@ -82,6 +82,32 @@ describe("redactText", () => {
     expect(redactText(text)).toBe(expected);
   });
 
+  test.each([
+    ["an Authorization header with another scheme", "Authorization: Token SENTINELAUTH", `Authorization: ${REDACTED}`],
+    ["a proxy authorization with a custom scheme", "proxy-authorization=Bot SENTINELAUTH", `proxy-authorization=${REDACTED}`],
+    ["a PEM private key", "key -----BEGIN PRIVATE KEY-----\nMIIESENTINELPEM\n-----END PRIVATE KEY----- done", `key ${REDACTED} done`],
+    ["an OpenSSH private key cut before its end", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlSENTINELPEM", REDACTED],
+    ["a Google OAuth access token", "using ya29.a0SENTINELGOOGLE0123456789", `using ${REDACTED}`],
+    ["a GitLab token", "glpat-SENTINELGITLAB01234567", REDACTED],
+    ["a GitHub fine-grained token", "pat github_pat_11SENTINEL0_abcdefghijklmnopqrstuvwxyz", `pat ${REDACTED}`],
+    ["a Slack app token", "xapp-1-SENTINELSLACK-0123", REDACTED],
+    ["a Slack legacy token", "xoxa-2-SENTINELSLACK-0123", REDACTED],
+    ["a Hugging Face token", "hf_SENTINELHUGGINGFACE0123456789abcd", REDACTED],
+  ])("drops more credential shapes: %s", (_name, text, expected) => {
+    expect(redactText(text)).toBe(expected);
+  });
+
+  test("keeps token counts and tokenizer names a provider error reports", () => {
+    for (const text of [
+      "400 max_tokens: 200000 > 64000, which is the maximum allowed",
+      "usage input_tokens=1234 output_tokens=56 cache_read_input_tokens: 7",
+      "tokens: 512",
+      "tokenizer: cl100k_base",
+    ]) {
+      expect(redactText(text)).toBe(text);
+    }
+  });
+
   test("keeps SQL, enum-ish reasons and call frames", () => {
     for (const text of [
       "Failed query: select $1::uuid",

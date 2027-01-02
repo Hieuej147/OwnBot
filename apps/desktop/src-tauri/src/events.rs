@@ -88,12 +88,14 @@ struct RunError {
 #[derive(Deserialize)]
 #[serde(tag = "topic", rename_all = "kebab-case")]
 enum Change {
-    Thread {
-        id: String,
-    },
+    Thread { id: String },
     Tasks,
-    #[serde(other)]
-    Other,
+}
+
+impl Change {
+    fn parse(data: &str) -> Option<Self> {
+        serde_json::from_str(data).ok()
+    }
 }
 
 struct Feed<'a> {
@@ -322,7 +324,9 @@ async fn connected(feed: &mut Feed<'_>, healthy: &mut bool) -> Result<(), Error>
             let refresh = match event.as_str() {
                 "ready" => feed.refresh(None).await,
                 "changed" => {
-                    let change = serde_json::from_str::<Change>(&data).unwrap_or(Change::Other);
+                    let Some(change) = Change::parse(&data) else {
+                        continue;
+                    };
                     feed.refresh(Some(change)).await
                 }
                 // A routine notification can be reconciled after the run's change hint.
@@ -377,6 +381,22 @@ pub(crate) async fn run(app: &AppHandle, origin: &Url, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_only_changes_that_refresh_desktop_notifications() {
+        assert!(matches!(
+            Change::parse(r#"{"topic":"thread","id":"chat-id"}"#),
+            Some(Change::Thread { id }) if id == "chat-id"
+        ));
+        assert!(matches!(
+            Change::parse(r#"{"topic":"tasks"}"#),
+            Some(Change::Tasks)
+        ));
+        for topic in ["invitations", "vault-requests", "user-computers", "unknown"] {
+            assert!(Change::parse(&format!(r#"{{"topic":"{topic}"}}"#)).is_none());
+        }
+        assert!(Change::parse("not JSON").is_none());
+    }
 
     #[test]
     fn full_jitter_stays_within_exponential_caps() {

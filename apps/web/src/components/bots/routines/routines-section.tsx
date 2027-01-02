@@ -13,6 +13,7 @@ import { fireStatus, routinePauseText, routineSummary, runOutcome } from "@ownbo
 import { routineError } from "../../../lib/routines/routine-error";
 import { useDraftState, useLeaveGuard } from "../../account/draft-guard";
 import { useBotWaits } from "../../../lib/routines/waits";
+import { routineThreadsKey } from "../../../lib/threads/chat-list-sync";
 
 interface RoutineProps {
   bot: Pick<BotRecord, "id" | "runtime">;
@@ -55,9 +56,10 @@ function LocalRoutines({ bot, compact, initialRoutine, onOpen, member = false }:
   const client = useQueryClient();
   const leave = useLeaveGuard();
   const routines = useQuery({ queryKey: routineKey, queryFn: listRoutines });
-  const threads = useQuery({ queryKey: ["routine-threads", bot.id], queryFn: () => listThreads(bot.id), enabled: !compact });
+  const threadKey = [...routineThreadsKey, bot.id];
+  const threads = useQuery({ queryKey: threadKey, queryFn: () => listThreads(bot.id), enabled: !compact });
   const [selected, setSelected] = useState<string | null>(initialRoutine ?? null);
-  const refresh = async () => { await Promise.all([client.invalidateQueries({ queryKey: routineKey }), client.invalidateQueries({ queryKey: ["routine-threads", bot.id] }), client.invalidateQueries({ queryKey: ["routine-fires"] })]); };
+  const refresh = async () => { await Promise.all([client.invalidateQueries({ queryKey: routineKey }), client.invalidateQueries({ queryKey: threadKey }), client.invalidateQueries({ queryKey: ["routine-fires"] })]); };
   if (routines.isPending || (!compact && threads.isPending)) return <p role="status" className="text-sm text-muted-foreground">Loading routines…</p>;
   if (routines.isError || (!compact && threads.isError)) return <p role="alert" className="text-sm text-danger">Could not load routines and target threads.</p>;
   // A group's routines live in that group's settings, not among the bot's own.

@@ -2,7 +2,7 @@ import { EventType, type BaseEvent } from "@ag-ui/core";
 import { randomUUID } from "node:crypto";
 import { RunCursorSchema, RunIdSchema, type AnswerApprovalBody } from "@ownbot/contracts";
 import { isSetupMessage, toAgUiMessage } from "@ownbot/core";
-import { getActorAccessEpoch, type Db, answerCliApproval, answerCliQuestion, findInterruptKind, getAccessibleBot, getRunForThreadUser, isChannelExecutionThread, loadEventTailSnapshot, maxThreadSeq, requestRunStop, requireMembership, resolveChatAttachments } from "@ownbot/db";
+import { getActorAccessEpoch, type Db, RunIdTakenError, ThreadBusyError, answerCliApproval, answerCliQuestion, findInterruptKind, getAccessibleBot, getRunForThreadUser, isChannelExecutionThread, loadEventTailSnapshot, maxThreadSeq, requestRunStop, requireMembership, resolveChatAttachments } from "@ownbot/db";
 import { storedWireEvent } from "@ownbot/runner/agui/event-log.ts";
 import { parseRunInput } from "@ownbot/runner/agui/run-input.ts";
 import { admitRun, wakeCommittedInteractiveRun } from "@ownbot/runner/executor/admit-run.ts";
@@ -79,15 +79,34 @@ export function createRunRequestService(deps: RunRequestDependencies) {
       if (!thread) throw new RunRequestError("unknown_interrupt");
       const input = { actorId, bot, thread, runId: parsed.runId, userMessages: parsed.userMessages, resume: parsed.resume,
         webChat: parsed.resume === null, ...(parsed.artifactIds ? { chatUploads: true as const } : {}) };
-      if (deps.mode === "durable") {
+      const scope = { userId: actorId, threadId: thread.id, runId: parsed.runId };
+      // The run id is the request's nonce. A client that lost the response resends the request,
+      // and the resend follows the run the first one started, read from the event log.
+      const join = async () => {
+        if (!await getRunForThreadUser(deps.db, scope)) return undefined;
         const epoch = await getActorAccessEpoch(deps.db, actorId);
         if (epoch === undefined) throw new RunRequestError("not_found");
-        await admitInteractive(input);
-        submitToAdmit.observe((performance.now() - submittedAt) / 1000);
-        return createEventTail({ db: deps.db, userId: actorId, threadId: thread.id, runId: parsed.runId, listen: deps.listen,
+        return createEventTail({ db: deps.db, ...scope, listen: deps.mode === "durable" ? deps.listen : undefined,
           authorize: async () => await getActorAccessEpoch(deps.db, actorId) === epoch });
+      };
+      const joined = await join();
+      if (joined) return joined;
+      try {
+        if (deps.mode === "durable") {
+          const epoch = await getActorAccessEpoch(deps.db, actorId);
+          if (epoch === undefined) throw new RunRequestError("not_found");
+          await admitInteractive(input);
+          submitToAdmit.observe((performance.now() - submittedAt) / 1000);
+          return createEventTail({ db: deps.db, ...scope, listen: deps.listen,
+            authorize: async () => await getActorAccessEpoch(deps.db, actorId) === epoch });
+        }
+        await deps.start(input);
+      } catch (error) {
+        // Two resends can both miss the lookup. The one that loses the admission follows the winner.
+        const winner = error instanceof ThreadBusyError || error instanceof RunIdTakenError ? await join() : undefined;
+        if (winner) return winner;
+        throw error;
       }
-      await deps.start(input);
       const attachment = deps.runs.attach(thread.id, actorId);
       if (!attachment) throw new Error(`Run ${parsed.runId} is not playing`);
       return attachment.frames;

@@ -16,6 +16,8 @@ test("requires the matching binary signature", () => {
   expect(() => validateArtifactSignature("image/webp", Buffer.from("RIFF0000WEBP"))).not.toThrow();
   expect(() => validateArtifactSignature("application/pdf", Buffer.from("%PDF-1.7"))).not.toThrow();
   expect(() => validateArtifactSignature("application/vnd.openxmlformats-officedocument.wordprocessingml.document", Buffer.from("504b0304", "hex"))).not.toThrow();
+  expect(() => validateArtifactSignature("model/gltf-binary", Buffer.from("676c544602000000", "hex"))).not.toThrow();
+  expect(() => validateArtifactSignature("model/gltf-binary", Buffer.from("676c544601000000", "hex"))).toThrow("unsupported_type");
 });
 
 test("sniffs a reply image independently of its filename and gives it a safe suffix", () => {

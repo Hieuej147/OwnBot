@@ -55,11 +55,11 @@ export async function updateChannelReadState(db: Db, userId: string, channelId: 
     const channel = await lockChannel(tx, userId, channelId);
     if (!channel) return undefined;
     if (seq > channel.nextMessageSeq) return "past_end" as const;
-    if (seq > channel.readSeq) {
-      await tx.update(channels).set({ readSeq: seq }).where(and(eq(channels.id, channelId), eq(channels.userId, userId)));
-      await publishChanges(tx, [{ userIds: [userId], change: { topic: "channel", id: channelId } }]);
-    }
-    return getChannelReadPosition(tx, userId, channelId);
+    if (seq <= channel.readSeq) return getChannelReadPosition(tx, userId, channelId);
+    await tx.update(channels).set({ readSeq: seq }).where(and(eq(channels.id, channelId), eq(channels.userId, userId)));
+    const position = await getChannelReadPosition(tx, userId, channelId);
+    if (position) await publishChanges(tx, [{ userIds: [userId], change: { topic: "channel-read", id: channelId, position } }]);
+    return position;
   });
 }
 

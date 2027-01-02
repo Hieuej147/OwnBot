@@ -1,5 +1,5 @@
 import { AGENT_STDIO_MAX_CHUNK, type AgentStdioSession } from "@ownbot/adapter-kit";
-import { MODEL_REQUEST_MAX_BYTES, type AgentStdioOutput } from "@ownbot/contracts";
+import { MODEL_REQUEST_MAX_BYTES, modelResponseHeaders, type AgentStdioOutput } from "@ownbot/contracts";
 import type { openModelGateway } from "./model-gateway.ts";
 
 type RelayFrame = Extract<AgentStdioOutput, { type: "model_request" | "model_ack" | "model_cancel" }>;
@@ -15,10 +15,8 @@ export function modelRelay(transport: AgentStdioSession, forward: Forward) {
     const body = request.body ? Buffer.from(request.body, "base64") : undefined;
     if (body && body.length > MODEL_REQUEST_MAX_BYTES) throw new Error("Inference request too large");
     const response = await forward({ ...request, body, signal });
-    const headers = Object.fromEntries(["content-type", "retry-after"].flatMap((name) => {
-      const value = response.headers.get(name);
-      return value && value.length <= 1024 ? [[name, value]] : [];
-    }));
+    // The type, retry delay and plan usage headers the CLI reads; the gateway already dropped the rest.
+    const headers = modelResponseHeaders(response.headers);
     await send!({ type: "model_head", id: request.id, status: response.status, headers });
     if (response.body) {
       for await (const bytes of response.body) {

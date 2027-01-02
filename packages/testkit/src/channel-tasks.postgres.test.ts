@@ -583,6 +583,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
     expect((await listed()).tasks.map((task) => [task.status, task.request.text, task.request.author.kind])).toEqual([
       ["admitted", "First", "person"], ["queued", "Queued", "person"],
     ]);
+    // A reopened group counts a running reply from the host's run start; queued work has no run yet.
+    const [firstRun] = await handle.db.select({ createdAt: runs.createdAt }).from(runs).where(eq(runs.id, first.runId!));
+    expect((await listed()).tasks.map((task) => task.runStartedAt)).toEqual([firstRun!.createdAt.toISOString(), undefined]);
 
     await runOnce(handlers, first.executionThreadId!, first.runId!);
     const done = await postResult(handlers, first, first.runId!);

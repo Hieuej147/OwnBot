@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider, focusManager, timeoutManager } from "@tanstack/react-query";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { addressedBots, mentionTag, type ChannelMessage, type ChannelTask, type ChannelWaitingItem } from "@ownbot/contracts";
-import { ONE_SHOT_MS } from "../../lib/avatar/avatar-motion";
+import { ONE_SHOT_MS } from "@ownbot/client-core";
 import type { Bot } from "../../lib/bots/types";
 import ChannelView from "./channel-view.tsx";
 

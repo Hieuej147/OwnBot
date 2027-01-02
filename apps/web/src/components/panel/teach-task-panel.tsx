@@ -8,6 +8,7 @@ import { chatPath } from "../../app/routes";
 import { useBotList } from "../../lib/bots/queries";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { refreshChatList } from "../../lib/threads/chat-list-sync";
 
 export function TeachTaskPanel({ botId, screen, canStart, takeControl, releaseControl, onDraft }: {
   botId: string;
@@ -83,7 +84,7 @@ export function TeachTaskPanel({ botId, screen, canStart, takeControl, releaseCo
         if (result.threadId) {
           void client.invalidateQueries({ queryKey: queryKeys.threadMessages(result.threadId) });
           void client.invalidateQueries({ queryKey: queryKeys.botChats(botId) });
-          void client.invalidateQueries({ queryKey: queryKeys.chatList });
+          void refreshChatList(client);
           const path = chatPath(result.threadId, result.id);
           if (path !== location.pathname + location.search) void navigate(path);
         }

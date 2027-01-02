@@ -69,7 +69,9 @@ func NewConfig(policy Policy, logger *logrus.Logger) (*smokescreen.Config, error
 			cluster = append(cluster, network)
 		}
 	}
-	config.Resolver = GuardResolver{Next: &net.Resolver{PreferGo: true}, Open: policy.Mode == "open", Deny: cluster}
+	config.Resolver = GuardResolver{
+		Next: &net.Resolver{PreferGo: true}, Open: policy.Mode == "open", Deny: cluster, DeniedHosts: policy.DeniedHosts,
+	}
 	config.PostDecisionRequestHandler = PortGuard
 	config.ConnectTimeout = 10 * time.Second
 	config.DNSTimeout = 5 * time.Second

@@ -392,19 +392,25 @@ export interface ContainerSpec {
 export const PROXY_LIMITS = { memoryBytes: 64 * 1024 * 1024, nanoCpus: 500_000_000, pids: 64 } as const;
 export const PROXY_UID = "65534:65534";
 
+type ProxyPolicy = EgressPolicy & { deniedHosts?: readonly string[] };
+
 /** The hash of what a proxy enforces: a changed revision or host list replaces the proxy. */
-export function egressPolicyHash(policy: EgressPolicy): string {
-  return createHash("sha256").update(JSON.stringify(["ownbot.egress.v1", policy.revision, policy.hosts, policy.mode ?? "allowlist", ...(policy.memberUserId ? [policy.memberUserId] : [])])).digest("hex");
+export function egressPolicyHash(policy: ProxyPolicy): string {
+  return createHash("sha256").update(JSON.stringify([
+    "ownbot.egress.v1", policy.revision, policy.hosts, policy.mode ?? "allowlist",
+    ...(policy.memberUserId ? [policy.memberUserId] : []),
+    ...(policy.deniedHosts?.length ? [policy.deniedHosts] : []),
+  ])).digest("hex");
 }
 
 /**
  * The egress proxy of `botId` at `generation`: the proxy image as 65534, no
  * capability, no new privileges, read-only rootfs, small limits, no mount, nothing published, no
  * forwarding between its interfaces. On the bot's network under the alias the computer
- * dials. Allowlist mode also connects the bot's outbound network before start. Its only input
+ * dials. The supervisor attaches an outbound network when policy allows it. Its only input
  * is the policy JSON rendered here from validated data (never raw configuration from a caller).
  */
-export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: string, generation: number, policy: EgressPolicy, names = resourceNames(config, botId), memberRuntime?: ComputerRuntime): ContainerSpec & { policyHash: string } {
+export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: string, generation: number, policy: ProxyPolicy, names = resourceNames(config, botId), memberRuntime?: ComputerRuntime): ContainerSpec & { policyHash: string } {
   const policyHash = egressPolicyHash(policy);
   return {
     name: names.proxy,
@@ -412,7 +418,12 @@ export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: str
     body: {
       Image: config.proxyImage,
       User: PROXY_UID,
-      Env: [`OWNBOT_EGRESS_POLICY=${JSON.stringify({ revision: policy.revision, hosts: policy.hosts, ...(policy.mode === "open" ? { mode: "open" } : {}), ...(policy.memberUserId ? { recordVisits: true } : {}) })}`],
+      Env: [`OWNBOT_EGRESS_POLICY=${JSON.stringify({
+        revision: policy.revision, hosts: policy.hosts,
+        ...(policy.mode === "open" ? { mode: "open" } : {}),
+        ...(policy.deniedHosts?.length ? { deniedHosts: policy.deniedHosts } : {}),
+        ...(policy.memberUserId ? { recordVisits: true } : {}),
+      })}`],
       ExposedPorts: { [`${SANDBOX_EGRESS_PROXY_PORT}/tcp`]: {} },
       Labels: {
         ...ownerLabels(config, ownerKey, botId, "proxy"),

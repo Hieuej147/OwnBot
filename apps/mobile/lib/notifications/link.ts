@@ -1,5 +1,6 @@
 import { ChannelIdSchema, ThreadIdSchema, MobilePushDataSchema, type MobilePushData } from "@ownbot/contracts";
 import { parseChatLink } from "../inbox/chat-link";
+import type { Change } from "../api/changes";
 
 export type NotificationTarget = { threadId: string } | { groupId: string } | { taskId: string };
 
@@ -20,6 +21,17 @@ export function openNotificationTarget(path: string): NotificationTarget | undef
   if (group.success) return { groupId: group.data.toLowerCase() };
   const threadId = parseChatLink(path);
   return threadId ? { threadId } : undefined;
+}
+
+/**
+ * The change that refreshes the screen a tapped alert points to when that screen is already shown: opening it
+ * again is a no-op for navigation, so the alert's news would otherwise wait for the change feed.
+ */
+export function shownTargetChange(target: NotificationTarget, shown: NotificationTarget | undefined): Change | undefined {
+  if (!shown) return undefined;
+  if ("taskId" in target) return "taskId" in shown && shown.taskId === target.taskId ? { topic: "tasks" } : undefined;
+  if ("groupId" in target) return "groupId" in shown && shown.groupId === target.groupId ? { topic: "channel", id: target.groupId } : undefined;
+  return "threadId" in shown && shown.threadId === target.threadId ? { topic: "thread", id: target.threadId } : undefined;
 }
 
 export function matchesNotificationTarget(data: MobilePushData, target: NotificationTarget | undefined): boolean {

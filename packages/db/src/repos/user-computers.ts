@@ -3,7 +3,7 @@ import type {
 } from "@ownbot/contracts";
 import { isUserComputerWindowRequest, redactCliOutput, userComputerScreenAudit } from "@ownbot/contracts";
 import { and, desc, eq, gt, isNotNull, sql } from "drizzle-orm";
-import type { Db, DbTransaction } from "../client.ts";
+import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { hostDeviceKeys, runs, threads, userComputerGrants, userComputers, userRoles } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { currentChannelTask, isChannelExecutionThread } from "./channel-tasks.ts";
@@ -15,6 +15,11 @@ const absent = { apiInstanceId: null, connectionId: null, forwardOrigin: null, p
 const presenceDeadline = sql<Date>`clock_timestamp() + interval '75 seconds'`;
 type LifecycleEvent = (typeof USER_COMPUTER_LIFECYCLE_EVENTS)[number];
 type SocketIdentity = { userId: string; deviceId: string; apiInstanceId: string; connectionId: string };
+
+/** The owners' computer lists changed: paired, connected, switched, disconnected or removed. */
+async function publishComputerChange(tx: DbTransaction, userIds: readonly string[]) {
+  if (userIds.length) await publishChanges(tx, [{ userIds, change: { topic: "user-computers" } }]);
+}
 
 async function auditComputer(db: Db | DbTransaction, computer: { id: string; userId: string }, event: LifecycleEvent) {
   await insertAuditEvent(db, {
@@ -54,6 +59,7 @@ export async function pairUserComputer(db: Db, socket: SocketIdentity, hello: Us
     if ((previous?.enabled ?? false) !== hello.enabled) {
       await auditComputer(tx, computer, hello.enabled ? "user_computer.enabled" : "user_computer.disabled");
     }
+    await publishComputerChange(tx, [socket.userId]);
     return computer.id;
   });
 }
@@ -65,6 +71,7 @@ export async function setUserComputerState(db: Db, socket: SocketIdentity, enabl
     if (previous.enabled !== enabled) {
       await tx.update(userComputers).set({ enabled }).where(socketMatch(socket));
       await auditComputer(tx, previous, enabled ? "user_computer.enabled" : "user_computer.disabled");
+      await publishComputerChange(tx, [socket.userId]);
     }
     return true;
   });
@@ -79,7 +86,11 @@ export async function refreshUserComputerPresence(db: Db, socket: SocketIdentity
 }
 
 export async function clearUserComputerPresence(db: Db, socket?: SocketIdentity) {
-  await db.update(userComputers).set(absent).where(socket ? socketMatch(socket) : isNotNull(userComputers.connectionId));
+  await db.transaction(async (tx) => {
+    const cleared = await tx.update(userComputers).set(absent)
+      .where(socket ? socketMatch(socket) : isNotNull(userComputers.connectionId)).returning({ userId: userComputers.userId });
+    await publishComputerChange(tx, [...new Set(cleared.map(({ userId }) => userId))]);
+  });
 }
 
 /** Pairing and removal serialize with the first frame on this generation. */
@@ -113,6 +124,7 @@ export async function recordUserComputerRevocation(tx: DbTransaction, userId: st
   await tx.execute(sql`select pg_notify(${USER_COMPUTER_REMOVED_CHANNEL}, ${JSON.stringify({
     userId, deviceId, reason: removed ? "removed" : "device_revoked",
   })})`);
+  await publishComputerChange(tx, [userId]);
 }
 
 export async function removeUserComputer(db: Db, userId: string, computerId: string) {

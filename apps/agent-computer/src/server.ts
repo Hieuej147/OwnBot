@@ -8,6 +8,7 @@ import {
   type ComputerHealth,
   AGENT_STDIO_PROTOCOL,
   AGENT_STDIO_RENEWAL_HEADER,
+  AGENT_STDIO_PLAN_USAGE_HEADER,
   COMPUTER_SESSIONS_HEADER,
   CommandJobControlSchema,
   CommandJobStartSchema,
@@ -651,7 +652,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       socket.end("HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n${AGENT_STDIO_RENEWAL_HEADER}: 1\r\n\r\n`);
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n${AGENT_STDIO_RENEWAL_HEADER}: 1\r\n${AGENT_STDIO_PLAN_USAGE_HEADER}: 1\r\n\r\n`);
     void serveAgentStdio(socket, { ...options.agent, checkAuthority: options.checkAuthority, workspace: options.workspace,
       onAuthorized: agent.authorize, canSpawn: () => !sessions.retiring,
     }).finally(() => { agent.end(); retireIfIdle(); });

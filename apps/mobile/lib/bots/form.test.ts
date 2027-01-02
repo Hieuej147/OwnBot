@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 import type { HostRequest } from "../api/host";
 import { HostResponseError } from "../api/json";
 import { listBotProviders } from "./api";
-import { botBody, botForm, botPatch, botProviderOptions, formProblem, keepsKey, saveProblem } from "./form";
+import { botBody, botForm, botPatch, botProviderOptions, formProblem, keepsKey, saveProblem, testedAgentForm } from "./form";
 
 const record: BotRecord = {
   id: "00000000-0000-4000-8000-000000000001", name: "Garden assistant", title: "", description: "Plants", instructions: "Be brief.",
@@ -68,4 +68,17 @@ test("explains a refused address without showing the server's text", () => {
   expect(saveProblem(new HostResponseError(400, "invalid_endpoint_url", "fragment_not_allowed"))).toBe("Remove the part of the address after #.");
   expect(saveProblem(new HostResponseError(400, "invalid_endpoint_url", "other"))).toBe("OwnBot refused this address.");
   expect(saveProblem(new Error("socket"))).toBe("Could not save. Check your connection and try again.");
+});
+
+test("a new external agent takes its name from a passing test of the address and key in the form", () => {
+  const form = { ...botForm(), kind: "agui_remote" as const, endpointUrl: " https://agent.example/ ", modelId: "typed-before", instructions: "Typed before." };
+  const passed = { endpointUrl: "https://agent.example/", secretHeader: "Authorization", keyText: "key", identity: { name: "Ledger Agent", description: "Tracks expenses." } };
+  const named = testedAgentForm(form, "key", passed);
+  expect(named).toMatchObject({ name: "Ledger Agent", description: "Tracks expenses.", title: "", instructions: "", modelId: "" });
+  expect(CreateBotBodySchema.safeParse(botBody(named!)).success).toBe(true);
+  expect(testedAgentForm(form, "key", { ...passed, identity: undefined })).toMatchObject({ name: "Agent at agent.example", description: "" });
+  expect(testedAgentForm(form, "other key", passed)).toBeUndefined();
+  expect(testedAgentForm({ ...form, endpointUrl: "https://other.example/" }, "key", passed)).toBeUndefined();
+  expect(testedAgentForm({ ...form, secretHeader: "X-Api-Key" }, "key", passed)).toBeUndefined();
+  expect(testedAgentForm(form, "key", undefined)).toBeUndefined();
 });

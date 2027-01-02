@@ -234,7 +234,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
   }
 
   /** Runs a local CLI status command without allowing its account details to leave the supervisor. */
-  function offlineOutput(release: Release, args: string[], protectedMounts: readonly ReadOnlyMount[], scope?: { home: string; workspace?: string }): Promise<string | undefined> {
+  function offlineOutput(release: Release, args: string[], protectedMounts: readonly ReadOnlyMount[], scope?: { home: string | null; workspace?: string }): Promise<string | undefined> {
     const volumes = names(release);
     const container = `ownbot-${config.deployment}-provider-status-${crypto.randomUUID()}`;
     const command = [
@@ -243,7 +243,9 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
       "--memory-swap=2g", "--cpus=2", "--log-driver=none", "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=128m",
       `--workdir=${scope?.workspace ? "/workspace" : "/tmp"}`, "--user", "1000:1000", "--entrypoint=/bin/sh",
       "--mount", `type=volume,src=${volumes.runtime},dst=${PROVIDER_RUNTIME},readonly`,
-      "--mount", `type=volume,src=${scope?.home ?? volumes.home},dst=${PROVIDER_HOME}`,
+      ...(scope?.home === null
+        ? [`--tmpfs=${PROVIDER_HOME}:rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700,size=128m`]
+        : ["--mount", `type=volume,src=${scope?.home ?? volumes.home},dst=${PROVIDER_HOME}`]),
       ...(scope?.workspace ? ["--mount", `type=volume,src=${scope.workspace},dst=/workspace`] : []),
       ...mountFlags(protectedMounts),
       ...env(release).flatMap((value) => ["--env", value]),
@@ -516,8 +518,18 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
         throw new ProviderRefusal("failed");
       }
     },
-    async models(release) {
-      // With the model gateway, owner catalogs must not start a CLI against the owner home.
+    async models(release, offline = false) {
+      if (offline) {
+        if (release.id !== "claude") throw new ProviderRefusal("unavailable");
+        const { protocol, args } = release.catalog;
+        const output = await offlineOutput(release, ["-c", 'exec "$@"', "ownbot", "node", "--disable-warning=ExperimentalWarning",
+          LIST_MODELS, protocol, cli(release), ...args], [], { home: null });
+        if (output === undefined) throw new ProviderRefusal("failed");
+        const parsed = ProviderModelsSchema.safeParse(JSON.parse(output));
+        if (!parsed.success) throw new ProviderRefusal("failed");
+        return parsed.data;
+      }
+      // Gateway-owned subscription catalogs must never start a CLI against the owner home.
       if (process.env.MODEL_GATEWAY_ENABLED === "true" && OwnerSubscriptionProviderSchema.safeParse(release.id).success) {
         throw new ProviderRefusal("unavailable");
       }

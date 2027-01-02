@@ -1,4 +1,5 @@
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { Button } from "../shared/button";
 
 export const screenOffMessage = "The bot is working without a screen.";

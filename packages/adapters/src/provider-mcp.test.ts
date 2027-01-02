@@ -28,10 +28,25 @@ test("the HTTP bridge delivers a page argument at its character cap with worst-c
   expect(JSON.parse(parsed.result.content[0].text)).toEqual({ tool: "html_render", unchanged: true });
 });
 
+test("the HTTP relay passes a large text result whole so the provider's harness can bound it", async () => {
+  const text = JSON.stringify({ text: "\"📝".repeat(10_000) });
+  const bridge = await createProviderMcpBridge({
+    signal: new AbortController().signal,
+    tools: [{ name: "computer_observe", description: "Observe", inputSchema: { type: "object" } }],
+    call: async () => ({ text, error: false }),
+  });
+  const response = await bridge.request(new Request("http://ownbot.relay/mcp/ownbot_browser", {
+    method: "POST",
+    headers: { authorization: `Bearer ${bridge.token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "computer_observe" } }),
+  }));
+  const [{ text: received }] = JSON.parse(await response.text()).result.content;
+  expect(received).toBe(text);
+});
+
 test.each([
-  { text: JSON.stringify({ text: "\"📝".repeat(10_000) }), error: false },
   { text: "Desktop screenshot", image: { data: "YWJj".repeat(20_000), mimeType: "image/jpeg" as const }, error: false },
-])("the HTTP relay returns a structured truncation marker when its encoded result exceeds the frame limit", async (outcome) => {
+])("the HTTP relay returns a structured truncation marker when an image result exceeds the frame limit", async (outcome) => {
   const bridge = await createProviderMcpBridge({
     signal: new AbortController().signal,
     tools: [{ name: "computer_observe", description: "Observe", inputSchema: { type: "object" } }],

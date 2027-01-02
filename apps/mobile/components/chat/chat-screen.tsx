@@ -1,11 +1,12 @@
-import { chatBranch, toThreadMessages } from "@ownbot/client-core";
+import { chatBranch, runFailure, toThreadMessages } from "@ownbot/client-core";
 import { AssistantRuntimeProvider } from "@assistant-ui/react-native";
 import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { Task, ThreadHistoryResponse, ThreadPage, ThreadRecord } from "@ownbot/contracts";
 import { useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import type { HostRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
 import { showInitialLoading } from "../../lib/appearance/initial-loading";
@@ -56,22 +57,27 @@ export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus,
   const client = useQueryClient();
   const { request, foreground } = useSession();
   const { saved, lifetime, changes } = useSessionServices();
-  const [cached, setCached] = useState<Awaited<ReturnType<SavedChats["readChat"]>>>();
-  const chat = useQuery({ queryKey: ["mobile", "chat", id], enabled: focused && !!foreground,
+  // The saved copy draws on the first frame; the queued read below replaces it with the checked copy.
+  const [cached, setCached] = useState<Awaited<ReturnType<SavedChats["readChat"]>>>(() => saved.peekChat(id));
+  const chat = useQuery<ThreadRecord | null>({ queryKey: ["mobile", "chat", id], enabled: focused && !!foreground,
     queryFn: ({ signal }) => {
       if (!foreground) throw new DOMException("The app is in the background.", "AbortError");
       return getChat(foregroundRequest(request, foreground), id, signal);
     }, staleTime: Infinity });
   const { refetch } = chat;
-  const denied = chat.error instanceof HostResponseError && (chat.error.status === 404 || chat.error.status === 403);
+  const denied = chat.data === null || (chat.error instanceof HostResponseError && (chat.error.status === 404 || chat.error.status === 403));
 
   useEffect(() => {
+    if (denied) return;
     let mounted = true;
     void saved.readChat(id).then((value) => { if (mounted && !lifetime.aborted) setCached(value); });
     return () => { mounted = false; };
-  }, [id, lifetime, saved]);
+  }, [denied, id, lifetime, saved]);
   useEffect(() => {
-    if (denied) void saved.removeChat(id);
+    if (denied) {
+      setCached(undefined);
+      void saved.removeChat(id);
+    }
   }, [denied, id, saved]);
   useEffect(() => {
     if (!focused || !foreground) return;
@@ -94,12 +100,12 @@ export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus,
   const thread = chat.data ?? listed ?? cached?.thread;
   return (
     <SafeArea className="flex-1 bg-background">
-      {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={focused ? foreground : undefined}
+      {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={foreground}
         focused={focused} onBack={back} initial={cached?.history} task={task} taskPanel={taskPanel} taskSubtitle={taskSubtitle}
         taskWaitingStatus={taskWaitingStatus} taskFailure={taskFailure} beforeComposer={beforeComposer} targetMessage={targetMessage} /> : <>
         <ScreenHeader title={task?.title ?? "Chat"} subtitle={taskSubtitle} back={back} />
         {taskWaitingStatus}
-        {chat.isError ? <View className="gap-2 px-4 py-2">
+        {denied || chat.isError ? <View className="gap-2 px-4 py-2">
           <Text accessibilityRole="alert" className="text-destructive">
             {denied ? "Chat not found." : "Could not open the chat. Check your connection and try again."}
           </Text>
@@ -206,14 +212,12 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
             waitingApproval={awaitingAnswer}
             taskFailure={taskFailure?.(bot)}
             stopped={chat.error && !chat.showingSaved ? `${chat.error.title}. ${chat.error.hint}` : undefined}
+            stoppedFailure={chat.error && "kind" in chat.error ? runFailure(chat.error.kind) : undefined}
             readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
             readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
         </ToolAppCatalog.Provider>
       </MessageMenuProvider>
-      {chat.missing ? <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Chat not found.</Text> :
-        chat.showingSaved ? <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-muted-foreground">
-          {chat.error ? "Showing saved messages. Check your connection to send." : "Showing saved messages while the chat syncs."}
-        </Text> : null}
+      {chat.missing && <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Chat not found.</Text>}
       {alternate && <View className="gap-2 px-4 py-2">
         <Text className="text-sm text-muted-foreground">Viewing an earlier version.</Text>
         <Button label="Return to current conversation" testID="chat-current-version" secondary

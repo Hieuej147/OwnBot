@@ -6,7 +6,8 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuiState } from "@assistant-ui/react-native";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
+import { Text } from "../shared/text";
 import { foregroundRequest } from "../../lib/api/host";
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { readSurface, sendSurfaceAction } from "../../lib/content/surface-api";
@@ -108,12 +109,12 @@ export function SurfaceSlot({ data, threadId, near, form }: {
   } else if (input && "components" in input && root) {
     body = <SurfaceComposition key={id} input={input} root={root} revision={committed?.revision ?? 1} preview={!committed}
       editable={editable} form={form} submit={submit} storageScope={JSON.stringify([origin, userId, threadId, id])}>
-      {(rendered) => <VisualScope value={{ near, botId, revision: committed?.revision ?? 1 }}>
+      {(rendered) => <VisualScope value={{ near, botId, revision: committed?.revision ?? 1, primary: input.theme?.primaryColor }}>
         <A2uiNode key={rendered.component.id} node={rendered} webUrl={webUrl} />
       </VisualScope>}
     </SurfaceComposition>;
   } else if (input && "template" in input) {
-    body = <CatalogBlock block={input} />;
+    body = <CatalogBlock block={input} primary={input.theme?.primaryColor} />;
   } else if (preview?.status === "failed" || committed || query.isError || drawing) {
     body = fallback;
   } else if (summary) {

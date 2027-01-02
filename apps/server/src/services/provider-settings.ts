@@ -120,6 +120,11 @@ export function createProviderSettings(
     },
     async models(id: keyof typeof PROVIDER_NAMES) {
       const provider = OwnerSubscriptionProviderSchema.safeParse(id);
+      if (modelGatewayEnabled() && id === "claude") {
+        const result = ProviderModelsSchema.safeParse(await request("/providers/claude/offline/models"));
+        if (!result.success) throw unavailable();
+        return result.data;
+      }
       if (modelGatewayEnabled() && provider.success) {
         const models = await listModelGatewayCatalog(provider.data).catch(() => undefined);
         if (!models) throw unavailable();

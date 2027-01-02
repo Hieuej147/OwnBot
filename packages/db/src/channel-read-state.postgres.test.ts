@@ -27,14 +27,14 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("advances a group's read positi
     expect(await countUnreadChannels(db, userId)).toBe(1);
     expect(await countUnreadChannels(db, other)).toBe(0);
 
-    const recipients: string[][] = [];
+    const recipients: unknown[] = [];
     const sentinel = crypto.randomUUID();
     let finish!: () => void;
     const flushed = new Promise<void>((resolve) => { finish = resolve; });
     const listener = await handle.listen(CHANGE_CHANNEL, (payload) => {
       if (payload === sentinel) { finish(); return; }
       const { change, userIds } = ChangeNotificationSchema.parse(JSON.parse(payload));
-      if (change.topic === "channel" && change.id === channelId) recipients.push(userIds);
+      if ((change.topic === "channel" || change.topic === "channel-read") && change.id === channelId) recipients.push({ userIds, change });
     });
     try {
       const partial = { seq: latest.seq, readSeq: first.seq, unread: true };
@@ -48,7 +48,11 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("advances a group's read positi
       expect(await countUnreadChannels(db, userId)).toBe(0);
       await db.execute(sql`select pg_notify(${CHANGE_CHANNEL}, ${sentinel})`);
       await flushed;
-      expect(recipients).toEqual([[userId], [userId]]);
+      // A read change carries the new position, so clients update unread state without reloading the group.
+      expect(recipients).toEqual([
+        { userIds: [userId], change: { topic: "channel-read", id: channelId, position: partial } },
+        { userIds: [userId], change: { topic: "channel-read", id: channelId, position: { seq: latest.seq, readSeq: latest.seq, unread: false } } },
+      ]);
     } finally {
       await listener.unlisten();
     }

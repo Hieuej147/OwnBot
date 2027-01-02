@@ -1,1 +1,1 @@
-export { artifactContentUrl, artifactPreviewPath } from "../../api/artifacts";
+export { artifactContentUrl, artifactPreviewPath, loadModelArtifact } from "../../api/artifacts";

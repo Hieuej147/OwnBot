@@ -23,7 +23,7 @@ import { skillInstructionsBlock } from "./skills.ts";
 import { ContextCompactedSchema, ContextUsageSchema, contextCompactionWarning, providerCompaction, type ContextCompacted, type ContextUsage } from "@ownbot/contracts";
 import { contextGrew, failedRotation, newContextState, observeContext, type RunContextCompaction } from "./context-compaction.ts";
 import { RunLeaseLostError, RunStopRequestedError } from "@ownbot/db";
-import type { createRichUiPreview } from "./rich-ui-preview.ts";
+import { richUiPreviewOutcome, type createRichUiPreview } from "./rich-ui-preview.ts";
 
 interface CliRuntimeOptions {
   botId?: string;
@@ -45,6 +45,7 @@ type LaunchTimings = { ensureMs?: number; warm?: boolean; spawnMs?: number };
 export interface CliRunAccess {
   nativeTools?: ProviderNativeToolMode;
   ownSignIn?: number;
+  ownerGrant?: true;
   permission(request: ProviderPermission, signal?: AbortSignal): Promise<{ allowed: boolean; toolCallId?: string; doneByPerson?: true; reason?: ProviderPermissionRefusal }>;
   observe(step: { tool: string; toolCallId: string; provider: ProviderId }): Promise<void>;
   approve(pending: ApprovalPending, anchorMessageId: string, signal?: AbortSignal): Promise<{
@@ -393,17 +394,14 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
                   }) : cliToolFailure(new ToolCallError("refused", answer === "expired" ? PROVIDER_PERMISSION_REFUSALS.approval_expired : PROVIDER_PERMISSION_REFUSALS.denied_by_person));
                 }
               } else {
-                outcome = cliToolResult(target.name, result);
+                outcome = input.tools!.toolResult(target.name, result);
               }
             } catch (error) {
               outcome = cliToolFailure(error);
             }
             const { content: text, error, image } = outcome;
             await push(toolResultFrame({ messageId: crypto.randomUUID(), toolCallId, content: text, ...(error ? { error } : {}) }));
-            if (surfaceId) {
-              if (!error || error === "refused") previewOutcome = "removed"; // A committed surface already replaced the slot.
-              else if (error === "invalid_arguments" && /^\{"code":"invalid_arguments","retriesLeft":[12],/.test(text)) previewOutcome = "retrying";
-            }
+            if (surfaceId) previewOutcome = richUiPreviewOutcome(outcome);
             return { text: outcome.providerText ?? text, error: error !== undefined && error !== "truncated", ...(image ? { image } : {}) };
           } finally {
             if (surfaceId) preview?.finish(surfaceId, previewOutcome);
@@ -421,15 +419,15 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
         };
         const skills = input.skills ?? [];
         const skillSnapshot = skillsDigest(skills);
-        const digest = access.ownSignIn === undefined ? skillSnapshot
-          : createHash("sha256").update(JSON.stringify([options.provider, access.ownSignIn, skillSnapshot])).digest("hex");
+        // A resumed provider session can keep its last model when a grant switches to the provider default.
+        const sessionScope = access.ownerGrant ? ["owner_grant", model, skillSnapshot]
+          : access.ownSignIn === undefined ? undefined : [options.provider, access.ownSignIn, skillSnapshot];
+        const digest = sessionScope ? createHash("sha256").update(JSON.stringify(sessionScope)).digest("hex") : skillSnapshot;
         const mode = PROVIDER_SKILLS_MODE[options.provider];
         const latest = [...input.messages].reverse().flatMap((entry) => entry.providerState ?? [])
           .find(({ source }) => source.kind === "cli" && source.provider === options.provider);
-        const skillsKept = access.ownSignIn === undefined
-          ? !latest || canResumeWithSkills(latest.skillsDigest, digest)
-          : latest?.skillsDigest === digest;
-        if (access.ownSignIn !== undefined && !skillsKept) state = null;
+        const skillsKept = sessionScope ? latest?.skillsDigest === digest : !latest || canResumeWithSkills(latest.skillsDigest, digest);
+        if (sessionScope && !skillsKept) state = null;
         const canResume = !input.noTools &&
           !(options.provider === "codex" && access.nativeTools === "ownbot_only");
         let previous = canResume && latest && skillsKept ? latest.value : undefined;

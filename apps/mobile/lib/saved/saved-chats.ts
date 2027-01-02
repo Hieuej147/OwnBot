@@ -1,6 +1,8 @@
 import { ThreadHistoryResponseSchema, type ThreadHistoryMessage, type ThreadHistoryResponse, type ThreadRecord } from "@ownbot/contracts";
 import { contextMarkersByMessage } from "@ownbot/client-core";
 import { z } from "zod";
+import { liveRunSchema } from "../chat/live-run";
+import { pendingSendSchema } from "../chat/pending-send";
 import { inboxSchema, inboxThreadSchema, type Inbox } from "../inbox/inbox";
 
 const MAX_CHATS = 40;
@@ -21,6 +23,10 @@ const savedHistorySchema = ThreadHistoryResponseSchema.pick({ messages: true, he
   if (headId !== (messages.at(-1)?.id ?? null)) ctx.addIssue({ code: "custom", message: "Invalid saved chat head." });
 });
 const savedChatSchema = z.object({ thread: inboxThreadSchema, history: savedHistorySchema, observedAt: z.number().optional() });
+/** Small per-chat records that must outlive the process: a running reply and a send cut off mid-request. */
+const recordSchemas = { run: liveRunSchema, send: pendingSendSchema };
+type RecordKind = keyof typeof recordSchemas;
+type RecordOf<Kind extends RecordKind> = z.infer<(typeof recordSchemas)[Kind]>;
 const inboxSyncSchema = z.object({
   since: inboxSchema.shape.syncedAt.unwrap(), syncedAt: inboxSchema.shape.syncedAt.unwrap(),
 });
@@ -64,6 +70,8 @@ interface Entry { name: string; size: number }
 export interface SavedFiles {
   list: () => Entry[];
   read: (name: string) => Promise<string>;
+  /** A synchronous read, for drawing an opened chat on its first frame. */
+  readSync?: (name: string) => string;
   write: (name: string, bytes: Uint8Array, signal: AbortSignal, canCommit?: () => Promise<boolean>) => Promise<boolean | void>;
   rename: (from: string, to: string) => void;
   remove: (name: string) => void;
@@ -78,12 +86,47 @@ export function createSavedQueue() {
   };
 }
 
+type SavedChat = z.infer<typeof savedChatSchema>;
+
 export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue = createSavedQueue()) {
   let clock = 0;
+  // The copies this session read or wrote, so a chat opened again draws at once.
+  const recent = new Map<string, SavedChat>();
+  // Chat records by file key, read from disk at most once per session; null when there is none.
+  const records = new Map<string, unknown>();
+  const recordKey = (kind: RecordKind, id: string) => `${kind}-${inboxThreadSchema.shape.id.parse(id)}`;
+
+  function remember(id: string, chat: SavedChat) {
+    recent.delete(id);
+    recent.set(id, chat);
+    for (const oldest of recent.keys()) {
+      if (recent.size <= MAX_CHATS) break;
+      recent.delete(oldest);
+    }
+  }
+
+  function parseChat(id: string, value: unknown) {
+    const parsed = savedChatSchema.safeParse(value);
+    return parsed.success && parsed.data.thread.id === id ? parsed.data : undefined;
+  }
+
+  function peekChat(id: string): SavedChat | undefined {
+    if (signal.aborted) return;
+    const known = recent.get(id);
+    if (known || !files.readSync) return known;
+    const key = `chat-${inboxThreadSchema.shape.id.parse(id)}`;
+    const [entry] = entries().filter((file) => file.key === key);
+    if (!entry || entry.size > MAX_BYTES) return;
+    try {
+      const value = parseChat(id, JSON.parse(files.readSync(entry.name)));
+      if (value) remember(id, value);
+      return value;
+    } catch { return; /* Moved by a write, or evicted; the queued read finds the current copy. */ }
+  }
 
   function entries() {
     return files.list().flatMap((file) => {
-      const match = /^(inbox|inbox-sync|chat-[0-9a-f-]{36})\.(\d+)\.json$/i.exec(file.name);
+      const match = /^(inbox|inbox-sync|(?:chat|run|send)-[0-9a-f-]{36})\.(\d+)\.json$/i.exec(file.name);
       return match ? [{ ...file, key: match[1]!, used: Number(match[2]) }] : [];
     }).sort((left, right) => right.used - left.used);
   }
@@ -139,6 +182,23 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
     }
   }
 
+  function peekRecord<Kind extends RecordKind>(kind: Kind, id: string): RecordOf<Kind> | undefined {
+    if (signal.aborted) return;
+    const key = recordKey(kind, id);
+    const known = records.get(key);
+    if (known !== undefined) return (known ?? undefined) as RecordOf<Kind> | undefined;
+    let value: RecordOf<Kind> | undefined;
+    const [entry] = entries().filter((file) => file.key === key);
+    if (entry && files.readSync && entry.size <= MAX_BYTES) {
+      try {
+        const parsed = recordSchemas[kind].safeParse(JSON.parse(files.readSync(entry.name)));
+        if (parsed.success) value = parsed.data as RecordOf<Kind>;
+      } catch { /* Moved by a write, or evicted. */ }
+    }
+    records.set(key, value ?? null);
+    return value;
+  }
+
   function updateUnread(id: string, unread: boolean, foreground?: AbortSignal) {
     const key = `chat-${inboxThreadSchema.shape.id.parse(id)}`;
     const active = foreground ? AbortSignal.any([foreground, signal]) : signal;
@@ -159,7 +219,9 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
       if (!active.aborted && chatFile && chatFile.size <= MAX_BYTES) {
         const chat = savedChatSchema.safeParse(JSON.parse(await files.read(chatFile.name)));
         if (chat.success && chat.data.thread.id === id && chat.data.thread.unread !== unread) {
-          await persist(key, { ...chat.data, thread: { ...chat.data.thread, unread } }, active);
+          const next = { ...chat.data, thread: { ...chat.data.thread, unread } };
+          await persist(key, next, active);
+          if (!active.aborted) remember(id, next);
         }
       }
     });
@@ -190,10 +252,13 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
     },
     chatIds: () => enqueue(() => signal.aborted ? [] : [...new Set(entries()
       .filter(({ key }) => key.startsWith("chat-")).map(({ key }) => key.slice(5)))]),
-    readChat: (id: string) => read(`chat-${inboxThreadSchema.shape.id.parse(id)}`, (value) => {
-      const parsed = savedChatSchema.safeParse(value);
-      return parsed.success && parsed.data.thread.id === id ? parsed.data : undefined;
-    }),
+    readChat: async (id: string) => {
+      const value = await read(`chat-${inboxThreadSchema.shape.id.parse(id)}`, (raw) => parseChat(id, raw));
+      if (value) remember(id, value);
+      else recent.delete(id);
+      return value;
+    },
+    peekChat,
     writeChat: (thread: ThreadRecord, history: ThreadHistoryResponse, options?: ChatWrite) => {
       const key = `chat-${inboxThreadSchema.shape.id.parse(thread.id)}`;
       return enqueue(async () => {
@@ -207,13 +272,36 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
           } catch { /* A broken copy can be replaced. */ }
         }
         if (active.aborted || (options?.canWrite && !await options.canWrite())) return;
-        await persist(key, { thread, history: savedHistory(history), observedAt: options?.observedAt }, active, options?.canWrite);
+        const chat: SavedChat = { thread, history: savedHistory(history), observedAt: options?.observedAt };
+        await persist(key, chat, active, options?.canWrite);
+        if (!active.aborted) remember(thread.id, chat);
       });
     },
     updateUnread,
     removeChat: (id: string, active = signal) => enqueue(() => {
-      if (!signal.aborted && !active.aborted) entries().filter((entry) => entry.key === `chat-${id}`).forEach((entry) => files.remove(entry.name));
+      if (signal.aborted || active.aborted) return;
+      recent.delete(id);
+      const keys = [`chat-${id}`, ...(Object.keys(recordSchemas) as RecordKind[]).map((kind) => recordKey(kind, id))];
+      keys.slice(1).forEach((key) => records.set(key, null));
+      entries().filter((entry) => keys.includes(entry.key)).forEach((entry) => files.remove(entry.name));
     }),
+    peekRecord,
+    /** Keeps only the newest copy: a write that a later write or removal replaced is skipped. */
+    writeRecord: <Kind extends RecordKind>(kind: Kind, id: string, value: RecordOf<Kind>) => {
+      const key = recordKey(kind, id);
+      records.set(key, value);
+      return enqueue(async () => {
+        if (records.get(key) === value) await persist(key, value);
+      });
+    },
+    removeRecord: (kind: RecordKind, id: string) => {
+      const key = recordKey(kind, id);
+      records.set(key, null);
+      return enqueue(() => {
+        if (signal.aborted || records.get(key) !== null) return;
+        entries().filter((entry) => entry.key === key).forEach((entry) => files.remove(entry.name));
+      });
+    },
   };
 }
 

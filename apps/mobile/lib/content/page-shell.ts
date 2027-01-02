@@ -9,7 +9,7 @@ const inScript = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003
 
 /**
  * The document of the web view. It holds the bot's page in a sandboxed frame, as the web client does:
- * the page has no origin, cannot navigate away and cannot open a connection. `token` marks messages
+ * the page has no origin and has its own network policy. `token` marks messages
  * that passed through this document, because the app's message object is also visible to the frame.
  */
 export function pageShell({ html, remoteFiles, scheme, themeCss, media, withCustom, keys }: {

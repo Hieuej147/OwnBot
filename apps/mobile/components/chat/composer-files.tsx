@@ -1,5 +1,6 @@
 import { isArtifactImage } from "@ownbot/contracts";
-import { Image, ScrollView, Text, View } from "react-native";
+import { Image, ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import type { useMobileAttachmentDraft } from "../../lib/files/chat-attachment-drafts";
 import { Button } from "../shared/button";
 import { Icon } from "../shared/icon";

@@ -44,6 +44,8 @@ func TestParsePolicyRefusesAnythingElse(t *testing.T) {
 		"revision 0":      `{"revision":0,"hosts":[]}`,
 		"duplicate":       `{"revision":1,"hosts":["a.example.com","a.example.com"]}`,
 		"too many":        `{"revision":1,"hosts":[` + strings.Join(many, ",") + `]}`,
+		"denied wildcard": `{"revision":1,"hosts":[],"deniedHosts":["*.example.com"]}`,
+		"duplicate deny":  `{"revision":1,"hosts":[],"deniedHosts":["a.example.com","a.example.com"]}`,
 		"wildcard":        `{"revision":1,"hosts":["*.example.com"]}`,
 		"ip":              `{"revision":1,"hosts":["1.2.3.4"]}`,
 		"ipv6":            `{"revision":1,"hosts":["[::1]"]}`,
@@ -214,16 +216,18 @@ func (h *harness) dials() []string {
 	return append([]string{}, h.dialled...)
 }
 
-func startProxy(t *testing.T, hosts []string, answers map[string][][]string) *harness {
+func startProxy(t *testing.T, policy Policy, answers map[string][][]string) *harness {
 	t.Helper()
 	logger := logrus.New()
 	logger.SetOutput(io.Discard)
-	config, err := NewConfig(Policy{Revision: 1, Hosts: hosts}, logger)
+	config, err := NewConfig(policy, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := &harness{lookup: &fakeLookup{asked: map[string]int{}, answers: answers}}
-	config.Resolver = GuardResolver{Next: h.lookup}
+	guard := config.Resolver.(GuardResolver)
+	guard.Next = h.lookup
+	config.Resolver = guard
 	config.ProxyDialTimeout = func(_ context.Context, _, address string, _ time.Duration) (net.Conn, error) {
 		h.mu.Lock()
 		h.dialled = append(h.dialled, address)
@@ -273,7 +277,7 @@ func connect(target string, extra string) string {
 }
 
 func TestProxyEnforcesThePolicy(t *testing.T) {
-	h := startProxy(t, []string{"allowed.example.com", "mixed.example.com", "meta.example.com", "rebind.example.com"}, map[string][][]string{
+	h := startProxy(t, Policy{Revision: 1, Hosts: []string{"allowed.example.com", "mixed.example.com", "meta.example.com", "rebind.example.com"}}, map[string][][]string{
 		"allowed.example.com": {{"192.88.99.10"}},
 		"blocked.example.com": {{"192.88.99.11"}},
 		"mixed.example.com":   {{"192.88.99.10", "10.0.0.1"}},
@@ -336,5 +340,38 @@ func TestProxyEnforcesThePolicy(t *testing.T) {
 	}
 	if got := h.dials(); len(got) != 5 {
 		t.Fatalf("expected two rebind dials to the public address, got %v", got)
+	}
+}
+
+func TestProxyDeniesProviderHostsInBothModes(t *testing.T) {
+	for _, mode := range []string{"open", "allowlist"} {
+		t.Run(mode, func(t *testing.T) {
+			policy, err := ParsePolicy(`{"revision":1,"mode":"` + mode + `","hosts":["model.example.com","tool.example.com"],"deniedHosts":["model.example.com","auth.example.com"]}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := startProxy(t, policy, map[string][][]string{
+				"model.example.com": {{"1.1.1.1"}},
+				"auth.example.com":  {{"1.0.0.1"}},
+				"tool.example.com":  {{"8.8.8.8"}},
+			})
+			for _, raw := range []string{
+				connect("model.example.com:443", ""),
+				connect("MODEL.EXAMPLE.COM:443", ""),
+				connect("model.example.com.:443", ""),
+				"GET http://auth.example.com/ HTTP/1.1\r\nHost: auth.example.com\r\n\r\n",
+			} {
+				if status := h.send(t, raw); status < 400 {
+					t.Errorf("%q answered %d", raw, status)
+				}
+			}
+			if h.lookup.count("model.example.com") != 0 || h.lookup.count("auth.example.com") != 0 {
+				t.Fatal("the proxy looked up a denied hostname")
+			}
+			h.send(t, connect("tool.example.com:443", ""))
+			if got := h.dials(); len(got) != 1 || got[0] != "8.8.8.8:443" {
+				t.Fatalf("proxy dialled %v", got)
+			}
+		})
 	}
 }

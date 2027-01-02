@@ -141,19 +141,23 @@ describe.skipIf(!enabled)("threads repo", () => {
     const listener = await handle.listen(CHANGE_CHANNEL, (payload) => {
       if (payload === sentinel) { flush(); return; }
       const { change, userIds } = ChangeNotificationSchema.parse(JSON.parse(payload));
-      if (change.topic === "thread" && change.id === thread.id) notifications.push(userIds);
+      if ((change.topic === "thread" || change.topic === "thread-read") && change.id === thread.id) notifications.push({ userIds, change });
     });
     try {
       const marked = await updateThreadReadState(handle.db, scope, { action: "unread" });
       if (!marked || marked === "past_end") throw new Error("Could not mark the sample chat unread");
       expect(await updateThreadReadState(handle.db, scope, { action: "unread" })).toEqual(marked);
       const read = { action: "read", seq: marked.seq } as const;
-      await updateThreadReadState(handle.db, scope, read);
+      const cleared = await updateThreadReadState(handle.db, scope, read);
       await updateThreadReadState(handle.db, scope, read);
       expect(await updateThreadReadState(handle.db, { ...scope, userId: userB }, { action: "unread" })).toBeUndefined();
       await handle.db.execute(sql`select pg_notify(${CHANGE_CHANNEL}, ${sentinel})`);
       await arrived;
-      expect(notifications).toEqual([[userA], [userA]]);
+      // A read change carries the new position, so clients update unread state without reloading the chat.
+      expect(notifications).toEqual([
+        { userIds: [userA], change: { topic: "thread-read", id: thread.id, position: marked } },
+        { userIds: [userA], change: { topic: "thread-read", id: thread.id, position: cleared } },
+      ]);
     } finally {
       await listener.unlisten();
     }

@@ -94,7 +94,7 @@ export class DockerSandboxProvider extends ManagedComputerClient implements Sand
       const refusal = SupervisorErrorSchema.safeParse(this.json(await readBounded(response, 4096)));
       const code = refusal.success ? refusal.data.error : undefined;
       if (code === "busy") throw new SandboxInUseError();
-      throw new SandboxUnavailableError(code === "egress_firewall_required" || code === "skills_snapshot_invalid" || code === "provider_config_invalid" || code === "provider_not_installed" || code === "provider_private_only" ? code : undefined);
+      throw new SandboxUnavailableError(code === "egress_firewall_required" || code === "skills_snapshot_invalid" || code === "provider_config_invalid" || code === "provider_not_installed" || code === "provider_pin_not_installed" || code === "provider_private_only" ? code : undefined);
     }
     const parsed = EnsureResponseSchema.safeParse(this.json(await readBounded(response, RESPONSE_MAX_BYTES)));
     if (!parsed.success || parsed.data.generation !== request.generation) throw new SandboxUnavailableError();

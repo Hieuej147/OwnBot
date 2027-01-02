@@ -1,5 +1,6 @@
 import type { EventPipelineConfig } from "./executor/event-pipeline.ts";
 import { ComposioToolkitSlugSchema, HTTP_HEADER_NAME, RESERVED_CREDENTIAL_HEADERS, parseComputerSessionLimit, parseSandboxIdleMs, parseEgressCeiling } from "@ownbot/contracts";
+import { parseToolResultRetention } from "./tools/tool-result-recovery.ts";
 import { type ComposioSettings, type McpSettings, type SandboxSettings, checkRemoteAgentEndpoint, readArtifactSettings, parseAllowedOrigins, parseMessagingSettings, readMemoryEmbeddingSettings, readSandboxSettings } from "@ownbot/adapters";
 
 function read(name: string): string | undefined {
@@ -303,6 +304,8 @@ export const env = {
   approvalTtlHours: integerSetting(process.env, "APPROVAL_TTL_HOURS", 24, 1),
   runLimits: parseRunLimits(process.env),
   maxInteractiveRuns: integerSetting(process.env, "RUN_MAX_INTERACTIVE", 64, 1),
+  /** Shortened tool results kept for read_tool_result (TOOL_RESULT_*): checked here so a bad value fails at start. */
+  toolResults: parseToolResultRetention(process.env),
   routines: parseRoutineSettings(process.env),
   messaging: parseMessagingSettings(process.env),
   publicUrl: publicAppUrl(read("OWNBOT_PUBLIC_URL")),

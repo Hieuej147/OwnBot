@@ -2,11 +2,12 @@ import type { BotOverview } from "@ownbot/contracts";
 import { uuid } from "expo";
 import { useLocalSearchParams } from "expo-router";
 import { useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { updateBot } from "../../lib/bots/api";
 import { botForm, botPatch, formProblem, keepsKey, saveProblem, type BotForm } from "../../lib/bots/form";
 import { lookOf, useBotsChanged, useMember } from "../../lib/bots/queries";
-import { withStoredKey } from "../../lib/bots/save";
+import { saveWithStoredKey } from "../../lib/bots/save";
 import { useSession } from "../../lib/session/session";
 import { ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
@@ -47,11 +48,12 @@ function Section({ bot, section }: { bot: BotOverview; section: BotSection }) {
     if (problem || saving) return;
     setSaving(true);
     try {
-      const ready = await withStoredKey(request, saved.form, form, keyText, uuid.v4().slice(0, 6));
+      const { ready } = await saveWithStoredKey(request, saved.form, form, keyText, uuid.v4().slice(0, 6), async (next) => {
+        const patch = { ...botPatch(saved.form, next), ...(newLook ? look : {}) };
+        if (Object.keys(patch).length) await updateBot(request, bot.id, patch);
+      });
       setForm(ready);
       setKeyText("");
-      const patch = { ...botPatch(saved.form, ready), ...(newLook ? look : {}) };
-      if (Object.keys(patch).length) await updateBot(request, bot.id, patch);
       setSaved({ form: ready, look });
       setMessage({ error: false, text: "Saved." });
       void changed();
@@ -68,7 +70,7 @@ function Section({ bot, section }: { bot: BotOverview; section: BotSection }) {
       </>}
       {section === "instructions" && <InstructionFields {...fields} lines={16} />}
       {section === "runtime" && <>
-        <RuntimeFields {...fields} creating={false} locked={member && bot.workspaceOwned !== true} botId={bot.id} keyText={keyText} setKeyText={setKeyText}
+        <RuntimeFields {...fields} creating={false} privateBot={bot.memberPrivate === true} locked={member && bot.workspaceOwned !== true} botId={bot.id} keyText={keyText} setKeyText={setKeyText}
           savedProvider={saved.form.provider} keySaved={keepsKey(saved.form, form)} />
         <BehaviorFields {...fields} />
       </>}

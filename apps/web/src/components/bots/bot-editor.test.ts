@@ -248,3 +248,29 @@ test("a member editing a bot can keep its unavailable provider or switch to one 
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ runtime: { kind: "cli", provider: "codex" } }));
   expect([...provider.options].map((option) => option.value)).toEqual(["", "codex"]);
 });
+
+test.each(["owner_subscription", "owner_api_key", "shared", "own_sign_in"] as const)(
+  "a member with %s access sees the appropriate model field and can still change effort",
+  async (access) => {
+    const grant = access === "owner_subscription" || access === "owner_api_key";
+    useWorkspaceProviders.mockReturnValue({ data: [{
+      id: "claude", name: "Claude Code", access,
+      ...(grant ? { ownerUsage: { provider: "claude", mode: access, model: access === "owner_subscription" ? "host-model" : null,
+        dailyRunLimit: null, concurrentRunLimit: null, dailyRuns: 0, activeRuns: 0, resetsAt: "2027-01-01T00:00:00Z" } } : {}),
+    }] });
+    useProviderModels.mockReturnValue({ isPending: false, isError: false, data: {
+      models: [{ id: "host-model", name: "Host model", efforts: ["high", "low"], isDefault: true }],
+    } });
+    const save = vi.fn(async () => {});
+    mounted = await mount(createElement(BotEditor, {
+      bot: { ...bot, workspaceOwned: true, memberPrivate: true, runtime: { kind: "cli", provider: "claude" } },
+      member: true, section: "runtime", onSave: save,
+    }));
+    const label = access === "owner_subscription" ? "Host model" : "Provider default";
+    expect(mounted.container.textContent?.includes(`Model chosen by the host owner: ${label}`)).toBe(grant);
+    expect(mounted.container.querySelector('[id$="-model"]') === null).toBe(grant);
+    await type(field<HTMLSelectElement>(mounted.container, "Effort"), "low");
+    await submit(mounted.container);
+    expect(save).toHaveBeenCalledWith({ thinkingLevel: "low" });
+  },
+);

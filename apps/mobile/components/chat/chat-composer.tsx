@@ -3,7 +3,8 @@ import { EnqueueChatMessageSchema, type PendingChatQueueItem, type ThreadRecord 
 import { preparedChatAttachments } from "@ownbot/client-core";
 import { uuid } from "expo";
 import { useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { Text } from "../shared/text";
 import { foregroundRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
 import { useThreadWaiting } from "../../lib/approvals/use-thread-waiting";

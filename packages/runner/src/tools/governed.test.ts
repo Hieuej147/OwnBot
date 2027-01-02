@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import fc from "fast-check";
 import type { AuditRecord, AuditStore } from "@ownbot/adapter-kit";
-import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, CHANNEL_TOOLS, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_TOOLS, type UserComputerFrame, type UserComputerWorkerRequest, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
+import { AGENT_RELAY_RESPONSE_MAX_BYTES, ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, TOOL_RESULT_MAX_BYTES, CHANNEL_TOOLS, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_TOOLS, type UserComputerFrame, type UserComputerWorkerRequest, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
 import type { Db } from "@ownbot/db";
 import { createActionGateway } from "../gateway/gateway.ts";
 import { captureLogs } from "../logging/memory-sink.ts";
@@ -19,6 +19,7 @@ import {
   isApprovalPending,
   toolOutcome,
   runTools,
+  safeCliJson,
 } from "./governed.ts";
 import { toolRegistry } from "./registry.ts";
 import type { RegisteredTool, ToolCallContext } from "./types.ts";
@@ -64,6 +65,7 @@ const SAMPLE_INPUT: Record<string, unknown> = {
   my_computer_drag: { from: { x: 1, y: 2 }, to: { x: 3, y: 4 } },
   my_computer_move_pointer: { x: 10, y: 20 },
   get_current_time: { timeZone: "Asia/Ho_Chi_Minh" },
+  read_tool_result: { id: "kK3Hc1oB7yQe", offset: 0 },
   task_create: { title: "Báo cáo tuần", brief: "Tóm tắt email tuần này." },
   task_update: { summary: "Đã đọc email", note: "Còn hai luồng cần xem." },
   task_continue: { afterMinutes: 60, next: "Review the updated draft." },
@@ -711,7 +713,7 @@ describe("permittedToolNames", () => {
 
   test("a denied tool is left out while the others stay", () => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow"), rule("d", "deny", { tools: ["rename_thread"] })] });
-    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_activate_window", "my_computer_apply_patch", "my_computer_click", "my_computer_command_output", "my_computer_command_stop", "my_computer_delete", "my_computer_drag", "my_computer_edit_file", "my_computer_find_files", "my_computer_key", "my_computer_list_files", "my_computer_move", "my_computer_move_pointer", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_scroll", "my_computer_search", "my_computer_set_value", "my_computer_type", "my_computer_ui_tree", "my_computer_windows", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
+    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_activate_window", "my_computer_apply_patch", "my_computer_click", "my_computer_command_output", "my_computer_command_stop", "my_computer_delete", "my_computer_drag", "my_computer_edit_file", "my_computer_find_files", "my_computer_key", "my_computer_list_files", "my_computer_move", "my_computer_move_pointer", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_scroll", "my_computer_search", "my_computer_set_value", "my_computer_type", "my_computer_ui_tree", "my_computer_windows", "my_computer_write_file", "read_skill", "read_skill_file", "read_tool_result", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
   });
 });
 
@@ -1242,4 +1244,57 @@ test("region screenshot forwards its bounds and gives the model full-screenshot 
   expect(outcome.providerText).toContain("x = 100 + floor(u * 2 / 4), y = 200 + floor(v * 3 / 6)");
   await expect(screenshot.execute({ region: { ...region, x: 101 } }, { toolCallId: "wrong-region" }))
     .rejects.toMatchObject({ code: "failed", message: "Your computer returned an invalid screenshot." });
+});
+
+describe("read_tool_result", () => {
+  const allowAll = () => defaultPolicy({ personalRules: [rule("a", "allow")] });
+  const idOf = (text: string) => /^\[OwnBot shortened this result\. Read it with read_tool_result, id "([\w-]+)"/.exec(text)?.[1];
+
+  test("a remote agent reads every page of a result shortened in its chat copy, and nothing of another run", async () => {
+    const big = { rows: "Tiếng Việt 📝 \"trích\" ".repeat(6000) };
+    const { tool, set } = setup(allowAll(), spiedRegistry({ get_current_time: big }), undefined, false, false, "person", true);
+    const outcome = set.toolResult("get_current_time", await tool("get_current_time").execute({}, { toolCallId: "big" }));
+    expect(outcome.error).toBe("truncated");
+    expect(Buffer.byteLength(outcome.content)).toBeLessThanOrEqual(TOOL_RESULT_MAX_BYTES);
+    // Like Codex: the visible copy keeps the head and the tail, where errors usually are.
+    const whole = safeCliJson(big);
+    expect(outcome.content).toMatch(/\n\[Output truncated: \d+ bytes omitted\]\n/);
+    expect(outcome.content.endsWith(whole.slice(-200))).toBe(true);
+    expect(outcome.providerText!.endsWith(whole.slice(-200)) || outcome.providerText === whole).toBe(true);
+    const id = idOf(outcome.content)!;
+    let offset: number | undefined = 0;
+    let joined = "";
+    for (let page = 0; offset !== undefined; page++) {
+      const read = set.toolResult("read_tool_result", await tool("read_tool_result").execute({ id, offset }, { toolCallId: `page-${page}` }));
+      expect(read.error).toBeUndefined();
+      const parsed = JSON.parse(read.content) as { text: string; nextOffset?: number };
+      joined += parsed.text;
+      offset = parsed.nextOffset;
+    }
+    expect(joined).toBe(safeCliJson(big));
+
+    const other = setup(allowAll(), spiedRegistry(), undefined, false, false, "person", true);
+    const elsewhere = other.set.toolResult("read_tool_result", await other.tool("read_tool_result").execute({ id }, { toolCallId: "other-run" }));
+    expect(elsewhere).toMatchObject({ error: "failed", content: JSON.stringify({ error: "That tool result is unavailable in this run." }) });
+  });
+
+  test("a CLI keeps a result only past the relay limit and leads its provider copy with the notice", async () => {
+    const providerMax = Math.floor((AGENT_RELAY_RESPONSE_MAX_BYTES - 2048) / 2);
+    const medium = { text: "a".repeat(200_000) };
+    const large = { text: `${"b".repeat(providerMax)}tail` };
+    const { tool, set } = setup(allowAll(), spiedRegistry(), undefined, true);
+    const whole = set.toolResult("get_current_time", medium);
+    expect(whole.providerText).toBe(safeCliJson(medium));
+    expect(whole.content.startsWith("[OwnBot")).toBe(false);
+
+    const outcome = set.toolResult("get_current_time", large);
+    expect(Buffer.byteLength(outcome.providerText!)).toBeLessThanOrEqual(providerMax);
+    const id = idOf(outcome.providerText!)!;
+    expect(idOf(outcome.content)).toBe(id);
+    const first = JSON.parse(set.toolResult("read_tool_result", await tool("read_tool_result").execute({ id }, { toolCallId: "p0" })).content);
+    expect(first).toMatchObject({ untrusted: true, offset: 0, text: expect.stringMatching(/^\{"text":"b+$/) });
+    const second = JSON.parse(set.toolResult("read_tool_result",
+      await tool("read_tool_result").execute({ id, offset: first.nextOffset }, { toolCallId: "p1" })).content);
+    expect(second).toMatchObject({ offset: first.nextOffset, nextOffset: expect.any(Number) });
+  });
 });

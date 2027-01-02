@@ -10,7 +10,7 @@ import { answerApproval } from "../../api/governance";
 import { allowToolForBot } from "../../api/policy-rules";
 import { historyMessages, isOpenTask, type SendAttempt } from "@ownbot/client-core";
 import { isNotFound } from "../api-errors";
-import { ChangeFeedReady } from "../use-change-events";
+import { ChangeFeedReady } from "../feed-query";
 
 /** How often an open task is read again while live changes are unavailable. */
 export const TASK_POLL_MS = 3_000;

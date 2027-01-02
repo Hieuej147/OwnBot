@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BaseEvent } from "@ag-ui/core";
-import type { DatabaseHandle, Db } from "@ownbot/db";
+import { CHANGE_CHANNEL, type DatabaseHandle, type Db } from "@ownbot/db";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { testLimitStore } from "../services/limit-store.test-helper.ts";
 import { createApp } from "../app.ts";
@@ -325,8 +325,8 @@ test("aborting more than eight run streams for one user releases every slot with
 
 test("an open change feed closes before delivering a change once its credential is invalid", async () => {
   let notify!: (payload: string) => void;
-  const app = setup(async (_channel, deliver) => {
-    notify = deliver;
+  const app = setup(async (channel, deliver) => {
+    if (channel === CHANGE_CHANNEL) notify = deliver;
     return { async unlisten() {} };
   });
   const response = await app.request("/api/events", { headers: { cookie: id } });
@@ -341,7 +341,7 @@ test("an open change feed closes before delivering a change once its credential 
   }
 });
 
-test("an idle change feed rechecks the credential at the heartbeat and disconnects", async () => {
+test("an idle change feed rechecks the credential within a minute of heartbeats and disconnects", async () => {
   vi.useFakeTimers();
   const app = setup();
   const response = await app.request("/api/events", { headers: { cookie: id } });
@@ -349,8 +349,11 @@ test("an idle change feed rechecks the credential at the heartbeat and disconnec
   try {
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("event: ready");
     mocks.isCurrentBrowserSession.mockResolvedValue(false);
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(await reader.read()).toEqual({ done: true, value: undefined });
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Until the check, the stream carries only content-free pings.
+    let text = "";
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) text += new TextDecoder().decode(chunk.value);
+    expect(text.split("\n\n").filter(Boolean).every((frame) => frame.startsWith("event: ping"))).toBe(true);
   } finally {
     await reader.cancel();
   }

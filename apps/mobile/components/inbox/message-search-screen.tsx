@@ -1,7 +1,8 @@
 import { SEARCH_QUERY_MAX_LENGTH, SearchQuerySchema, type SearchResult } from "@ownbot/contracts";
 import { useIsFocused, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { FlatList, Pressable, Text, TextInput, View } from "react-native";
+import { FlatList, Pressable, View } from "react-native";
+import { Text, TextInput } from "../shared/text";
 import { chatMessageLink } from "../../lib/inbox/chat-link";
 import { loadMessageSearch, SearchConnectionError } from "../../lib/inbox/message-search";
 import { useBots } from "../../lib/inbox/use-inbox";

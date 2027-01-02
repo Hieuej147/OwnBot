@@ -1,5 +1,5 @@
-import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
-import { TASK_REPORT_EVENT, TaskReportSchema, type RunScope, type RunStatus, type TaskReport } from "@ownbot/contracts";
+import { and, desc, eq, gt, isNull, lt, sql } from "drizzle-orm";
+import { TASK_REPORT_EVENT, TaskReportSchema, type RunScope, type RunStatus, type TaskReport, type ThreadTaskReportPage } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { bots, events, messagingRunOrigins, runs, tasks, threads } from "../schema.ts";
 import { insertEvents } from "./events.ts";
@@ -9,7 +9,9 @@ import { channelThreadGuard } from "./threads.ts";
 import { recordTaskThreadActivity, taskThreadScope } from "./task-activity.ts";
 import { plainTaskPreview, taskFailureReason, taskPendingMessage } from "./task-status.ts";
 
-const reportEvent = and(eq(events.type, "CUSTOM"), isNull(events.runId), sql`${events.payload}->>'name' = ${TASK_REPORT_EVENT}`);
+const reportEvent = and(sql`${events.type} = 'CUSTOM'`, isNull(events.runId), sql`${events.payload}->>'name' = ${TASK_REPORT_EVENT}`);
+const REPORT_PAGE_SIZE = 100;
+type ReportScope = { userId: string; threadId: string };
 
 /** The origin's row lock orders reports with its other thread events, without joining its message branch. */
 async function lockTaskReportOrigin(tx: DbTransaction, userId: string, threadId: string) {
@@ -72,14 +74,30 @@ export async function recordTaskNeedsInput(tx: DbTransaction, scope: RunScope): 
   await recordTaskThreadActivity(tx, scope);
 }
 
-export async function listTaskReports(db: Db, scope: { userId: string; threadId: string }, recent?: number): Promise<TaskReport[]> {
-  const query = db.select({ seq: events.seq, createdAt: events.createdAt, value: sql<unknown>`${events.payload}->'value'` }).from(events)
+function taskReportRows(db: Db, scope: ReportScope, limit: number, context?: "current" | "earlier", before?: number) {
+  return db.select({ seq: events.seq, createdAt: events.createdAt, value: sql<unknown>`${events.payload}->'value'` }).from(events)
     .innerJoin(threads, and(eq(threads.id, events.threadId), eq(threads.userId, scope.userId)))
-    .where(and(eq(events.threadId, scope.threadId), reportEvent, recent === undefined ? undefined : gt(events.seq, threads.resetSeq)))
-    .orderBy(desc(events.seq));
-  const rows = await (recent === undefined ? query : query.limit(recent));
+    .where(and(eq(events.threadId, scope.threadId), reportEvent,
+      context === "earlier" ? lt(events.seq, threads.resetSeq) : context === "current" ? gt(events.seq, threads.resetSeq) : undefined,
+      before === undefined ? undefined : lt(events.seq, before)))
+    .orderBy(desc(events.seq)).limit(limit);
+}
+
+function parseReports(rows: Awaited<ReturnType<typeof taskReportRows>>): TaskReport[] {
   return rows.reverse().flatMap(({ seq, createdAt, value }) => {
     const event = TaskReportSchema.safeParse({ ...(value as object), seq, createdAt: createdAt.toISOString() });
     return event.success ? [event.data] : [];
   });
+}
+
+export async function listTaskReports(db: Db, scope: ReportScope, recent?: number): Promise<TaskReport[]> {
+  return parseReports(await taskReportRows(db, scope, Math.min(recent ?? REPORT_PAGE_SIZE, REPORT_PAGE_SIZE), recent === undefined ? undefined : "current"));
+}
+
+export async function listTaskReportPage(db: Db, scope: ReportScope, context: "current" | "earlier", before?: number): Promise<ThreadTaskReportPage> {
+  const rows = await taskReportRows(db, scope, REPORT_PAGE_SIZE + 1, context, before);
+  const page = rows.slice(0, REPORT_PAGE_SIZE);
+  // Advance by stored rows so a legacy payload that fails validation cannot stall the cursor.
+  const nextCursor = rows.length > REPORT_PAGE_SIZE ? page.at(-1)!.seq : null;
+  return { taskReports: parseReports(page), nextCursor };
 }

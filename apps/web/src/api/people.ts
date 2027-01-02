@@ -1,4 +1,4 @@
-import { MemberWebAccessSettingSchema, MemberWebVisitsSchema, type OwnerGatewayProvider, type OwnerProviderGrantBody, type ModelGatewayProvider, type SharedProviderQuota, type AuthEvent, type Person, type UserRole, AuthEventsResponseSchema, PeopleResponseSchema } from "@ownbot/contracts";
+import { MemberWebAccessSettingSchema, MemberWebVisitsSchema, OwnerProviderGrantBodySchema, type OwnerGatewayProvider, type OwnerProviderGrantBody, type ModelGatewayProvider, type SharedProviderQuota, type AuthEvent, type Person, type UserRole, AuthEventsResponseSchema, PeopleResponseSchema } from "@ownbot/contracts";
 import { apiJson, apiNoContent } from "./client";
 
 /** Everybody in the deployment (administrators only). */
@@ -26,7 +26,7 @@ export async function listSignInActivity(limit = 50): Promise<AuthEvent[]> {
 
 export function changeOwnerProvider(personId: string, provider: OwnerGatewayProvider, grant?: OwnerProviderGrantBody) {
   return apiNoContent(`/api/admin/people/${encodeURIComponent(personId)}/owner-providers/${provider}`, grant
-    ? { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(grant) }
+    ? { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(OwnerProviderGrantBodySchema.parse(grant)) }
     : { method: "DELETE" });
 }
 

@@ -1,13 +1,12 @@
 import { tableRowOrder, type TableRow, type TableSort } from "@ownbot/client-core";
 import { useMemo, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from "react-native";
+import { Pressable, ScrollView, View, useWindowDimensions } from "react-native";
+import { Text, TextInput } from "../shared/text";
 import { Button } from "../shared/button";
 import { Icon } from "../shared/icon";
 
-const pageSize = 30;
-
-export function DataTable({ title, columns, rows, renderDetail }: {
-  title: string; columns: string[]; rows: TableRow[]; renderDetail?: (index: number) => ReactNode;
+export function DataTable({ title, columns, rows, renderDetail, pageSize = 30 }: {
+  title: string; columns: string[]; rows: TableRow[]; renderDetail?: (index: number) => ReactNode; pageSize?: number | undefined;
 }) {
   const { fontScale } = useWindowDimensions();
   const [frameWidth, setFrameWidth] = useState(0);

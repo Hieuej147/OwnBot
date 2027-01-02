@@ -104,7 +104,12 @@ export async function updateThreadReadState(db: Db, scope: Scope, action: Thread
       updates.manualUnreadSeq = await appendReadEvent(tx, scope, THREAD_MARKED_UNREAD_EVENT);
     }
     await tx.update(threads).set(updates).where(ownThread(scope));
-    await publishChanges(tx, [{ userIds: [scope.userId], change: { topic: "thread", id: scope.threadId } }]);
-    return threadReadPosition({ ...thread, ...updates });
+    const position = threadReadPosition({ ...thread, ...updates });
+    await publishChanges(tx, [
+      { userIds: [scope.userId], change: { topic: "thread-read", id: scope.threadId, position } },
+      // thread-read names no bot, so a client without this chat cached learns a bot's unread count changed from here.
+      ...(position.unread !== current.unread ? [{ userIds: [scope.userId], change: { topic: "bots" as const } }] : []),
+    ]);
+    return position;
   });
 }

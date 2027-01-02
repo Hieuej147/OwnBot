@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { IconChevronLeft } from "@tabler/icons-react";
-import { CLI_APPROVAL_LIMIT, KUBERNETES_CLI_SIGNIN_UNAVAILABLE, defaultProviderNativeToolMode, NATIVE_TOOL_APPROVAL_NOTICE, OWNBOT_ONLY_UNAVAILABLE_NOTICE, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, supportsOwnBotOnly, type ProviderCommand, type ProviderId, type ProviderNativeToolMode, type ProviderSetting } from "@ownbot/contracts";
+import { CLI_APPROVAL_LIMIT, KUBERNETES_CLI_SIGNIN_UNAVAILABLE, DEFAULT_PROVIDER_NATIVE_TOOL_MODE, NATIVE_TOOL_APPROVAL_NOTICE, OWNBOT_ONLY_UNAVAILABLE_NOTICE, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, supportsOwnBotOnly, type ProviderCommand, type ProviderId, type ProviderNativeToolMode, type ProviderSetting } from "@ownbot/contracts";
 import { Link } from "react-router-dom";
 import { providerAnchor, settingsPath } from "../../app/routes";
 import { isConnected, providerStatus } from "@ownbot/client-core";
@@ -163,7 +163,7 @@ export function ProviderDetails({ setting, owner, checksEnabled, nativeTools }: 
         <h2 id="provider-detail-name" className="text-lg font-semibold">{name}</h2>
         <Badge>{providerStatus(setting)}</Badge>
       </div>
-      {owner && <ProviderNativeTools id={id} mode={nativeTools ?? defaultProviderNativeToolMode(id)} />}
+      {owner && <ProviderNativeTools id={id} mode={nativeTools ?? DEFAULT_PROVIDER_NATIVE_TOOL_MODE} />}
       {PROVIDER_NATIVE_APPROVALS[id] !== "enforced" && <p className="text-sm text-muted-foreground">{CLI_APPROVAL_LIMIT}</p>}
       {setting.signInUnavailableReason ? <p className="text-sm text-muted-foreground">{KUBERNETES_CLI_SIGNIN_UNAVAILABLE}</p>
         : installed && <ProviderConnection setting={setting} pending={pending} onCommand={onCommand} />}

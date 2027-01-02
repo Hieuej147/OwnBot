@@ -52,10 +52,12 @@ describe("describeRunError", () => {
   });
 
   it("maps the fixed interrupted message to a fixed description", () => {
+    // A run is interrupted by a host restart, a shutdown, or a worker that stopped renewing its lease while the server kept running.
+    expect(INTERRUPTED_RUN_ERROR_MESSAGE).toBe("The run was interrupted because the host restarted or stopped responding.");
     expect(describeRunError(INTERRUPTED_RUN_ERROR_MESSAGE)).toEqual({
       kind: "unknown",
       title: "Interrupted",
-      hint: "The bot's run stopped before it finished. Try again.",
+      hint: "The host restarted or stopped responding before the run finished. Try again.",
     });
   });
 

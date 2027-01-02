@@ -6,7 +6,8 @@ import {
   type AnswerApprovalBody, type ApprovalInboxItem, type SecretRequestCard, type ThreadRecord,
 } from "@ownbot/contracts";
 import { useImperativeHandle, useReducer, useRef, useState, type ComponentRef, type Ref } from "react";
-import { AccessibilityInfo, ScrollView, Text, View } from "react-native";
+import { AccessibilityInfo, ScrollView, View } from "react-native";
+import { Text } from "../shared/text";
 import { foregroundRequest } from "../../lib/api/host";
 import { answerPath, createAnswerQueue, decision, isExpired } from "../../lib/approvals/answers";
 import { AnswerError, answerInbox, saveAllowRule } from "../../lib/approvals/api";

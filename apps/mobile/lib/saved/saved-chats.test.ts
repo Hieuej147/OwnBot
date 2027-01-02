@@ -38,6 +38,51 @@ test("keeps the last 100 messages on the current branch and omits in-flight text
   expect(saved?.history.messages.some((row) => row.runId === uuid(80))).toBe(false);
 });
 
+test("shows a saved chat synchronously, from memory or from disk, so an opened chat draws without a skeleton", async () => {
+  const { files, backend } = storage();
+  const chats = createSavedChats(backend, new AbortController().signal);
+  expect(chats.peekChat(thread(1).id)).toBeUndefined();
+  await chats.writeChat(thread(1), { messages: [message(0)], headId: "message-0" });
+  expect(chats.peekChat(thread(1).id)?.history.messages.map((row) => row.id)).toEqual(["message-0"]);
+
+  // A new app start has no memory copy and reads the newest file directly.
+  const restarted = createSavedChats({ ...backend, readSync: (name) => new TextDecoder().decode(files.get(name)) }, new AbortController().signal);
+  expect(restarted.peekChat(thread(1).id)?.thread.id).toBe(thread(1).id);
+  await restarted.removeChat(thread(1).id);
+  expect(restarted.peekChat(thread(1).id)).toBeUndefined();
+});
+
+test("stores the start of a running reply for the next app start, and forgets it with the run or the chat", async () => {
+  const { files, backend } = storage();
+  const readSync = (name: string) => new TextDecoder().decode(files.get(name));
+  const chats = createSavedChats({ ...backend, readSync }, new AbortController().signal);
+  const frames = [{ event: "message", seq: 5, data: JSON.stringify({ type: "RUN_STARTED", threadId: thread(1).id, runId: uuid(80) }) }];
+  const run = { runId: uuid(80), startSeq: 5, headId: "message-0", frames };
+  expect(chats.peekRecord("run", thread(1).id)).toBeUndefined();
+  await chats.writeRecord("run", thread(1).id, run);
+  expect(chats.peekRecord("run", thread(1).id)).toEqual(run);
+  // A new app start reads the newest copy synchronously.
+  const restarted = createSavedChats({ ...backend, readSync }, new AbortController().signal);
+  expect(restarted.peekRecord("run", thread(1).id)).toEqual(run);
+  await restarted.removeRecord("run", thread(1).id);
+  expect(restarted.peekRecord("run", thread(1).id)).toBeUndefined();
+  expect([...files.keys()].some((name) => name.startsWith("run-"))).toBe(false);
+
+  // A write replaced before it ran is skipped, so an ended run is not written back.
+  const writing = chats.writeRecord("run", thread(2).id, { ...run, frames });
+  const removing = chats.removeRecord("run", thread(2).id);
+  await Promise.all([writing, removing]);
+  expect([...files.keys()].some((name) => name.startsWith(`run-${thread(2).id}`))).toBe(false);
+
+  await chats.writeRecord("run", thread(3).id, run);
+  await chats.removeChat(thread(3).id);
+  expect(createSavedChats({ ...backend, readSync }, new AbortController().signal).peekRecord("run", thread(3).id)).toBeUndefined();
+
+  // A broken copy is ignored.
+  files.set(`run-${thread(4).id}.1.json`, new TextEncoder().encode("{"));
+  expect(createSavedChats({ ...backend, readSync }, new AbortController().signal).peekRecord("run", thread(4).id)).toBeUndefined();
+});
+
 test("keeps the inbox and evicts the least recently used chat at 40 copies", async () => {
   const { files, backend } = storage();
   const cache = createSavedChats(backend, new AbortController().signal);

@@ -9,7 +9,7 @@ import { useSessionServices } from "../session/session-root";
 export function useChatRead(id: string, position: ThreadReadPosition | undefined, focused: boolean,
   foreground: AbortSignal | undefined, request: HostRequest, displayed: boolean) {
   const visit = useRef<ThreadReadVisit>({});
-  const { changes, saved } = useSessionServices();
+  const { saved } = useSessionServices();
   const client = useQueryClient();
   const active = useRef<AbortSignal | undefined>(undefined);
   const suppress = useCallback(() => { visit.current = { ...visit.current, suppressed: true }; }, []);
@@ -40,7 +40,6 @@ export function useChatRead(id: string, position: ThreadReadPosition | undefined
         if (signal.aborted || (visit.current.seen?.seq ?? 0) > state.seq) return;
         cacheChatUnread(client, id, state.unread);
         void saved.updateUnread(id, state.unread, foreground);
-        changes.publish({ topic: "thread", id });
       }).catch(() => {
         if (signal.aborted && visit.current.requested === seq) delete visit.current.requested;
       });
@@ -48,7 +47,7 @@ export function useChatRead(id: string, position: ThreadReadPosition | undefined
     return () => {
       cancelAnimationFrame(frame);
     };
-  }, [changes, client, displayed, focused, foreground, id, position, request, saved]);
+  }, [client, displayed, focused, foreground, id, position, request, saved]);
 
   return suppress;
 }

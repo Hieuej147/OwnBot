@@ -79,7 +79,7 @@ export function taskFailureReason(code: string | null, message: string | null) {
       if (message === PROVIDER_RUN_ERROR_MESSAGES.mcpLoad) return "The bot could not connect to one of its tools.";
       if (message === PROVIDER_RUN_ERROR_MESSAGES.notInstalled) return "The bot’s provider is missing from the host.";
       return Object.values(PROVIDER_RUN_ERROR_MESSAGES).find((known) => known === message) ?? "something went wrong during the run";
-    case "interrupted": return "The host stopped during the run.";
+    case "interrupted": return "The host restarted or stopped responding during the run.";
     case "timeout": return "The run took longer than the time limit.";
     case "remote": {
       const safe = remoteRunErrorMessage(message);

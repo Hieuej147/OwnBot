@@ -1,7 +1,7 @@
 import { recordTaskThreadActivity } from "./task-activity.ts";
 import { actorAccessCondition } from "./actor-access.ts";
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from "drizzle-orm";
-import { SHARED_CLI_PROVIDERS, supportsSharedProvider, type BotAccessLevel, type ProviderId } from "@ownbot/contracts";
+import { SHARED_CLI_PROVIDERS, supportsSharedProvider, type BotAccessLevel, type ChangeEvent, type ProviderId } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { bots, hostBotGrants, hostMcpGrants, hostMemberProviders, mcpServers, revokedAccess, threads, userRoles, users } from "../schema.ts";
 import { threadChange } from "./thread-changes.ts";
@@ -25,6 +25,14 @@ function hasRole(userId: string | SQLWrapper, manage: boolean) {
       ${manage ? sql`and ${isManagerRole()}` : sql``}
       and ${hostRoleNotRevoked()}
   )`;
+}
+
+/** Tell the host's owner and admins about a change that only managers see, such as invitations. */
+export async function publishManagerChange(tx: DbTransaction, change: ChangeEvent): Promise<void> {
+  const managers = await tx.select({ userId: userRoles.userId }).from(userRoles)
+    .innerJoin(users, eq(users.id, userRoles.userId))
+    .where(and(isManagerRole(), hostRoleNotRevoked()));
+  if (managers.length) await publishChanges(tx, [{ userIds: managers.map(({ userId }) => userId), change }]);
 }
 
 export function hostManagerCondition(userId: string | SQLWrapper) {
@@ -85,12 +93,15 @@ export async function publishBotChanges(
   await publishChanges(tx, [{ userIds: [...recipients.map(({ userId }) => userId), ...(options.also ?? [])], change: { topic: "bots" } }]);
 }
 
+/**
+ * A run of the thread changed state. The bot list shows run activity only from the caller's own
+ * chats, so only the thread owner's list changes: the rest of the bot's audience is not told.
+ */
 export async function publishThreadBotChange(tx: DbTransaction, scope: { userId: string; threadId: string }): Promise<void> {
-  const [thread] = await tx.select({ id: threads.id, userId: threads.userId, botId: threads.botId }).from(threads)
+  const [thread] = await tx.select({ id: threads.id, userId: threads.userId }).from(threads)
     .where(and(eq(threads.id, scope.threadId), eq(threads.userId, scope.userId)));
   if (thread) {
-    await publishBotChanges(tx, [thread.botId]);
-    await publishChanges(tx, [threadChange(thread)]);
+    await publishChanges(tx, [{ userIds: [thread.userId], change: { topic: "bots" } }, threadChange(thread)]);
     await recordTaskThreadActivity(tx, scope);
   }
 }

@@ -155,3 +155,36 @@ test("rejects an invalid identity and never stores the unverified key", async ()
   await expect(controller.connect(first, key)).rejects.toThrow("Could not verify the key");
   expect(write).not.toHaveBeenCalled();
 });
+
+test("coming back to the app keeps an unchanged identity and checks it again only after a while", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    let current = user;
+    const transport = vi.fn<HostRequest>(async () => Response.json({ user: current }));
+    const { controller, until, foreground } = fixture(transport, JSON.stringify({ origin: first, key, me: { user } }));
+    await until("signed-in");
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+    const published = vi.fn();
+    controller.subscribe(published);
+    const signedIn = controller.getState();
+    foreground.abort();
+    controller.setForeground(undefined);
+    const back = new AbortController();
+    controller.setForeground(back.signal);
+    await Promise.resolve();
+    // One update hands the new foreground signal to the session; the identity is not checked again yet.
+    expect(published).toHaveBeenCalledTimes(2);
+    expect(transport).toHaveBeenCalledTimes(1);
+    const state = controller.getState();
+    expect(state.status === "signed-in" && signedIn.status === "signed-in" && state.me).toBe(signedIn.status === "signed-in" && signedIn.me);
+
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    current = { ...user, role: "admin" };
+    back.abort();
+    controller.setForeground(undefined);
+    const later = new AbortController();
+    controller.setForeground(later.signal);
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => { const next = controller.getState(); expect(next.status === "signed-in" && next.me.user.role).toBe("admin"); });
+  } finally { vi.useRealTimers(); }
+});

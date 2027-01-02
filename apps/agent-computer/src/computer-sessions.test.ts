@@ -1,14 +1,16 @@
 import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
-import { openSync } from "node:fs";
+import { chmodSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import type { Duplex } from "node:stream";
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
-  AGENT_STDIO_PROTOCOL, AgentStdioOutputSchema, authorityPayload, type SandboxAuthority,
+  AGENT_STDIO_PLAN_USAGE_HEADER, AGENT_STDIO_PROTOCOL, AgentStdioOutputSchema, authorityPayload, type SandboxAuthority,
 } from "../../../packages/contracts/src/sandbox.ts";
 import { createAuthorityCheck } from "./authority.ts";
 import { createComputerServer } from "./server.ts";
@@ -20,9 +22,9 @@ const sign = (authority: SandboxAuthority) => createHmac("sha256", token).update
 vi.mock("node:child_process", { spy: true });
 
 function upgrade(port: number, path: string, headers: Record<string, string>) {
-  return new Promise<{ socket: Duplex; head: Buffer }>((resolve, reject) => {
+  return new Promise<{ socket: Duplex; head: Buffer; headers: import("node:http").IncomingHttpHeaders }>((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port, path, headers: { authorization: `Bearer ${token}`, connection: "Upgrade", ...headers } });
-    req.once("upgrade", (_res, socket, head) => resolve({ socket, head }));
+    req.once("upgrade", (res, socket, head) => resolve({ socket, head, headers: res.headers }));
     req.once("response", (res) => { res.resume(); reject(new Error(`Upgrade refused with ${res.statusCode}`)); });
     req.once("error", reject);
     req.end();
@@ -41,7 +43,7 @@ const fixture = `
     }));
     process.stdin.pipe(process.stdout);
   }
-  if (process.argv[1] === "escape") {
+  if (process.argv.includes("escape")) {
     const server = spawn(process.execPath, ["-e",
       'const http = require("node:http"); const server = http.createServer((_, res) => res.end("still serving")); server.listen(0, "127.0.0.1", () => { process.send(server.address().port); process.disconnect(); });'
     ], { detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
@@ -57,6 +59,12 @@ test.each(["exit", "cancel"])("a CLI %s leaves its background server and compute
   const fixturePids = new Set<number>();
   const sockets = new Set<Duplex>();
   const strays = () => readProcesses().filter(({ pid, state }) => fixturePids.has(pid) && state !== "Z").map(({ pid }) => pid);
+  // An executable file like the real CLI, so gateway launch flags placed before the session arguments reach it.
+  const fixtureDir = mkdtempSync(join(tmpdir(), "ownbot-cli-fixture-"));
+  onTestFinished(() => rmSync(fixtureDir, { recursive: true, force: true }));
+  const cli = join(fixtureDir, "claude");
+  writeFileSync(cli, `#!${process.execPath}\n${fixture}`);
+  chmodSync(cli, 0o755);
   const server = createComputerServer({
     token, sessionCapacity: 2, strays,
     health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
@@ -70,7 +78,7 @@ test.each(["exit", "cancel"])("a CLI %s leaves its background server and compute
       writeRaw: async () => ({ bytes: 0 }),
     },
     retire, agent: { catalog: new Map([["claude", {
-      command: process.execPath, args: ["-e", fixture], env: { HOME: "/opt/ownbot/provider-home" }, modelGateway: true,
+      command: cli, args: [], env: { HOME: "/opt/ownbot/provider-home" }, modelGateway: true,
     }]]) },
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -91,7 +99,9 @@ test.each(["exit", "cancel"])("a CLI %s leaves its background server and compute
       userId, botId, generation: 1, fence: 2, runId: crypto.randomUUID(), sessionId: crypto.randomUUID(),
       operationId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 15_000,
     };
-    const { socket } = await upgrade(port, "/agent/stdio", { upgrade: AGENT_STDIO_PROTOCOL });
+    const { socket, headers } = await upgrade(port, "/agent/stdio", { upgrade: AGENT_STDIO_PROTOCOL });
+    // The worker sends plan usage headers only to a computer that says it accepts them.
+    expect(headers[AGENT_STDIO_PLAN_USAGE_HEADER]).toBe("1");
     sockets.add(socket);
     const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
     const output = async () => {

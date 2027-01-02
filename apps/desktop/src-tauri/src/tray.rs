@@ -21,6 +21,7 @@ struct TrayItems {
     background_count: MenuItem<tauri::Wry>,
     background_stop: MenuItem<tauri::Wry>,
     autostart: CheckMenuItem<tauri::Wry>,
+    notifications: CheckMenuItem<tauri::Wry>,
 }
 
 pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<()> {
@@ -59,6 +60,14 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
         "Start at login",
         start_at_login.is_ok(),
         start_at_login.unwrap_or(config.autostart),
+        None::<&str>,
+    )?;
+    let notifications = CheckMenuItem::with_id(
+        app,
+        "notifications",
+        "Show notifications",
+        true,
+        config.show_notifications,
         None::<&str>,
     )?;
     let computer_status = item(app, "computer-status", "Computer: off", false)?;
@@ -102,6 +111,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
             &background_stop,
             &sign_out,
             &autostart,
+            &notifications,
             &updates,
             &about,
             &quit,
@@ -121,6 +131,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
             "computer-stop" => computer::turn_off(app),
             "background-stop" => app.state::<Desktop>().commands.background.stop_all(),
             "autostart" => toggle_autostart(app),
+            "notifications" => toggle_notifications(app),
             "updates" => {
                 app.state::<Desktop>().check_updates.notify_one();
                 window::show_about(app);
@@ -140,6 +151,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
     app.manage(TrayItems {
         unread,
         autostart,
+        notifications,
         computer_status,
         screen_status,
         computer_enabled,
@@ -247,6 +259,19 @@ fn toggle_autostart(app: &AppHandle) {
     let _ = items
         .autostart
         .set_checked(plugin.is_enabled().unwrap_or(previous));
+}
+
+/// Informational notices only: notices about bots acting on this computer always show.
+fn toggle_notifications(app: &AppHandle) {
+    let state = app.state::<Desktop>();
+    let enabled = !state.config.get().show_notifications;
+    let _ = state
+        .config
+        .change(|config| config.show_notifications = enabled);
+    let _ = app
+        .state::<TrayItems>()
+        .notifications
+        .set_checked(state.config.get().show_notifications);
 }
 
 pub(crate) fn unread(app: &AppHandle, count: u64) {

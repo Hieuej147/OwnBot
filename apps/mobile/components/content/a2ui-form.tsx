@@ -7,11 +7,14 @@ import {
 import { uuid } from "expo";
 import * as SecureStore from "expo-secure-store";
 import { createContext, useContext, useLayoutEffect, useMemo, useReducer, useState, type ReactNode } from "react";
-import { Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
+import { Text, TextInput } from "../shared/text";
 import { useTheme } from "../../lib/appearance/theme";
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { Button } from "../shared/button";
 import { Checkable } from "./checkable";
+import { textOnHex } from "@ownbot/client-core";
+import { useVisualScope } from "./visual-scope";
 
 const input = "min-h-12 rounded-xl border border-border bg-card px-2.5 py-2 text-base text-foreground";
 const chips = "flex-row flex-wrap gap-2";
@@ -73,13 +76,18 @@ export function SurfaceComposition({ input, root, revision, preview, form, edita
   </FormContext.Provider>;
 }
 
-function useField<T extends A2uiActionValue>(path: string | undefined, fallback: T) {
+export function useField<T extends A2uiActionValue>(path: string | undefined, fallback: T) {
   const form = useContext(FormContext);
   return {
     value: (path === undefined ? fallback : form.values.get(path) ?? fallback) as T,
     disabled: !form.editable || path === undefined,
     update: (value: T) => { if (path !== undefined) form.update(path, value); },
   };
+}
+
+export function useSurfaceEvent(componentId: string) {
+  const form = useContext(FormContext);
+  return { disabled: !form.canSubmit, send: (name: string) => form.submit(componentId, name) };
 }
 
 export function useCustomValue(path: string | undefined, fallback: A2uiActionValue | undefined) {
@@ -206,9 +214,11 @@ export function ActionButton({ component, children }: Pick<A2uiRenderNode, "chil
   component: Extract<A2uiRenderNode["component"], { component: "Button" }>;
 }) {
   const form = useContext(FormContext);
+  const { primary: surfacePrimary } = useVisualScope();
   const label = children[0]?.component;
   if (label?.component !== "Text") return null;
   const primary = component.variant === "primary";
+  const color = component.color ?? surfacePrimary;
   const { action } = component;
   const disabled = "functionCall" in action ? !form.canInvoke : !form.canSubmit;
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
@@ -216,8 +226,10 @@ export function ActionButton({ component, children }: Pick<A2uiRenderNode, "chil
       if ("functionCall" in action) form.invoke(component.id, action.functionCall);
       else form.submit(component.id, action.event.name);
     }}
+    style={primary ? { backgroundColor: color } : { borderColor: component.color }}
     className={`min-h-12 min-w-12 items-center justify-center rounded-lg p-2.5 active:opacity-80 disabled:opacity-50 ${
       component.variant === "borderless" ? "" : "border border-border"} ${primary ? "bg-primary" : "bg-card"}`}>
-    <Text className={`font-semibold ${primary ? "text-primary-foreground" : "text-foreground"}`}>{label.text}</Text>
+    <Text className={`font-semibold ${primary ? "text-primary-foreground" : "text-foreground"}`}
+      style={{ color: label.color ?? (color && primary ? textOnHex(color) : color) }}>{label.text}</Text>
   </Pressable>;
 }

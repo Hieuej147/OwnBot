@@ -1,5 +1,5 @@
 import { useIsFocused, useRouter } from "expo-router";
-import { Text } from "react-native";
+import { Text } from "../shared/text";
 import { useGroups } from "../../lib/groups/queries";
 import { Row, RowGroup } from "../shared/form";
 import { ListScreen } from "../shared/list-screen";

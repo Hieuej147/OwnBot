@@ -17,7 +17,7 @@ Follow [Development](../../docs/development.md#start-the-stack) to prepare Postg
 
 The API defaults to port `3000`. `GET /health` checks database connectivity. Use the [configuration reference](../../docs/configuration.md) for auth, storage, and relay settings. The [client guide](../../packages/contracts/README.md) lists HTTP and event contracts.
 
-Chat lists include unread state and the bot overview counts unread chats for the signed-in person. Clients update that state using the position from displayed history. A successful change refreshes other devices through the authenticated change feed.
+Chat lists include unread state and the bot overview counts unread chats for the signed-in person. Clients update that state using the position from displayed history. A successful change reaches the reader's other devices as a `thread-read` or `channel-read` hint with the new position through the authenticated change feed, which every API replica receives from Postgres `LISTEN`.
 
 Authenticated users can upload one file per request for a bot they can use. Retrying with the same upload ID returns the same file. A chat send carries artifact IDs, which the server resolves under the sender’s account and bot before admitting the run. See the [chat file endpoints](../../packages/contracts/README.md#chat-files).
 

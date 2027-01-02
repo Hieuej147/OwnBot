@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useContext, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import {
   IconAlertTriangle, IconArrowDown, IconArrowRight, IconArrowUp, IconBell, IconCalendar, IconChartBar,
@@ -11,9 +11,10 @@ import {
   a2uiCatalog, a2uiDisplayTitle, a2uiMediaSource, comparisonColumns, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
   type A2uiMediaResolution, type A2uiFlow, type A2uiImage, type A2uiImageGallery, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
 } from "@ownbot/contracts";
-import { layoutFlow, videoEmbedUrl } from "@ownbot/client-core";
-import { artifactContentUrl } from "../../lib/chat/artifacts";
-import { a2uiFormRenderers, SurfaceComposition, useA2uiBoundText, useA2uiCustomValue, type SubmitSurfaceAction } from "./a2ui-form";
+import { layoutFlow, textOnHex, videoEmbedUrl } from "@ownbot/client-core";
+import { artifactContentUrl, loadModelArtifact } from "../../lib/chat/artifacts";
+import { a2uiAccent, a2uiFormRenderers, SurfaceComposition, useA2uiBoundText, useA2uiCustomValue, type SubmitSurfaceAction } from "./a2ui-form";
+import { Accordion, Avatar, ColorPicker, Countdown, Navigation, Overlay, PageControls, ProgressRing, RadioCards, Rating, Segmented, Toggle, Tooltip, useVisualPages } from "./a2ui-extras";
 import { useNearViewport } from "../../lib/chat/use-near-viewport";
 import { useRecentPage } from "../../lib/chat/use-recent-page";
 import DataTable from "./a2ui-table";
@@ -26,6 +27,9 @@ import { PageReplyContext } from "./page-reply";
 import { VisualFallback } from "./visual-fallback";
 
 const MediaContext = createContext<{ resolutions?: A2uiMediaResolution[] | undefined; preview: boolean }>({ preview: false });
+const PrimaryContext = createContext<string | undefined>(undefined);
+const primaryStyle = (color: string | undefined) => color
+  ? { "--a2ui-primary": color, "--a2ui-on-primary": textOnHex(color) } as CSSProperties : undefined;
 
 function MediaPlaceholder({ title, alt }: { title?: string | undefined; alt?: string | undefined }) {
   const { preview } = useContext(MediaContext);
@@ -78,9 +82,9 @@ function Media({ image, link, fill = false }: { image?: A2uiImage | undefined; l
   </>;
 }
 
-function SurfaceLink({ label, url, className }: { label: string; url: string; className: string }) {
+function SurfaceLink({ label, url, className, color }: { label: string; url: string; className: string; color?: string | undefined }) {
   return <a href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
-    className={`${className} focus-visible:outline-2 focus-visible:outline-ring`}>
+    className={`${className} focus-visible:outline-2 focus-visible:outline-ring`} style={{ color }}>
     {label} <span className="text-muted-foreground">({new URL(url).hostname})</span>
   </a>;
 }
@@ -154,8 +158,8 @@ function ImageGallery({ data }: { data: A2uiImageGallery }) {
   </TitledBlock>;
 }
 
-function ComparisonView({ data }: { data: Comparison }) {
-  return <DataTable title={data.title} columns={comparisonColumns(data)} rows={data.items} renderRow={(index, position) => {
+function ComparisonView({ data, pageSize }: { data: Comparison; pageSize?: number | undefined }) {
+  return <DataTable title={data.title} columns={comparisonColumns(data)} rows={data.items} pageSize={pageSize} renderRow={(index, position) => {
     const item = data.items[index]!;
     return <tr key={index} data-row={index} aria-rowindex={position + 2}>
       <th scope="row" className="border-t border-border px-3 py-2 align-top font-medium wrap-anywhere">{item.label}<Media {...item} /></th>
@@ -311,6 +315,34 @@ function renderChildren(children: A2uiRenderNode[]) {
   return mapChildren(children, (child, key) => <A2uiNodeView key={key} {...child} />);
 }
 
+function glyph(name: keyof typeof icons) {
+  const Glyph = icons[name];
+  return <Glyph aria-hidden="true" className="size-[1em] shrink-0" />;
+}
+
+function useVisualImage() {
+  const { resolutions } = useContext(MediaContext);
+  return (image: Parameters<typeof a2uiMediaSource>[2]) => {
+    const { artifactId } = a2uiMediaSource(resolutions, "image", image);
+    return artifactId ? artifactContentUrl(artifactId, true) : undefined;
+  };
+}
+
+function SurfaceOverlay({ component, children }: CatalogProps<Extract<A2uiRenderComponent, { component: "Modal" | "Popover" }>>) {
+  const primary = useContext(PrimaryContext);
+  const trigger = children[0];
+  const content = children[1];
+  if (!trigger || !content) return null;
+  const display = trigger.component.component === "Button" ? trigger.children[0]?.component : trigger.component;
+  const label = display?.component === "Text" ? display.text : component.component === "Modal" ? "Open dialog" : "Open popover";
+  const complexTrigger = display?.component !== "Text" && display?.component !== "Icon";
+  return <Overlay kind={component.component} label={label} theme={primaryStyle(primary)}
+    complexTrigger={complexTrigger}
+    trigger={display?.component === "Icon" ? glyph(display.name) : complexTrigger ? <A2uiNodeView {...trigger} /> : label}>
+    <A2uiNodeView {...content} />
+  </Overlay>;
+}
+
 function SurfaceTabs({ component: { tabs }, children }: CatalogProps<Extract<A2uiRenderComponent, { component: "Tabs" }>>) {
   const entries = mapChildren(children, (child, key, index) => ({ child, key, title: tabs[index]!.title }));
   const [selected, setSelected] = useState(entries[0]!.key);
@@ -345,8 +377,8 @@ export const a2uiRenderers: CatalogRenderers = {
       </div>
     </div>;
   },
-  Card: ({ component: { padding = "medium" }, children }) =>
-    <div className={`min-w-0 rounded-lg border border-border bg-card text-card-foreground ${paddings[padding]}`}>{renderChildren(children)}</div>,
+  Card: ({ component: { padding = "medium", background }, children }) =>
+    <div style={{ backgroundColor: background }} className={`min-w-0 rounded-lg border border-border bg-card text-card-foreground ${paddings[padding]}`}>{renderChildren(children)}</div>,
   Grid: ({ component: { columns, columnsNarrow, minItemWidth = "medium", gap = "medium" }, children }) =>
     <div className="@container/a2ui-grid w-full min-w-0">
       <div className={`a2ui-grid grid min-w-0 ${gaps[gap]} ${columns === "auto" ? autoColumns[minItemWidth] : gridColumns[columns]} ${columnsNarrow === 2 ? "[--a2ui-grid-narrow:2]" : ""}`}>
@@ -356,13 +388,18 @@ export const a2uiRenderers: CatalogRenderers = {
         </div>)}
       </div>
     </div>,
-  List: ({ component, children }) => <ul role="list" className={`flex min-w-0 gap-2 ${component.direction === "horizontal" ? "flex-wrap" : "flex-col"}`}>
-    {mapChildren(children, (child, key) => <li key={key} className="min-w-0"><A2uiNodeView {...child} /></li>)}
-  </ul>,
-  Text: ({ component: { variant = "body", text }, valuePath }) => {
+  List: ({ component, children }) => {
+    const pages = useVisualPages(children.length, component.pageSize);
+    return <><ul role="list" className={`flex min-w-0 gap-2 ${component.direction === "horizontal" ? "flex-wrap" : "flex-col"}`}>
+      {mapChildren(children, (child, key, index) => index >= pages.start && index < pages.end
+        ? <li key={key} className="min-w-0"><A2uiNodeView {...child} /></li> : null)}
+    </ul><PageControls pages={pages} /></>;
+  },
+  Text: ({ component: { variant = "body", text, color }, valuePath }) => {
     const display = useA2uiBoundText(valuePath, text);
     const Tag = variant === "body" || variant === "caption" ? "p" : variant;
-    return <Tag className={`whitespace-pre-wrap wrap-anywhere ${textStyles[variant]}`}>{display}</Tag>;
+    return <Tag className={`whitespace-pre-wrap wrap-anywhere ${textStyles[variant]}`}
+      style={{ color: color ?? (Tag !== "p" ? "var(--a2ui-primary, inherit)" : undefined) }}>{display}</Tag>;
   },
   Divider: ({ component }) => component.axis === "vertical"
     ? <div role="separator" aria-orientation="vertical" className="min-h-4 w-px shrink-0 self-stretch bg-border" />
@@ -370,21 +407,23 @@ export const a2uiRenderers: CatalogRenderers = {
   Image: ({ component: { alt, artifactId, url } }) => artifactId
     ? <Media image={{ alt, artifactId }} fill /> : url ? <Media image={{ alt, url }} fill /> : null,
   Video: ({ component }) => <PlaybackMedia kind="video" media={component} />,
+  Model3D: ({ component }) => <Model3DBlock component={component} />,
   AudioPlayer: ({ component }) => <PlaybackMedia kind="audio" media={component} description={component.description} />,
   Icon: ({ component }) => {
     const Icon = icons[component.name];
-    return <Icon aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" />;
+    return <Icon aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" style={{ color: component.color }} />;
   },
   Tabs: SurfaceTabs,
-  Link: ({ component }) => <SurfaceLink {...component} className="inline-block rounded-md border border-border px-3 py-1.5 text-sm wrap-anywhere hover:bg-muted" />,
-  Table: ({ component: { data } }) => <TitledBlock title={data.title}><ComparisonView data={data} /></TitledBlock>,
+  Link: ({ component }) => <SurfaceLink {...component} color={component.color ?? "var(--a2ui-primary, inherit)"} className="inline-block rounded-md border border-border px-3 py-1.5 text-sm wrap-anywhere hover:bg-muted" />,
+  Table: ({ component: { data, pageSize } }) => <TitledBlock title={data.title}><ComparisonView data={data} pageSize={pageSize} /></TitledBlock>,
   Chart: ({ component: { data } }) => <TitledBlock title={data.title}><ChartView data={data} /></TitledBlock>,
   Stats: ({ component: { data } }) => <TitledBlock title={data.title}><StatsView data={data} /></TitledBlock>,
-  Progress: ({ component: { label, value } }) => <label className="block space-y-1 text-sm">
+  Progress: ({ component: { label, value, color } }) => <label className="block space-y-1 text-sm">
     <span className="block wrap-anywhere">{label} <span className="text-muted-foreground">{value}%</span></span>
-    <progress value={value} max={100} className="block h-2 w-full accent-primary" />
+    <progress value={value} max={100} style={{ accentColor: color ?? a2uiAccent }} className="block h-2 w-full accent-primary" />
   </label>,
-  Badge: ({ component }) => <span className="inline-block rounded-full border border-border bg-muted px-2 py-0.5 text-xs wrap-anywhere">{component.label}</span>,
+  Badge: ({ component }) => <span style={{ color: component.color, borderColor: component.color }}
+    className="inline-block rounded-full border border-border bg-muted px-2 py-0.5 text-xs wrap-anywhere">{component.label}</span>,
   Itinerary: ({ component: { data } }) => <TitledBlock title={data.title}><ItineraryView data={data} /></TitledBlock>,
   Flow: ({ component: { data } }) => <TitledBlock title={data.title}><FlowView data={data} /></TitledBlock>,
   ImageGallery: ({ component: { data } }) => <ImageGallery data={data} />,
@@ -429,11 +468,74 @@ export const a2uiRenderers: CatalogRenderers = {
         className="h-auto min-h-9 max-w-full rounded-full py-1.5 whitespace-normal wrap-anywhere" disabled={!reply} onClick={() => reply?.current?.(draft)}>{label}</Button>)}
     </div>;
   },
+  Toggle: ({ component, valuePath }) => <Toggle component={component} path={valuePath} icon={glyph} />,
+  SegmentedControl: ({ component, valuePath }) => <Segmented component={component} path={valuePath} icon={glyph} />,
+  Rating: ({ component, valuePath }) => <Rating component={component} path={valuePath} />,
+  RadioCards: ({ component, valuePath }) => {
+    const image = useVisualImage();
+    return <RadioCards component={component} path={valuePath} icon={glyph} image={image} />;
+  },
+  ColorPicker: ({ component, valuePath }) => <ColorPicker component={component} path={valuePath} />,
+  Modal: SurfaceOverlay,
+  Popover: SurfaceOverlay,
+  Tooltip: ({ component, children }) => <Tooltip component={component}>{renderChildren(children)}</Tooltip>,
+  Accordion: ({ component, children }) => <Accordion component={component}>{renderChildren(children)}</Accordion>,
+  Carousel: ({ component, children }) => {
+    const pages = useVisualPages(children.length, component.itemsPerView);
+    return <div role="region" aria-label="Carousel">
+      <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${component.itemsPerView}, minmax(0, 1fr))` }}>
+        {mapChildren(children, (child, key, index) => index >= pages.start && index < pages.end ? <A2uiNodeView key={key} {...child} /> : null)}
+      </div><PageControls pages={pages} dots={component.showDots} color={component.color} />
+    </div>;
+  },
+  Avatar: ({ component }) => {
+    const image = useVisualImage();
+    return <Avatar avatar={component} src={image(component)} />;
+  },
+  AvatarGroup: ({ component }) => {
+    const image = useVisualImage();
+    const extra = component.items.length - component.max;
+    return <div role="group" aria-label="People" className="flex flex-wrap items-center gap-1.5">
+      {component.items.slice(0, component.max).map((item, index) => <Avatar key={index} avatar={item} src={image(item)} groupColor={component.color} />)}
+      {extra > 0 && <span aria-label={`${extra} more people`} className="rounded-full bg-muted px-2 py-1 text-sm" style={{ color: component.color }}>+{extra}</span>}
+    </div>;
+  },
+  Timeline: ({ component }) => <ol className={`flex gap-3 ${component.orientation === "horizontal" ? "overflow-x-auto pb-2" : "flex-col"}`}>
+    {component.items.map(({ title, time, text, icon, color }, index) => <li key={index}
+      className={`flex gap-2 border-l-2 pl-2 text-sm ${component.orientation === "horizontal" ? "min-w-36" : ""}`}
+      style={{ borderColor: color ?? component.color ?? a2uiAccent }}>
+      {icon && <span className="pt-1" style={{ color: color ?? component.color ?? a2uiAccent }}>{glyph(icon)}</span>}
+      <div className="min-w-0 wrap-anywhere"><p className="font-semibold">{title}</p>
+        {time && <p className="text-muted-foreground">{time}</p>}{text && <p className="whitespace-pre-wrap">{text}</p>}
+      </div>
+    </li>)}
+  </ol>,
+  ProgressRing: ({ component }) => <ProgressRing component={component} />,
+  Countdown: ({ component }) => <Countdown component={component} />,
+  Quote: ({ component }) => <figure className="border-l-2 pl-3 text-sm" style={{ borderColor: component.color ?? a2uiAccent }}>
+    <blockquote className="whitespace-pre-wrap wrap-anywhere">{component.text}</blockquote>
+    {(component.author || component.source) && <figcaption className="text-muted-foreground">
+      {component.author}{component.author && component.source ? " · " : ""}
+      {component.source && <SurfaceLink {...component.source} className="underline" />}
+    </figcaption>}
+  </figure>,
+  Callout: ({ component }) => <aside className="flex min-w-0 gap-2 rounded-lg border border-s-4 bg-muted/40 p-3 text-sm"
+    style={{ borderInlineStartColor: component.color ?? a2uiAccent }}>
+    {component.icon && <span className="pt-1" style={{ color: component.color ?? a2uiAccent }}>{glyph(component.icon)}</span>}
+    <div className="min-w-0 wrap-anywhere">{component.title && <p className="font-semibold">{component.title}</p>}
+      <p className="whitespace-pre-wrap">{component.text}</p></div>
+  </aside>,
+  TagGroup: ({ component }) => <ul aria-label="Tags" className="flex flex-wrap gap-1.5">
+    {component.tags.map(({ label, color }, index) => <li key={index} className="rounded-full border bg-muted px-2 py-0.5 text-xs wrap-anywhere"
+      style={{ color: color ?? component.color, borderColor: color ?? component.color }}>{label}</li>)}
+  </ul>,
+  Breadcrumb: ({ component }) => <Navigation component={component} icon={glyph} />,
+  Menu: ({ component }) => <Navigation component={component} icon={glyph} />,
   ...a2uiFormRenderers,
 };
 
 function TitledBlock({ title, children }: { title: string; children: ReactNode }) {
-  return <div className="min-w-0 space-y-2"><h3 className="text-sm font-semibold wrap-anywhere">{title}</h3>{children}</div>;
+  return <div className="min-w-0 space-y-2"><h3 style={{ color: "var(--a2ui-primary, inherit)" }} className="text-sm font-semibold wrap-anywhere">{title}</h3>{children}</div>;
 }
 
 function PlaybackMedia({ kind, media, description }: {
@@ -466,6 +568,39 @@ function ArtifactPlayback({ kind, id, title, description }: {
   </>;
 }
 
+const Model3DViewer = lazy(() => import("./model3d-viewer"));
+const modelHeights = { small: 192, medium: 288, large: 416 } as const;
+
+function Model3DBlock({ component }: { component: Extract<A2uiRenderComponent, { component: "Model3D" }> }) {
+  const { resolutions } = useContext(MediaContext);
+  const { artifactId, source } = a2uiMediaSource(resolutions, "model", component);
+  const [state, setState] = useState<{ id: string; data?: ArrayBuffer; failed?: true }>();
+  useEffect(() => {
+    if (!artifactId) return;
+    const controller = new AbortController();
+    setState({ id: artifactId });
+    loadModelArtifact(artifactId, controller.signal).then(
+      (data) => setState(data ? { id: artifactId, data } : { id: artifactId, failed: true }),
+      () => { if (!controller.signal.aborted) setState({ id: artifactId, failed: true }); },
+    );
+    return () => controller.abort();
+  }, [artifactId]);
+  const alt = component.alt || "3D model";
+  const current = state?.id === artifactId ? state : undefined;
+  const height = modelHeights[component.height ?? "medium"];
+  return <div className="min-w-0 space-y-1">
+    {current?.data && !current.failed
+      ? <Suspense fallback={<div role="status" aria-label="Loading 3D model" className="w-full animate-pulse rounded-md bg-muted" style={{ height }} />}>
+        <Model3DViewer data={current.data} alt={alt} autoRotate={component.autoRotate ?? false} cameraControls={component.cameraControls ?? true}
+          background={component.background} height={height} onError={() => setState({ id: current.id, failed: true })} />
+      </Suspense>
+      : artifactId && !current?.failed
+        ? <div role="status" aria-label="Loading 3D model" className="w-full animate-pulse rounded-md bg-muted" style={{ height }} />
+        : <MediaPlaceholder title="3D model" alt={alt} />}
+    {source && <SurfaceLink {...source} className="block text-sm underline" />}
+  </div>;
+}
+
 function A2uiNodeView(node: A2uiRenderNode) {
   // The catalog type pairs each renderer with the props for its discriminant.
   const Renderer = a2uiRenderers[node.component.component] as ComponentType<CatalogProps>;
@@ -487,12 +622,17 @@ function SurfaceBody({ surface, threadId, viewer, submitAction, fallbackTitle }:
   const title = (input && a2uiDisplayTitle(input, root)) || fallbackTitle;
   const fallback = <VisualFallback title={title} summary={surface.summary} />;
   if (!input) return fallback;
+  const primary = input.theme?.primaryColor;
   if ("components" in input) {
     return root ? <ToolRenderBoundary name="Visual" resetKey={surface} fallback={fallback}>
-      <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision} preview={!("anchorMessageId" in surface)}
-        threadId={threadId} viewer={viewer} surfaceId={surface.surfaceId} submitAction={"anchorMessageId" in surface ? submitAction : undefined}>
-        {(rendered) => <A2uiNodeView key={rendered.component.id} {...rendered} />}
-      </SurfaceComposition>
+      <PrimaryContext.Provider value={primary}>
+        <div className="contents" style={primaryStyle(primary)}>
+          <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision} preview={!("anchorMessageId" in surface)}
+            threadId={threadId} viewer={viewer} surfaceId={surface.surfaceId} submitAction={"anchorMessageId" in surface ? submitAction : undefined}>
+            {(rendered) => <A2uiNodeView key={rendered.component.id} {...rendered} />}
+          </SurfaceComposition>
+        </div>
+      </PrimaryContext.Provider>
     </ToolRenderBoundary> : fallback;
   }
   const { state, warnings } = applyA2uiOperations(new Map(), surface.a2ui_operations);
@@ -502,11 +642,11 @@ function SurfaceBody({ surface, threadId, viewer, submitAction, fallbackTitle }:
   const component = a2uiCatalog[input.template].component;
   const spec = converted.spec as { $type?: unknown } | null;
   if (converted.warnings.length || spec?.$type !== component) return fallback;
-  return <><h3 className="break-words text-sm font-semibold">{input.data.title}</h3>
+  return <div className="contents" style={primaryStyle(primary)}><h3 style={{ color: primary }} className="break-words text-sm font-semibold">{input.data.title}</h3>
     {input.template === "comparison" ? <ComparisonView data={input.data} />
       : input.template === "chart" ? <ChartView data={input.data} />
         : input.template === "stats" ? <StatsView data={input.data} />
           : input.template === "flow" ? <FlowView data={input.data} /> : <ItineraryView data={input.data} />}
-  </>;
+  </div>;
 }
 

@@ -101,6 +101,9 @@ Each person turns on push from the mobile app. Expo receives the installation pu
 | `RUN_MAX_MESSAGES` | `2000` | Integer ≥ `1`. Caps messages emitted by one run. |
 | `RUN_MAX_TOOL_CALLS` | `1000` | Integer ≥ `1`. Caps tool calls emitted by one run. |
 | `RUN_MAX_SUBAGENTS` | `64` | Integer ≥ `1`. Caps subagents opened by one run. |
+| `TOOL_RESULT_KEEP_MAX_BYTES` | `16777216` (16 MiB) | Integer ≥ `1`. Largest shortened tool result a run keeps in memory so the bot can read it with `read_tool_result`. A larger result keeps only its visible head and tail. A CLI bot receives results up to about 8 MiB whole, so keep this above that. |
+| `TOOL_RESULT_RUN_MAX_BYTES` | `33554432` (32 MiB) | Integer ≥ `1`, at least `TOOL_RESULT_KEEP_MAX_BYTES`. Kept text for one run. |
+| `TOOL_RESULT_PROCESS_MAX_BYTES` | `268435456` (256 MiB) | Integer ≥ `1`, at least `TOOL_RESULT_RUN_MAX_BYTES`. Kept text for all runs of one API or worker process. When full, the oldest results of other runs are dropped first, and the bot is told they are unavailable. Nothing is written to disk. |
 | `ROUTINE_MIN_INTERVAL_MINUTES` | `1` | Integer ≥ `1`. Minimum interval for recurring schedules. |
 | `ROUTINE_MAX_CONCURRENT` | `8` | Integer ≥ `1`. Global concurrent routine-run cap and the number of Graphile slots per worker. |
 | `THREAD_TITLES` | `on` | `on` or `off`. Generate a title after the first run when supported. `off` keeps the first-message title. |
