@@ -21,7 +21,8 @@ vi.mock("@ownbot/db", async (load) => ({
   ...await load<typeof import("@ownbot/db")>(),
   getHostOwnerId: async () => actors.owner,
   getUserRole: async (_db: unknown, id: string) => id === actors.owner ? "owner" : "member",
-  isCurrentBrowserSession: async () => true,
+  // The request actor and its host owner come from one browser-session lookup (app-auth.ts).
+  getBrowserSessionAccess: async (_db: unknown, id: string) => ({ role: id === actors.owner ? "owner" : "member", hostOwnerId: actors.owner }),
   getPersonalGatewaySelection: async () => undefined,
   getProviderAccount: async () => undefined,
   getOwnerProviderGrant: async () => undefined,
@@ -29,7 +30,18 @@ vi.mock("@ownbot/db", async (load) => ({
   listSharedProviderUsage: async () => [],
   listOwnerProviderUsage: async () => [],
   listProviderNativeToolModes: async () => ({}),
+  listProviderAccounts: async () => [],
 }));
+
+// The API's own Kubernetes sign-in routes, on a cluster where no provider runtime offers in-app sign-in.
+vi.mock("@ownbot/adapters", async (load) => {
+  const actual = await load<typeof import("@ownbot/adapters")>();
+  return {
+    ...actual,
+    createKubernetesProviderSignIn: () => actual.createKubernetesProviderSignIn(
+      { providers: {} } as unknown as Parameters<typeof actual.createKubernetesProviderSignIn>[0], undefined, { sweepEveryMs: 0 }),
+  };
+});
 
 vi.mock("@ownbot/runner/executor/model-gateway.ts", async (load) => ({
   ...await load<typeof import("@ownbot/runner/executor/model-gateway.ts")>(),
