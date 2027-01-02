@@ -23,12 +23,14 @@ describe("createLogger", () => {
 
   test("the process roots and legacy characterization log exactly the typed events", () => {
     const roots = [fileURLToPath(new URL("..", import.meta.url)), ...["server", "worker", "supervisor", "model-gateway"].map((app) =>
-      fileURLToPath(new URL(`../../../../apps/${app}/src/`, import.meta.url)))];
+      fileURLToPath(new URL(`../../../../apps/${app}/src/`, import.meta.url))),
+      // Every process opens its pool through the db package, which reports saturation itself.
+      fileURLToPath(new URL("../../../../packages/db/src/", import.meta.url))];
     const names = new Set<string>();
     for (const root of roots) for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
       if (!file.endsWith(".ts") || file.endsWith(".test.ts") || file.startsWith("logging")) continue;
       const source = readFileSync(join(root, file), "utf8");
-      for (const match of source.matchAll(/event: "([a-z_]+\.[a-z_]+)"/g)) names.add(match[1]!);
+      for (const match of source.matchAll(/event: "([a-z_]+(?:\.[a-z_]+)+)"/g)) names.add(match[1]!);
       for (const match of source.matchAll(/"(supervisor\.[a-z_]+)"/g)) names.add(match[1]!);
       if (source.includes("`auth.library_${level}`")) {
         for (const level of ["debug", "info", "warn", "error"]) names.add(`auth.library_${level}`);
