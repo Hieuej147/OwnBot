@@ -1,5 +1,5 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { ModelGatewayProviderSchema, OwnerGatewayProviderSchema, type ExecutionIntent, type OwnerGatewayProvider, type OwnerProviderGrantBody, type ModelGatewayProvider, type ModelGatewayMode, type RunLease, type SharedProviderQuota } from "@ownbot/contracts";
+import { ModelGatewayProviderSchema, OwnerGatewayProviderSchema, type ExecutionIntent, type OwnerGatewayProvider, type OwnerProviderGrantBody, type ModelGatewayProvider, type ModelGatewayMode, type ProviderUsageQuotaReached, type RunLease, type SharedProviderQuota } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { runProviderTransaction } from "../provider-transactions.ts";
 import { botComputers, botComputerSessions, bots, hostMemberProviders, ownerProviderGrants, ownerProviderRuns, runs, sharedProviderQuotas, threads } from "../schema.ts";
@@ -15,6 +15,13 @@ export type OwnerProviderRunScope = RunLease & {
   botId: string; provider: ModelGatewayProvider; mode: ModelGatewayMode; credentialRevision: string | number; deployment?: string;
   generation: number; computerFence: number; sessionId: string;
 };
+
+export class ProviderUsageQuotaError extends Error {
+  constructor(readonly limit: ProviderUsageQuotaReached) {
+    super("Provider daily usage quota reached");
+    this.name = "ProviderUsageQuotaError";
+  }
+}
 
 async function lockGrant(tx: DbTransaction, userId: string, provider: ModelGatewayProvider) {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"ownbot.owner-provider:" + userId + ":" + provider}, 0))`);
@@ -49,7 +56,12 @@ export async function changeOwnerProviderGrant(db: Db, ownerId: string, userId: 
     const current = await getOwnerProviderGrant(tx, userId, provider);
     if (grant) {
       const revision = current?.mode === grant.mode ? current.revision : crypto.randomUUID();
-      const saved = { ...grant, revision, model: grant.model === undefined ? current?.model ?? null : grant.model, dailyRunLimit: grant.dailyRunLimit ?? null, concurrentRunLimit: grant.concurrentRunLimit ?? null };
+      const saved = {
+        ...grant, revision, model: grant.model === undefined ? current?.model ?? null : grant.model,
+        dailyRunLimit: grant.dailyRunLimit ?? null, concurrentRunLimit: grant.concurrentRunLimit ?? null,
+        dailyTokenLimit: grant.dailyTokenLimit === undefined ? current?.dailyTokenLimit ?? null : grant.dailyTokenLimit,
+        dailyCostLimitUsd: grant.dailyCostLimitUsd === undefined ? current?.dailyCostLimitUsd ?? null : grant.dailyCostLimitUsd,
+      };
       await tx.insert(ownerProviderGrants).values({ ...key, ...saved }).onConflictDoUpdate({
         target: [ownerProviderGrants.ownerId, ownerProviderGrants.userId, ownerProviderGrants.provider],
         set: saved,
@@ -57,6 +69,7 @@ export async function changeOwnerProviderGrant(db: Db, ownerId: string, userId: 
       await recordAuthEvent(tx, { type: "person.owner_provider_granted", userId: ownerId, personId: userId, target: {
         provider, ownerProviderMode: grant.mode, termsVersion: String(grant.termsVersion),
         dailyRunLimit: String(saved.dailyRunLimit), concurrentRunLimit: String(saved.concurrentRunLimit),
+        dailyTokenLimit: String(saved.dailyTokenLimit), dailyCostLimitUsd: String(saved.dailyCostLimitUsd),
       } });
     } else if (current) {
       await tx.delete(ownerProviderGrants).where(eq(ownerProviderGrants.revision, current.revision));
@@ -76,14 +89,16 @@ export async function changeOwnerProviderGrant(db: Db, ownerId: string, userId: 
 }
 
 async function providerUsage(db: Db | DbTransaction, ownerId: string, userId: string, provider: ModelGatewayProvider, mode: ModelGatewayMode) {
-  const [row] = await db.execute<{ dailyRuns: number; activeRuns: number; resetsAt: string }>(sql`
-    select
+  const today = sql`date_trunc('day', now(), 'UTC')`;
+  const auditMode = mode === "shared" ? sql`a.target->>'ownerProviderMode' = 'shared' and a.target->>'ownerId' = ${ownerId}`
+    : sql`a.target->>'ownerProviderMode' in ('owner_api_key', 'owner_subscription')`;
+  // The gateway writes the credential audit at admission. It also survives thread deletion.
+  const [row] = await db.execute<{ dailyRuns: number; activeRuns: number; dailyTokens: string; dailyCostUsd: string | null; resetsAt: string }>(sql`
+    select usage.*,
       (select count(*)::int from audit_events a
        where a.user_id = ${userId} and a.event_type = 'provider.owner_credential_used'
-         and a.target->>'provider' = ${provider}
-         and ${mode === "shared" ? sql`a.target->>'ownerProviderMode' = 'shared' and a.target->>'ownerId' = ${ownerId}`
-           : sql`a.target->>'ownerProviderMode' in ('owner_api_key', 'owner_subscription')`}
-         and a.created_at >= date_trunc('day', now(), 'UTC')) as "dailyRuns",
+         and a.target->>'provider' = ${provider} and ${auditMode}
+         and a.created_at >= ${today}) as "dailyRuns",
       (select count(*)::int from owner_provider_runs p join runs r on r.thread_id = p.thread_id and r.id = p.run_id
        where p.user_id = ${userId} and p.provider = ${provider}
          and ${mode === "shared" ? sql`p.mode = 'shared' and p.owner_id = ${ownerId}`
@@ -91,16 +106,32 @@ async function providerUsage(db: Db | DbTransaction, ownerId: string, userId: st
          and r.status = 'running'
          and r.stop_requested_at is null and r.lease_until > clock_timestamp()) as "activeRuns",
       ((date_trunc('day', now() at time zone 'UTC') + interval '1 day') at time zone 'UTC')::text as "resetsAt"
+    from (
+      select coalesce(sum(coalesce(u.input_tokens, 0)::bigint + coalesce(u.output_tokens, 0)), 0)::text as "dailyTokens",
+        sum(u.cost_usd)::text as "dailyCostUsd"
+      from usage_records u
+      where u.user_id = ${userId} and u.created_at >= ${today} and u.provider = ${provider}
+        and exists (
+          select 1 from audit_events a
+          where a.thread_id = u.thread_id and a.run_id = u.run_id and a.run_id is not null
+            and a.user_id = u.user_id and a.event_type = 'provider.owner_credential_used'
+            and a.target->>'provider' = u.provider and ${auditMode}
+        )
+    ) usage
   `);
-  return { ...row!, resetsAt: new Date(row!.resetsAt).toISOString() };
+  return {
+    ...row!, resetsAt: new Date(row!.resetsAt).toISOString(), dailyTokens: Number(row!.dailyTokens),
+    dailyCostUsd: row!.dailyCostUsd === null ? null : Number(row!.dailyCostUsd),
+  };
 }
 
 export async function listOwnerProviderUsage(db: Db, userId: string, currentOwner?: string | null) {
   const ownerId = currentOwner === undefined ? await getHostOwnerId(db) : currentOwner;
   if (!ownerId) return [];
   const grants = await db.select().from(ownerProviderGrants).where(and(eq(ownerProviderGrants.ownerId, ownerId), eq(ownerProviderGrants.userId, userId)));
-  return Promise.all(grants.map(async ({ provider, mode, model, dailyRunLimit, concurrentRunLimit }) => ({
-    provider, mode, model, dailyRunLimit, concurrentRunLimit, ...await providerUsage(db, ownerId, userId, provider, mode),
+  return Promise.all(grants.map(async ({ provider, mode, model, dailyRunLimit, concurrentRunLimit, dailyTokenLimit, dailyCostLimitUsd }) => ({
+    provider, mode, model, dailyRunLimit, concurrentRunLimit, dailyTokenLimit, dailyCostLimitUsd,
+    ...await providerUsage(db, ownerId, userId, provider, mode),
   })));
 }
 
@@ -118,13 +149,15 @@ export async function listSharedProviderUsage(db: Db, userId: string, showAll = 
     provider: hostMemberProviders.provider,
     dailyRunLimit: sharedProviderQuotas.dailyRunLimit,
     concurrentRunLimit: sharedProviderQuotas.concurrentRunLimit,
+    dailyTokenLimit: sharedProviderQuotas.dailyTokenLimit,
+    dailyCostLimitUsd: sharedProviderQuotas.dailyCostLimitUsd,
   }).from(hostMemberProviders).leftJoin(sharedProviderQuotas, and(eq(sharedProviderQuotas.ownerId, ownerId),
     eq(sharedProviderQuotas.userId, userId), eq(sharedProviderQuotas.provider, hostMemberProviders.provider)));
-  return Promise.all(providers.flatMap(({ provider, dailyRunLimit, concurrentRunLimit }) => {
+  return Promise.all(providers.flatMap(({ provider, ...quota }) => {
     const parsed = ModelGatewayProviderSchema.safeParse(provider);
-    if (!parsed.success || (!showAll && dailyRunLimit === null && concurrentRunLimit === null)) return [];
+    if (!parsed.success || (!showAll && !hasQuota(quota))) return [];
     return [providerUsage(db, ownerId, userId, parsed.data, "shared").then((usage) => ({
-      provider: parsed.data, mode: "shared" as const, dailyRunLimit, concurrentRunLimit, ...usage,
+      provider: parsed.data, mode: "shared" as const, ...quota, ...usage,
     }))];
   }));
 }
@@ -136,14 +169,20 @@ export async function changeSharedProviderQuota(db: Db, ownerId: string, userId:
     const role = await getUserRole(tx, userId);
     const [enabled] = await tx.select().from(hostMemberProviders).where(eq(hostMemberProviders.provider, provider)).for("share");
     if (!role || role === "owner" || !enabled || !await hasActorAccess(tx, userId)) return "not_found";
-    await tx.insert(sharedProviderQuotas).values({ ownerId, userId, provider, ...quota }).onConflictDoUpdate({
+    // Drizzle omits undefined fields from the update, so older clients keep any saved usage limits.
+    const [updated] = await tx.insert(sharedProviderQuotas).values({ ownerId, userId, provider, ...quota }).onConflictDoUpdate({
       target: [sharedProviderQuotas.ownerId, sharedProviderQuotas.userId, sharedProviderQuotas.provider], set: quota,
-    });
+    }).returning({ dailyTokenLimit: sharedProviderQuotas.dailyTokenLimit, dailyCostLimitUsd: sharedProviderQuotas.dailyCostLimitUsd });
     await recordAuthEvent(tx, { type: "person.member_provider_changed", userId: ownerId, personId: userId, target: {
       provider, ownerProviderMode: "shared", dailyRunLimit: String(quota.dailyRunLimit), concurrentRunLimit: String(quota.concurrentRunLimit),
+      dailyTokenLimit: String(updated!.dailyTokenLimit), dailyCostLimitUsd: String(updated!.dailyCostLimitUsd),
     } });
     return "ok";
   });
+}
+
+function hasQuota(quota: SharedProviderQuota | undefined) {
+  return Boolean(quota?.dailyRunLimit || quota?.concurrentRunLimit || quota?.dailyTokenLimit || quota?.dailyCostLimitUsd);
 }
 
 async function currentComputerSession(db: Db | DbTransaction, scope: OwnerProviderRunScope, probe = false) {
@@ -188,7 +227,7 @@ export async function authorizeOwnerProviderProbe(db: Db, scope: OwnerProviderRu
   if (!ownerId || !await hasSharedCliAccess(db, scope, scope.provider)) return false;
   // Probes have no durable run reservation. Quota-limited members need an admitted run.
   const quota = await sharedQuota(db, ownerId, scope.userId, scope.provider);
-  return !quota?.dailyRunLimit && !quota?.concurrentRunLimit;
+  return !hasQuota(quota);
 }
 
 async function currentRun(db: Db | DbTransaction, scope: OwnerProviderRunScope) {
@@ -244,10 +283,14 @@ export async function authorizeOwnerProviderRun(db: Db, scope: OwnerProviderRunS
       prior.grantRevision === revision && prior.credentialRevision === scope.credentialRevision;
     if (!admit) return false;
     const quota = shared && ownerId ? await sharedQuota(tx, ownerId, scope.userId, scope.provider) : grant;
-    if (ownerId && (quota?.dailyRunLimit || quota?.concurrentRunLimit)) {
+    if (ownerId && quota && hasQuota(quota)) {
       const usage = await providerUsage(tx, ownerId, scope.userId, scope.provider, scope.mode);
       if ((quota.dailyRunLimit && usage.dailyRuns >= quota.dailyRunLimit) ||
           (quota.concurrentRunLimit && usage.activeRuns >= quota.concurrentRunLimit)) return false;
+      if (quota.dailyTokenLimit && usage.dailyTokens >= quota.dailyTokenLimit) throw new ProviderUsageQuotaError("dailyTokenLimit");
+      if (quota.dailyCostLimitUsd && usage.dailyCostUsd !== null && usage.dailyCostUsd >= quota.dailyCostLimitUsd) {
+        throw new ProviderUsageQuotaError("dailyCostLimitUsd");
+      }
     }
     await tx.insert(ownerProviderRuns).values({
       ownerId, userId: scope.userId, threadId: scope.threadId, runId: scope.runId, provider: scope.provider, mode: scope.mode,

@@ -44,9 +44,17 @@ A private bot needs provider access before it can run. A member has three ways t
 
 A member's own sign-in takes precedence for their private bots. An owner-account grant takes precedence over a Team key. Before sharing, the owner must acknowledge the provider terms. Sharing a personal subscription may break that provider's terms. The owner accepts that risk.
 
-Owner-account grants can set a model or keep the provider default. Owner-account grants and Team keys can each set a daily run limit (1–10,000) and a concurrent run limit (1–100) for each member. Limits are off by default. Members see their use and the reset time under **Settings → Providers**. Revoking an owner-account grant stops the runs that use it.
+Owner-account grants can set a model or keep the provider default. Owner-account grants and Team keys can each set daily run, concurrent run, daily token and daily cost limits for each member. Limits are off by default; see [Set provider quotas](#set-provider-quotas). Members see their use and the reset time under **Settings → Providers**. Revoking an owner-account grant stops the runs that use it.
 
 See [Share provider access with invited members](providers.md#share-provider-access-with-invited-members) for the provider list, key formats and native tool rules.
+
+### Set provider quotas
+
+In **People**, open a member's provider grant or Team key settings to set daily runs, concurrent runs, daily tokens, and daily cost in USD. Limits apply per member and per provider, with separate totals for owner grants and Team keys. Leave a field blank for unlimited use. Personal sign-ins use the member's own account and are outside these quotas.
+
+Daily quotas reset at midnight UTC. The token quota combines reported input and output tokens. The cost field appears for providers whose adapters can report USD cost. It counts only known costs, so free models that report zero add nothing. Claude Code reports an API-price estimate for subscription usage. Pi uses the cost reported by its runtime, and ACP cost depends on the agent's reports.
+
+**Settings → Providers** shows members their usage against the limits. A new run is refused when the recorded total has reached a limit. Runs already in progress can finish, so recorded usage can exceed the daily quota.
 
 ## Grant bots and MCP servers
 

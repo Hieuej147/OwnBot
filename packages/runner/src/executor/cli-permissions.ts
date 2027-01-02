@@ -408,8 +408,9 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
                   owner: scope.userId, fence: context.authority.fence }),
                 botId: scope.botId, generation: computer.generation, computerFence: context.authority.fence,
                 sessionId: context.authority.sessionId ?? context.authority.operationId,
-              }, context.signal, modelGatewayProbe).catch(() => {
+              }, context.signal, modelGatewayProbe).catch((error: unknown) => {
                 context.signal.throwIfAborted();
+                if (error instanceof ProviderTurnError) throw error;
                 throw new ProviderTurnError("unavailable", "Model gateway admission refused");
               });
             })();

@@ -35,13 +35,14 @@ test("an owner-shared provider shows its access and today's use as secondary tex
       id: "antigravity", name: "Gemini (Antigravity)", access: "owner_api_key",
       ownerUsage: {
         provider: "antigravity", mode: "owner_api_key", dailyRuns: 2, dailyRunLimit: 20, activeRuns: 0,
+        dailyTokens: 200, dailyTokenLimit: 500, dailyCostUsd: 0.25, dailyCostLimitUsd: 1,
         concurrentRunLimit: null, resetsAt: "2099-01-01T00:00:00.000Z",
       },
     },
   }));
   const muted = [...html.matchAll(/<(?:span|p) class="text-sm text-muted-foreground">([^<]*)</g)].map(([, text]) => text);
   expect(muted[0]).toBe("Owner&#x27;s API key");
-  expect(muted[1]).toMatch(/^2 of 20 runs today · 0 active · Resets /);
+  expect(muted[1]).toMatch(/^2 of 20 runs today · 0 active · 200 of 500 tokens · \$0\.25 of \$1\.00 daily cost · Resets /);
 });
 
 test("the Codex connection panel shows the provider link and a copyable device code", () => {

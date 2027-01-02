@@ -8,7 +8,8 @@ import { useAction } from "../../lib/api/use-action";
 import { useBotRecords } from "../../lib/bots/queries";
 import { useSession } from "../../lib/session/session";
 import { changePersonAccess, revokePersonSession, setSharedProviderQuota, type PersonAccessChange } from "../../lib/settings/api";
-import { memberBotChoices, runLimits, type MemberBotChoice } from "../../lib/settings/people";
+import { memberBotChoices, teamKeyQuota, type MemberBotChoice } from "../../lib/settings/people";
+import { UsageQuotaFields } from "./usage-quota-fields";
 import { useMcpServers, usePeople, usePersonAccess, usePersonSessions, useRole } from "../../lib/settings/queries";
 import { peopleFailure } from "../../lib/settings/text";
 import { Button } from "../shared/button";
@@ -36,7 +37,7 @@ function PersonAccess({ person, changed }: { person: Person; changed: () => Prom
     <McpAccess personId={person.id} />
     <Sessions personId={person.id} />
     {owner && !person.revoked && person.sharedProviders?.map((usage) =>
-      <TeamKeyQuota key={usage.provider + (usage.dailyRunLimit ?? "") + (usage.concurrentRunLimit ?? "")} personId={person.id} usage={usage} changed={changed} />)}
+      <TeamKeyQuota key={[usage.provider, usage.dailyRunLimit, usage.concurrentRunLimit, usage.dailyTokenLimit, usage.dailyCostLimitUsd].join(":")} personId={person.id} usage={usage} changed={changed} />)}
   </View>;
 }
 
@@ -125,15 +126,18 @@ function TeamKeyQuota({ personId, usage, changed }: { personId: string; usage: S
   const { request } = useSession();
   const [daily, setDaily] = useState(String(usage.dailyRunLimit ?? ""));
   const [concurrent, setConcurrent] = useState(String(usage.concurrentRunLimit ?? ""));
+  const [tokens, setTokens] = useState(String(usage.dailyTokenLimit ?? ""));
+  const [cost, setCost] = useState(String(usage.dailyCostLimitUsd ?? ""));
   const { busy, error, run } = useAction(() => "Could not save the Team key quota.");
-  const quota = runLimits(daily, concurrent);
+  const quota = teamKeyQuota(usage.provider, { daily, concurrent, tokens, cost });
   const save = () => { if (quota) void run(async () => { await setSharedProviderQuota(request, personId, usage.provider, quota); await changed(); }); };
   return <RowGroup title={`${PROVIDER_NAMES[usage.provider]} Team key`}>
     <View className="gap-3 px-4 py-3">
       <Text className="text-sm text-muted-foreground">{ownerUsageText(usage)}</Text>
       <TextField label="Daily run limit (1–10,000)" placeholder="Unlimited" value={daily} onChangeText={setDaily} keyboardType="number-pad" editable={!busy} />
-      <TextField label="Concurrent run limit (1–100)" placeholder="Unlimited" value={concurrent} onChangeText={setConcurrent} keyboardType="number-pad" editable={!busy}
-        error={quota ? undefined : "Enter a run limit within the displayed range."} />
+      <TextField label="Concurrent run limit (1–100)" placeholder="Unlimited" value={concurrent} onChangeText={setConcurrent} keyboardType="number-pad" editable={!busy} />
+      <UsageQuotaFields provider={usage.provider} tokens={tokens} setTokens={setTokens} cost={cost} setCost={setCost} />
+      {!quota && <Text className="text-sm text-destructive">Enter each limit within the displayed range.</Text>}
       <Button label="Save Team key quota" secondary disabled={busy || !quota} onPress={save} />
       <Failure text={error} />
     </View>

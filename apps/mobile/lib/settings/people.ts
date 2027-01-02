@@ -1,6 +1,7 @@
 import {
-  SHARED_PROVIDER_ACCESS, SharedProviderQuotaSchema, type BotAccessLevel, type BotRecord, type HostAccessResponse, type SharedProviderQuota,
+  SHARED_PROVIDER_ACCESS, SharedProviderQuotaSchema, type BotAccessLevel, type BotRecord, type HostAccessResponse, type ProviderId, type SharedProviderQuota,
 } from "@ownbot/contracts";
+import { providerUsageQuotaInput } from "@ownbot/client-core";
 import { HostResponseError } from "../api/json";
 
 export type MemberBotChoice = { id: string; name: string; level: BotAccessLevel; note?: string; locked: boolean };
@@ -20,9 +21,11 @@ export function memberBotChoices(bots: readonly BotRecord[], access: HostAccessR
 }
 
 /** Empty means no limit; anything else must pass the shared quota schema. */
-export function runLimits(daily: string, concurrent: string): SharedProviderQuota | undefined {
+export function teamKeyQuota(provider: ProviderId, fields: { daily: string; concurrent: string; tokens: string; cost: string }): SharedProviderQuota | undefined {
   const limit = (text: string) => text.trim() === "" ? null : Number(text);
-  const quota = SharedProviderQuotaSchema.safeParse({ dailyRunLimit: limit(daily), concurrentRunLimit: limit(concurrent) });
+  const quota = SharedProviderQuotaSchema.safeParse({
+    dailyRunLimit: limit(fields.daily), concurrentRunLimit: limit(fields.concurrent), ...providerUsageQuotaInput(provider, fields.tokens, fields.cost),
+  });
   return quota.success ? quota.data : undefined;
 }
 

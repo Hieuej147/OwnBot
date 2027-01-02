@@ -1,4 +1,4 @@
-import { ContextCompactedSchema, ContextUsageSchema, planFromEntries, type PlanActivity, type ProviderRetry, type CliQuestionResult, type InterruptQuestions, type ContextCompacted, type ContextUsage, type ThinkingLevel } from "@ownbot/contracts";
+import { ContextCompactedSchema, ContextUsageSchema, planFromEntries, type PlanActivity, type ProviderRetry, type ProviderUsageQuotaReached, type CliQuestionResult, type InterruptQuestions, type ContextCompacted, type ContextUsage, type ThinkingLevel } from "@ownbot/contracts";
 import { setTimeout as delay } from "node:timers/promises";
 
 export const PROVIDER_PERMISSION_MAX_BYTES = 1024 * 1024;
@@ -44,7 +44,7 @@ export interface ProviderUsage {
 }
 
 export class ProviderTurnError extends Error {
-  constructor(readonly cause: "limit" | "rateLimit" | "signIn" | "model" | "unavailable", message: string) {
+  constructor(readonly cause: "limit" | "rateLimit" | "signIn" | "model" | "unavailable" | ProviderUsageQuotaReached, message: string) {
     super(message);
     this.name = "ProviderTurnError";
   }

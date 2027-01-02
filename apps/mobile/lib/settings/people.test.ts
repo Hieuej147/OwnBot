@@ -1,7 +1,7 @@
 import type { BotRecord } from "@ownbot/contracts";
 import { expect, test } from "vitest";
 import { changePersonAccess, leaveHost, listPeople, revokePersonSession, setSharedProviderQuota } from "./api";
-import { leftHost, memberBotChoices, runLimits } from "./people";
+import { leftHost, memberBotChoices, teamKeyQuota } from "./people";
 import { personDetail } from "./text";
 
 const PERSON = "11111111-1111-4111-8111-111111111111";
@@ -35,13 +35,19 @@ test("a provider bot needs the owner and accepted terms, and a provider without 
   expect(memberBotChoices(bots, access, { owner: false, acknowledged: false })[1]!.note).toBeUndefined();
 });
 
-test("run limits treat an empty field as no limit and refuse numbers out of range", () => {
-  expect(runLimits("", " ")).toEqual({ dailyRunLimit: null, concurrentRunLimit: null });
-  expect(runLimits("25", "2")).toEqual({ dailyRunLimit: 25, concurrentRunLimit: 2 });
-  expect(runLimits("0", "")).toBeUndefined();
-  expect(runLimits("", "101")).toBeUndefined();
-  expect(runLimits("1.5", "")).toBeUndefined();
-  expect(runLimits("ten", "")).toBeUndefined();
+test("Team key limits treat an empty field as no limit and refuse numbers out of range", () => {
+  const limits = (daily: string, concurrent: string, tokens = "", cost = "", provider: "claude" | "codex" = "claude") =>
+    teamKeyQuota(provider, { daily, concurrent, tokens, cost });
+  expect(limits("", " ")).toEqual({ dailyRunLimit: null, concurrentRunLimit: null, dailyTokenLimit: null, dailyCostLimitUsd: null });
+  expect(limits("25", "2", "50000", "1.5")).toEqual({ dailyRunLimit: 25, concurrentRunLimit: 2, dailyTokenLimit: 50_000, dailyCostLimitUsd: 1.5 });
+  expect(limits("0", "")).toBeUndefined();
+  expect(limits("", "101")).toBeUndefined();
+  expect(limits("1.5", "")).toBeUndefined();
+  expect(limits("ten", "")).toBeUndefined();
+  expect(limits("", "", "0")).toBeUndefined();
+  expect(limits("", "", "", "0.001")).toBeUndefined();
+  // Codex reports no cost, so its form has no cost field and never sends one.
+  expect(limits("", "", "10", "5", "codex")).toEqual({ dailyRunLimit: null, concurrentRunLimit: null, dailyTokenLimit: 10 });
 });
 
 

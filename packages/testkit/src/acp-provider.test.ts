@@ -443,6 +443,42 @@ test.each([
   expect(events).toContainEqual({ type: "usage", usage: { model: "acp", inputTokens: 30, outputTokens: 3, costUsd: null } });
 });
 
+test("ACP counts only the increase in reported cumulative USD cost", async () => {
+  const signal = new AbortController().signal;
+  let total = 0;
+  const session = await acp({
+    launch: async () => memoryProviderProcess((send) => (message) => {
+      const respond = (result: object) => send({ jsonrpc: "2.0", id: message.id, result });
+      if (message.method === "initialize") respond({ protocolVersion: 1, agentCapabilities: { loadSession: true } });
+      const report = (amount: number) => send({ jsonrpc: "2.0", method: "session/update", params: {
+        sessionId: "session", update: { sessionUpdate: "usage_update", used: 9, size: 100, cost: { amount, currency: "USD" } },
+      } });
+      if (message.method === "session/load") {
+        total = 0.5;
+        report(total);
+        respond({});
+      }
+      if (message.method === "session/prompt") {
+        total += 0.125;
+        report(total);
+        respond({ stopReason: "end_turn" });
+      }
+    }),
+    tools: recordingTools(), noTools: true, sessionId: "session", signal,
+  });
+  const costs: Array<number | null> = [];
+  try {
+    for (const text of ["one", "two"]) {
+      for await (const event of session.turn({ signal, text })) {
+        if (event.type === "usage") costs.push(event.usage.costUsd);
+      }
+    }
+  } finally {
+    await session.close();
+  }
+  expect(costs).toEqual([0.125, 0.125]);
+});
+
 test.each([true, false])("an ACP turn asks for the command (allowed: %s) and reaches OwnBot's tools through the computer's relay", async (allowed) => {
   const log = logFile();
   const { tools, relay } = await relayed();

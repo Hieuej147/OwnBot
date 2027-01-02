@@ -4,6 +4,8 @@ import {
 } from "@ownbot/contracts";
 import { useRouter } from "expo-router";
 import { memo, useCallback, useEffect, useState } from "react";
+import { CLAUDE_SUBSCRIPTION_COST_NOTE } from "@ownbot/contracts";
+import { providerUsageQuotaInput } from "@ownbot/client-core";
 import { Alert, Share, View } from "react-native";
 import { Text } from "../shared/text";
 import { useAction } from "../../lib/api/use-action";
@@ -17,6 +19,7 @@ import { IconButton } from "../inbox/screen-header";
 import { Button } from "../shared/button";
 import { Row, RowGroup, SelectField, Sheet, SheetItem, TextField, ToggleField } from "../shared/form";
 import { Failure, ListScreen } from "../shared/list-screen";
+import { UsageQuotaFields } from "./usage-quota-fields";
 
 const roles = [{ value: "member", label: "Member", detail: "Has a private workspace and can use shared bots" }, { value: "admin", label: "Administrator", detail: "Also manages providers and people" }] as const;
 
@@ -201,15 +204,18 @@ function ProviderGrant({ provider, grant, save }: { provider: OwnerGatewayProvid
   const [daily, setDaily] = useState(String(grant?.dailyRunLimit ?? ""));
   const [concurrent, setConcurrent] = useState(String(grant?.concurrentRunLimit ?? ""));
   const [model, setModel] = useState(grant?.model ?? "");
+  const [tokens, setTokens] = useState(String(grant?.dailyTokenLimit ?? ""));
+  const [cost, setCost] = useState(String(grant?.dailyCostLimitUsd ?? ""));
   const models = useModels(provider).data ?? [];
   const modelOptions = [{ value: "", label: "Provider default" }, ...(model && !models.some(({ id }) => id === model) ? [{ value: model, label: model }] : []),
     ...models.map(({ id, name }) => ({ value: id, label: name }))];
   const submit = () => {
     const body = OwnerProviderGrantBodySchema.safeParse({
       mode, dailyRunLimit: daily === "" ? null : Number(daily), concurrentRunLimit: concurrent === "" ? null : Number(concurrent),
+      ...providerUsageQuotaInput(provider, tokens, cost),
       termsVersion: OWNER_PROVIDER_TERMS_VERSION, model: model || null,
     });
-    if (!body.success) { Alert.alert("Enter a run limit within the displayed range."); return; }
+    if (!body.success) { Alert.alert("Enter a limit within the displayed range."); return; }
     Alert.alert(`Use my ${PROVIDER_NAMES[provider]} account`, ownerProviderTerms(provider), [
       { text: "Cancel", style: "cancel" }, { text: "Acknowledge and save", onPress: () => save(body.data) },
     ]);
@@ -222,6 +228,8 @@ function ProviderGrant({ provider, grant, save }: { provider: OwnerGatewayProvid
     <SelectField label="Model" value={model} options={modelOptions} onChange={setModel} />
     <TextField label="Daily run limit (1–10,000)" placeholder="Unlimited" value={daily} onChangeText={setDaily} keyboardType="number-pad" />
     <TextField label="Concurrent run limit (1–100)" placeholder="Unlimited" value={concurrent} onChangeText={setConcurrent} keyboardType="number-pad" />
+    <UsageQuotaFields provider={provider} tokens={tokens} setTokens={setTokens} cost={cost} setCost={setCost} />
+    {provider === "claude" && mode === "owner_subscription" && <Text className="text-sm text-muted-foreground">{CLAUDE_SUBSCRIPTION_COST_NOTE}</Text>}
     <Button label={grant ? "Update provider access" : "Grant provider access"} onPress={submit} />
     {grant && <Button label="Revoke provider access" onPress={() => save()} />}
   </View>;
