@@ -70,6 +70,7 @@ export type ServerLogEvent =
   | { event: "http.internal_error"; error: unknown }
   | { event: "http.request_refused"; method: string; route: string; status: number; code: string; reason?: string; fields?: string[] }
   | { event: "voice.completed"; status: number; bytes: number; durationMs: number }
+  | { event: "db.pool.saturated"; max: number; active: number; waiting: number }
   | { event: "health.db_unavailable"; error: unknown }
   | { event: "artifact.blob_missing" | "artifact.storage_unavailable" | "artifact.upload_failed" | "artifact.upload_cleanup_failed" }
   | ({ event: "run.failed" | "run.cancelled"; phase: string; errorName: string; durationMs: number } & RunRef)

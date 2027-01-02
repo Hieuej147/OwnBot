@@ -1,6 +1,6 @@
 import {
-  claimHostProviderAccountWriter, listProviderAccounts, listProviderNativeToolModes, lockProviderAccount, releaseProviderAccountWriter, setProviderNativeToolMode, updateProviderAccount,
-  type Db,
+  claimHostProviderAccountWriter, listProviderAccounts, listProviderNativeToolModes, lockOwnerProviderRefresh, lockProviderAccount, releaseProviderAccountWriter, setProviderNativeToolMode, updateProviderAccount,
+  withOwnerProviderRefreshLease, withProviderAccountTransaction, type Db, type DbTransaction,
 } from "@ownbot/db";
 import {
   ModelGatewayProviderSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema,
@@ -10,7 +10,6 @@ import {
   ProviderSettingSchema,
   ProviderSettingsSchema,
   ProviderUpdatePreferenceSchema,
-  type OwnerGatewayProvider,
   type ProviderCommand,
   type ProviderId,
   type ProviderNativeToolMode,
@@ -37,20 +36,23 @@ export function createProviderSettings(
     url: string; token: string; fetch?: typeof globalThis.fetch;
     account?: { db: Db; ownerId: () => Promise<string | undefined> };
   },
-  // With the model gateway, owner credential edits hold the gateway's refresh lease so only one writer changes the home.
-  credentialLease?: <T>(provider: OwnerGatewayProvider, edit: () => Promise<T>) => Promise<T>,
   kubernetesSignIn?: () => never,
 ) {
   const conflict = () => new ProviderSettingsError("provider_conflict");
   const unavailable = () => new ProviderSettingsError("provider_unavailable");
   const authCommands = new Set<ProviderCommand["action"]>(["connect", "answer", "disconnect", "key"]);
 
-  async function ownerCommand(id: ProviderId, command: ProviderCommand, change: () => Promise<ProviderSetting>) {
+  async function ownerId(knownOwner?: string | null) {
+    return knownOwner === undefined ? options?.account?.ownerId() : knownOwner ?? undefined;
+  }
+
+  async function ownerCommand(id: ProviderId, command: ProviderCommand, knownOwner: string | null | undefined,
+    change: (tx?: DbTransaction) => Promise<ProviderSetting>) {
     const access = options?.account;
-    const userId = authCommands.has(command.action) && await access?.ownerId();
+    const userId = authCommands.has(command.action) && await ownerId(knownOwner);
     if (!access || !userId) return change();
     const scope = { userId, provider: id };
-    const outcome = await access.db.transaction(async (tx) => {
+    const outcome = await withProviderAccountTransaction(access.db, scope, async (tx) => {
       const account = (await lockProviderAccount(tx, scope, true))!;
       const active = account.writerExpiresAt && account.writerExpiresAt.getTime() > Date.now();
       const continuation = account.state === "connecting" && (command.action === "answer" || command.action === "disconnect");
@@ -58,7 +60,7 @@ export function createProviderSettings(
       const reserved = account.writer && continuation ? account.writer : crypto.randomUUID();
       const until = account.writerExpiresAt && continuation
         ? account.writerExpiresAt : new Date(Date.now() + (command.action === "connect" ? 12 * 60_000 : 120_000));
-      const result = await change().then((value) => ({ value }), (error: unknown) => ({ error }));
+      const result = await change(tx).then((value) => ({ value }), (error: unknown) => ({ error }));
       if ("error" in result) {
         // A timed out supervisor may still be writing to the home.
         if (!(result.error instanceof ProviderSettingsError) || result.error.code === "provider_unavailable") {
@@ -98,19 +100,19 @@ export function createProviderSettings(
       if (!result.success) throw new ProviderSettingsError("provider_unavailable");
       return result.data;
     },
-    async list() {
+    async list(knownOwner?: string | null) {
       if (!options) return { providers: ProviderIdSchema.options.map((id): ProviderSetting => ({ id, version: null, status: "unavailable", versions: [], acceptsKey: false,
         ...(kubernetesSignIn ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
       })) };
       const access = options.account;
-      const id = await access?.ownerId();
+      const id = await ownerId(knownOwner);
       const before = access && id ? await listProviderAccounts(access.db, id) : [];
       const result = ProviderSettingsSchema.safeParse(await request("/providers"));
       if (!result.success) throw unavailable();
       if (access) await Promise.all(before.filter((account) => account.state === "connecting").map(async (account) => {
         const setting = result.data.providers.find((provider) => provider.id === account.provider);
         if (setting?.status !== "signed_out" && setting?.status !== "ready") return;
-        await access.db.transaction(async (tx) => {
+        await withProviderAccountTransaction(access.db, account, async (tx) => {
           const current = await lockProviderAccount(tx, account);
           if (!current || current.revision !== account.revision || current.writer !== account.writer) return;
           await updateProviderAccount(tx, current, { state: "signed_out", writer: null, writerExpiresAt: null });
@@ -118,7 +120,7 @@ export function createProviderSettings(
       }));
       return result.data;
     },
-    async models(id: keyof typeof PROVIDER_NAMES) {
+    async models(id: keyof typeof PROVIDER_NAMES, knownOwner?: string | null) {
       const provider = OwnerSubscriptionProviderSchema.safeParse(id);
       if (modelGatewayEnabled() && id === "claude") {
         const result = ProviderModelsSchema.safeParse(await request("/providers/claude/offline/models"));
@@ -131,7 +133,7 @@ export function createProviderSettings(
         return models;
       }
       const access = options?.account;
-      const userId = await access?.ownerId();
+      const userId = await ownerId(knownOwner);
       const scope = userId ? { userId, provider: id } : undefined;
       const claim = access && scope ? await claimHostProviderAccountWriter(access.db, scope, new Date(Date.now() + 180_000)) : undefined;
       if (scope && !claim) throw conflict();
@@ -147,13 +149,23 @@ export function createProviderSettings(
       await release();
       return result.data;
     },
-    async command(id: keyof typeof PROVIDER_NAMES, command: ProviderCommand) {
+    async command(id: keyof typeof PROVIDER_NAMES, command: ProviderCommand, knownOwner?: string | null) {
       if (authCommands.has(command.action)) kubernetesSignIn?.();
-      return ownerCommand(id, command, async () => {
+      return ownerCommand(id, command, knownOwner, async (tx) => {
         const provider = OwnerGatewayProviderSchema.safeParse(id);
         const apply = () => request(`/providers/${id}`, command);
-        const response = credentialLease && authCommands.has(command.action) && modelGatewayEnabled() && provider.success
-          ? await credentialLease(provider.data, apply) : await apply();
+        const access = options?.account;
+        let response: unknown;
+        if (access && authCommands.has(command.action) && modelGatewayEnabled() && provider.success) {
+          if (tx) {
+            await lockOwnerProviderRefresh(tx, provider.data);
+            response = await apply();
+          } else {
+            response = await withOwnerProviderRefreshLease(access.db, provider.data, apply);
+          }
+        } else {
+          response = await apply();
+        }
         const result = ProviderSettingSchema.safeParse(response);
         if (!result.success || result.data.id !== id) throw unavailable();
         return result.data;

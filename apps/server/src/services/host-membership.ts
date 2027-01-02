@@ -27,9 +27,10 @@ function sessionResponse<T extends { expiresAt: Date; createdAt: Date; lastUsedA
 
 export function createHostMembershipService(db: Db, sandbox?: Pick<SandboxLifecycle, "removeNow">, computerSockets?: ComputerConnections) {
   async function canManage(actor: Actor, personId: string) {
+    if (personId === actor.id) return;
     const role = await getUserRole(db, personId);
     if (!role) throw new HostMembershipError("not_found");
-    if (personId !== actor.id && !mayManageHostRole(actor.role, role)) throw new AuthRequestError("forbidden");
+    if (!mayManageHostRole(actor.role, role)) throw new AuthRequestError("forbidden");
   }
 
   return {

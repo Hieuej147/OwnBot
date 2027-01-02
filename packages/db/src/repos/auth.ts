@@ -118,26 +118,43 @@ export async function getUserEmail(db: Db, userId: string): Promise<string | und
 }
 
 /** What a sign-in decision needs about a person: the address, whether a provider verified it, and which providers they sign in with. */
-export async function getSignInIdentity(db: Db, userId: string) {
+export async function getSignInIdentity(db: Db, userId: string, sessionId?: string) {
   const [user] = await db.select({ email: users.email, emailVerified: users.emailVerified, authEpoch: users.authEpoch })
-    .from(users).where(eq(users.id, userId)).limit(1);
+    .from(users).where(and(eq(users.id, userId), sessionId === undefined ? undefined : exists(
+      db.select({ id: sessions.id }).from(sessions).where(and(browserSessionUser, currentBrowserSession(db, userId, sessionId))),
+    ))).limit(1);
   if (!user) return undefined;
   const linked = await db.select({ providerId: accounts.providerId }).from(accounts).where(eq(accounts.userId, userId));
   return { ...user, providers: linked.map((account) => account.providerId) };
 }
 
+function currentBrowserSession(db: Db | DbTransaction, userId: string, sessionId: string) {
+  return and(eq(sessions.id, sessionId), eq(sessions.userId, userId), gt(sessions.expiresAt, sql`clock_timestamp()`),
+    actorAccessCondition(userId), or(isNull(sessions.deviceId), exists(
+      db.select({ id: hostDeviceKeys.id }).from(hostDeviceKeys).where(and(
+        eq(hostDeviceKeys.id, sessions.deviceId), eq(hostDeviceKeys.userId, userId),
+        gt(hostDeviceKeys.expiresAt, sql`clock_timestamp()`),
+      )),
+    )));
+}
+
+const browserSessionUser = and(eq(users.id, sessions.userId), eq(users.authEpoch, sessions.authEpoch));
+
 /** A session created by a sign-in that crossed a revoke stays invalid even after restore. */
 export async function isCurrentBrowserSession(db: Db | DbTransaction, userId: string, sessionId: string): Promise<boolean> {
   const [row] = await db.select({ id: sessions.id }).from(sessions)
-    .innerJoin(users, and(eq(users.id, sessions.userId), eq(users.authEpoch, sessions.authEpoch)))
-    .where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), gt(sessions.expiresAt, sql`clock_timestamp()`),
-      actorAccessCondition(userId), or(isNull(sessions.deviceId), exists(
-        db.select({ id: hostDeviceKeys.id }).from(hostDeviceKeys).where(and(
-          eq(hostDeviceKeys.id, sessions.deviceId), eq(hostDeviceKeys.userId, userId),
-          gt(hostDeviceKeys.expiresAt, sql`clock_timestamp()`),
-        )),
-      ))));
+    .innerJoin(users, browserSessionUser).where(currentBrowserSession(db, userId, sessionId));
   return row !== undefined;
+}
+
+export const hostOwnerIdSelection = sql<string | null>`(select ${userRoles.userId} from ${userRoles} where ${userRoles.role} = 'owner')`;
+
+export async function getBrowserSessionAccess(db: Db | DbTransaction, userId: string, sessionId: string) {
+  const [access] = await db.select({ role: userRoles.role, hostOwnerId: hostOwnerIdSelection })
+    .from(sessions).innerJoin(users, browserSessionUser)
+    .leftJoin(userRoles, eq(userRoles.userId, users.id))
+    .where(currentBrowserSession(db, userId, sessionId));
+  return access;
 }
 
 export async function deleteBrowserSession(db: Db, userId: string, sessionId: string): Promise<void> {

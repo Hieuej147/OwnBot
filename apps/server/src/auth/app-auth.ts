@@ -1,7 +1,7 @@
 import { parseBody } from "../routes/bots.ts";
 import { Hono, type MiddlewareHandler } from "hono";
 import { type AuthConfigResponse, type UserRole, MeResponseSchema, AccountTimezoneSchema, AdoptAccountTimezoneSchema, HostInviteCodeSchema } from "@ownbot/contracts";
-import { DEV_USER_EMAIL, DEV_USER_ID, type Db, accountTimezone, adoptAccountTimezone, setAccountTimezone, storedAccountTimezone, acceptHostInvitation, findDeviceUser, recordDeviceUse, getHostOwnerId, getSignInIdentity, getUserRole, isCurrentBrowserSession, isEmailRevoked, isLocalOwnerEnabled } from "@ownbot/db";
+import { DEV_USER_EMAIL, DEV_USER_ID, type Db, type DbTransaction, accountTimezone, adoptAccountTimezone, setAccountTimezone, storedAccountTimezone, acceptHostInvitation, findDeviceUser, recordDeviceUse, getBrowserSessionAccess, getSignInIdentity, isLocalOwnerEnabled } from "@ownbot/db";
 import { addressTrusted, type Auth, createAuth } from "./better-auth.ts";
 import { RequestError } from "../http/errors.ts";
 import { withClientIp } from "../http/client-ip.ts";
@@ -24,10 +24,11 @@ declare module "hono" {
     actor: Actor;
     credential: "single_user" | "browser" | "device";
     hostMember: boolean;
+    hostOwnerId: string | null;
     authCredentialId: string | undefined;
     browserSessionId: string | undefined;
     deviceId: string | undefined;
-    checkCredential: () => Promise<boolean>;
+    checkCredential: (tx?: DbTransaction) => Promise<boolean>;
   }
 }
 
@@ -81,11 +82,9 @@ export function deviceKeysEnabled(auth: AppAuth, publicUrl?: string): boolean {
   return origin.startsWith("https://") || reachOf(origin) === "loopback";
 }
 
-export async function findAuthorizedDevice(db: Db, authorization: string | undefined) {
+export async function findAuthorizedDevice(db: Db | DbTransaction, authorization: string | undefined) {
   const key = DEVICE_AUTH.exec(authorization ?? "")?.[1];
-  const device = key ? await findDeviceUser(db, key) : undefined;
-  if (!device || await isEmailRevoked(db, device.email)) return;
-  return device;
+  return key ? findDeviceUser(db, key) : undefined;
 }
 
 /** Resolves the live role on every request for cookie sessions and per-device credentials. */
@@ -94,40 +93,40 @@ export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudg
   return async (c, next) => {
     let actor = SINGLE_USER;
     let credential: "single_user" | "browser" | "device" = "single_user";
-    let checkCredential = () => isLocalOwnerEnabled(db);
+    let hostOwnerId: string | null = SINGLE_USER.id;
+    let checkCredential = (tx?: DbTransaction) => isLocalOwnerEnabled(tx ?? db);
     if (auth.mode === "providers") {
       const authorization = c.req.header("Authorization");
       credential = authorization === undefined ? "browser" : "device";
-      const key = DEVICE_AUTH.exec(authorization ?? "")?.[1];
       const browser = credential === "browser"
         ? await auth.auth.api.getSession({ headers: c.req.raw.headers, query: { disableCookieCache: true } })
         : null;
-      const device = allowsDeviceKeys ? await findAuthorizedDevice(db, authorization) : undefined;
-      const user = credential === "device" ? device : browser?.user;
+      const device = credential === "device" && allowsDeviceKeys ? await findAuthorizedDevice(db, authorization) : undefined;
+      const browserAccess = browser && await getBrowserSessionAccess(db, browser.user.id, browser.session.id);
+      const user = browser && browserAccess ? { ...browser.user, ...browserAccess } : device;
       c.set("authCredentialId", browser ? `browser:${browser.session.id}` : device ? `device:${device.deviceId}` : undefined);
       c.set("browserSessionId", allowsDeviceKeys ? browser?.session.id : undefined);
-      if (!user || (browser && !await isCurrentBrowserSession(db, user.id, browser.session.id))) {
+      if (!user) {
         checkBudget(c);
         throw new AuthRequestError("unauthorized");
       }
-      const role = await getUserRole(db, user.id);
+      const { role } = user;
       if (!role) {
         checkBudget(c, user.id);
         throw new AuthRequestError("forbidden");
       }
       actor = { id: user.id, email: user.email, name: user.name || null, role };
+      hostOwnerId = user.hostOwnerId;
       if (device) {
         await recordDeviceUse(db, user.id, device.deviceId, device.lastUsedAt);
         c.set("deviceId", device.deviceId);
       }
-      // Recheck this credential without sliding the browser session or issuing cookies.
-      const stillValid = browser
-        ? () => isCurrentBrowserSession(db, user.id, browser.session.id)
-        : async () => {
-            const current = key ? await findDeviceUser(db, key) : undefined;
-            return current?.id === user.id && !await isEmailRevoked(db, current.email);
-          };
-      checkCredential = async () => await stillValid() && Boolean(await getUserRole(db, user.id));
+      // Streams and provider effects recheck the credential against current database state.
+      checkCredential = async (tx) => {
+        if (browser) return Boolean((await getBrowserSessionAccess(tx ?? db, user.id, browser.session.id))?.role);
+        const current = await findAuthorizedDevice(tx ?? db, authorization);
+        return current?.id === user.id && Boolean(current.role);
+      };
     } else if (!await checkCredential()) {
       checkBudget(c);
       throw new AuthRequestError("unauthorized");
@@ -136,7 +135,8 @@ export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudg
     c.set("actorId", actor.id);
     c.set("credential", credential);
     c.set("checkCredential", checkCredential);
-    c.set("hostMember", actor.role === "member" && Boolean(await getHostOwnerId(db)));
+    c.set("hostOwnerId", hostOwnerId);
+    c.set("hostMember", actor.role === "member" && hostOwnerId !== null);
     await next();
   };
 }
@@ -173,13 +173,13 @@ export function publicAuthRoutes(auth: AppAuth, db: Db, checkBudget: CheckReques
       (c) => auth.auth.handler(emptyAuthBodyAsJson(withClientIp(c.req.raw, c.get("clientIp")))));
     app.post("/invitations/accept", trustedOriginOnly(auth), async (c) => {
       const session = await auth.auth.api.getSession({ headers: c.req.raw.headers, query: { disableCookieCache: true } });
-      if (!session || !await isCurrentBrowserSession(db, session.user.id, session.session.id)) {
+      const identity = session && await getSignInIdentity(db, session.user.id, session.session.id);
+      if (!session || !identity) {
         checkBudget(c);
         throw new AuthRequestError("unauthorized");
       }
       checkBudget(c, session.user.id);
-      const identity = await getSignInIdentity(db, session.user.id);
-      if (!identity || !addressTrusted(auth.settings, identity)) throw new AuthRequestError("forbidden");
+      if (!addressTrusted(auth.settings, identity)) throw new AuthRequestError("forbidden");
       c.req.raw = await limitRequestBody(c.req.raw, MAX_INVITATION_REQUEST_BYTES);
       const { code } = await parseBody(c, HostInviteCodeSchema);
       if (!await acceptHostInvitation(db, { userId: session.user.id, sessionId: session.session.id, email: identity.email, code })) {

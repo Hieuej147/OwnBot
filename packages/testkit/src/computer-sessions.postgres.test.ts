@@ -6,7 +6,7 @@ import { DockerSandboxProvider } from "@ownbot/adapters";
 import type { ComputerSessionLane } from "@ownbot/contracts";
 import {
   admitBotComputerSession, botComputerSessions, claimBotComputerForMaintenance, claimBotComputerForRemoval,
-  claimIdleBotComputers, claimRunLease, createBot, createRun, createThread, endBotComputerSession, getBotComputer, getProviderAccount, lockProviderAccount,
+  claimIdleBotComputers, claimRunLease, createBot, createDb, createRun, createThread, endBotComputerSession, getBotComputer, getProviderAccount, lockProviderAccount,
   putBotWebAccess, recordBotComputer, renderRunDispatchMetrics, renewBotComputerSession, requestRunStop, revokeUserAccess, runs, startBootedBotComputerSession,
 } from "@ownbot/db";
 import { applyMigrationsBefore, createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
@@ -43,7 +43,7 @@ async function setup() {
   const runScope = (lane: ComputerSessionLane) => ({ ...scope, threadId: crypto.randomUUID(), runId: crypto.randomUUID(),
     ttlMs: 60_000, signal, lane });
   const sessions = () => db.select().from(botComputerSessions).where(eq(botComputerSessions.botId, botId));
-  return { db, scope, boots, stops, lifecycle, runScope, sessions };
+  return { db, databaseUrl: scratch.url, scope, boots, stops, lifecycle, runScope, sessions };
 }
 
 postgresTest.each([
@@ -141,12 +141,13 @@ postgresTest("a full computer does not reserve the provider account, and cancell
 });
 
 postgresTest("provider sign-in does not hold a waiting turn's computer row", async () => {
-  const { db, scope, lifecycle, runScope } = await setup();
+  const { databaseUrl, scope, lifecycle, runScope } = await setup();
+  const editor = createDb(databaseUrl);
   const account = { userId: scope.userId, provider: "opencode" as const };
   const editing = gate();
   const finishedEditing = gate();
   const waiting = gate();
-  const signIn = db.transaction(async (tx) => {
+  const signIn = editor.db.transaction(async (tx) => {
     await lockProviderAccount(tx, account, true);
     editing.open();
     await finishedEditing.wait;
@@ -162,6 +163,7 @@ postgresTest("provider sign-in does not hold a waiting turn's computer row", asy
   } finally {
     finishedEditing.open();
     await Promise.allSettled([signIn, turn]);
+    await editor.close();
   }
 });
 

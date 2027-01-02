@@ -5,7 +5,7 @@ import { FakeArtifactStore } from "@ownbot/adapters";
 import { createApp } from "@ownbot/server";
 import { A2UI_ACTIVITY, A2UI_CATALOG, A2uiActionResponseSchema, A2uiSurfaceSchema, ThreadHistoryResponseSchema, UI_SHOWN_NOTE, UiShowResultSchema, readA2uiActivity, readA2uiSurfaceInput, readRichUiPreview, richUiSurfaceHeader } from "@ownbot/contracts";
 import { compareProjection, projectMessages } from "@ownbot/core";
-import { appendMessages, artifacts, createBot, createThread, events, externalEffects, getRunForThreadUser, hostBotGrants, listAuditEvents, loadMessages, loadThreadEvents, type Db } from "@ownbot/db";
+import { appendMessages, artifacts, createBot, createDb, createThread, events, externalEffects, getRunForThreadUser, hostBotGrants, listAuditEvents, loadMessages, loadThreadEvents, type Db } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { createCliRuntime } from "@ownbot/runner/executor/cli-runtime.ts";
 import { runtimeMessages } from "@ownbot/runner/executor/run-input.ts";
@@ -219,7 +219,8 @@ test.skipIf(!enabled).each([
     const args = tool === "html_render" ? page : comparison;
     const scratch = await createScratchDatabase();
     const db = scratch.handle.db;
-    const barrier = stopAtCommit(db, phase);
+    const worker = createDb(scratch.url);
+    const barrier = stopAtCommit(worker.db, phase);
     try {
       await migrate(db, { migrationsFolder });
       const owner = await seedActor(db);
@@ -319,6 +320,7 @@ test.skipIf(!enabled).each([
       expect((await app.request(surfacePath, { headers: asUser(owner) })).status).toBe(200);
     } finally {
       barrier.stop();
+      await worker.close();
       await scratch.drop();
     }
   },

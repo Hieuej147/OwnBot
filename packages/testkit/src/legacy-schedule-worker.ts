@@ -1,15 +1,17 @@
-import { type RoutineScope, ThreadBusyError, claimRoutineJob, claimScheduleFire, dispatchScheduleFire, finishRoutineJob, getBotForUser, getThreadForUser, offerDueSchedule, recordCoalescedBatch, scheduleOwners } from "@ownbot/db";
+import { type Db, type RoutineScope, createDb, ThreadBusyError, claimRoutineJob, claimScheduleFire, dispatchScheduleFire, finishRoutineJob, getBotForUser, getThreadForUser, offerDueSchedule, recordCoalescedBatch, scheduleOwners } from "@ownbot/db";
 import { env } from "@ownbot/runner/env.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { ROUTINE_MIN_INTERVAL_MS, nextRoutineRun } from "@ownbot/runner/services/schedule-timing.ts";
 import { RunRefusedError, type RunExecutorDeps, startRun } from "@ownbot/runner/executor/run-executor.ts";
 import type { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
+import { testDatabaseUrl } from "./test-database.ts";
 
 export function createScheduleWorker(deps: RunExecutorDeps & { runs: RunRegistry }, options: {
   now?: () => Date;
   /** Test-only scope for legacy characterization. */
   userIds?: RoutineScope;
   beforeRunStart?: () => Promise<void>;
+  scratchUrl?: string;
 } = {}): { start(): void; stop(): Promise<void>; sweep(): Promise<void> } {
   let timer: ReturnType<typeof setInterval> | undefined;
   let active: Promise<void> | undefined;
@@ -18,7 +20,7 @@ export function createScheduleWorker(deps: RunExecutorDeps & { runs: RunRegistry
    * One user's due routines, ledger and jobs. Each step stands alone: a row that cannot be handled
    * is marked failed (or dropped, for a ledger) and logged, and the rest of the sweep goes on.
    */
-  const sweepUser = async (userId: string): Promise<void> => {
+  const sweepUser = async (userId: string, dispatchDb: Db): Promise<void> => {
     try {
       for (let i = 0; i < 50; i++) {
         const offered = await offerDueSchedule(deps.db, { userId, now: options.now?.(), minIntervalMs: ROUTINE_MIN_INTERVAL_MS, next: nextRoutineRun });
@@ -46,7 +48,7 @@ export function createScheduleWorker(deps: RunExecutorDeps & { runs: RunRegistry
         if (claim === "settled") { await finishRoutineJob(deps.db, { userId, id: job.id, token: job.token, result: "finished", now: options.now?.() }); continue; }
         if (!claim) { await finishRoutineJob(deps.db, { userId, id: job.id, token: job.token, result: "retry" }); continue; }
         scheduleId = claim.schedule.id;
-        const result = await dispatchScheduleFire(deps.db, { claim, now: options.now?.(), maxConcurrent: env.routines.maxConcurrent, scope: options.userIds, start: async (schedule) => {
+        const result = await dispatchScheduleFire(dispatchDb, { claim, now: options.now?.(), maxConcurrent: env.routines.maxConcurrent, scope: options.userIds, start: async (schedule) => {
           const bot = await getBotForUser(deps.db, { userId, botId: schedule.botId });
           const thread = await getThreadForUser(deps.db, { userId, threadId: schedule.threadId });
           if (!bot || bot.archivedAt || bot.runtimeKind !== "cli" || !thread || thread.archivedAt) return "failed";
@@ -81,8 +83,14 @@ export function createScheduleWorker(deps: RunExecutorDeps & { runs: RunRegistry
     }
   };
   const sweep = async (): Promise<void> => {
-    for (const userId of await scheduleOwners(deps.db, options.userIds)) {
-      await sweepUser(userId);
+    // The legacy dispatcher calls the executor while its fire transaction is open.
+    const dispatch = createDb(options.scratchUrl ?? testDatabaseUrl());
+    try {
+      for (const userId of await scheduleOwners(deps.db, options.userIds)) {
+        await sweepUser(userId, dispatch.db);
+      }
+    } finally {
+      await dispatch.close();
     }
   };
   const tick = (): void => {

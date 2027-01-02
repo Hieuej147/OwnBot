@@ -2,7 +2,7 @@
 
 import { HostDeviceCreatedSchema, MobileSignInPendingSchema, MobileSignInReturnSchema } from "@ownbot/contracts";
 import {
-  auditEvents, exchangeMobileSignIn, hostDeviceKeys, mobileSignInRequests, purgeExpiredMobileSignIns, revokeUserAccess,
+  auditEvents, createDb, exchangeMobileSignIn, hostDeviceKeys, mobileSignInRequests, purgeExpiredMobileSignIns, revokeUserAccess,
   sessions, users, type Db,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
@@ -105,28 +105,33 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("mobile sign-in", () => {
     const name = "Concurrent phone";
     const pending = await begin(name);
     const code = await decide(pending.flowId);
-    const db = harness.db;
-    const racingDb = Object.create(db) as Db;
+    const competitor = createDb(scratch.url);
     const bothEntered = Promise.withResolvers<void>();
     const startExchange = Promise.withResolvers<void>();
     let entered = 0;
-    racingDb.transaction = (operation, config) => db.transaction(async (tx) => {
-      if (++entered === 2) bothEntered.resolve();
-      await startExchange.promise;
-      return operation(tx);
-    }, config);
-    const attempts = [exchangeMobileSignIn(racingDb, code, pending.verifier), exchangeMobileSignIn(racingDb, code, pending.verifier)];
+    const attempts = [harness.db, competitor.db].map((db) => {
+      const racingDb = Object.create(db) as Db;
+      racingDb.transaction = (operation, config) => db.transaction(async (tx) => {
+        if (++entered === 2) bothEntered.resolve();
+        await startExchange.promise;
+        return operation(tx);
+      }, config);
+      return exchangeMobileSignIn(racingDb, code, pending.verifier);
+    });
     try {
       await Promise.race([bothEntered.promise, ...attempts.map((result) => result.then(() => {
         throw new Error("Exchange finished before both transactions reached the barrier");
       }))]);
+      startExchange.resolve();
+      const results = await Promise.all(attempts);
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(results.filter((result) => result === undefined)).toHaveLength(1);
+      expect(await devices(name)).toHaveLength(1);
     } finally {
       startExchange.resolve();
+      await Promise.allSettled(attempts);
+      await competitor.close();
     }
-    const results = await Promise.all(attempts);
-    expect(results.filter(Boolean)).toHaveLength(1);
-    expect(results.filter((result) => result === undefined)).toHaveLength(1);
-    expect(await devices(name)).toHaveLength(1);
   });
 
   test("wrong verifier and expired code return the same hidden response and expired rows are purged", async () => {

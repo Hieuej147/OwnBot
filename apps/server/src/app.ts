@@ -34,7 +34,7 @@ import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
 import { createTeachSessionRepo, getBotForUser, insertUsageRecord, type Db } from "@ownbot/db";
 import { createHostOwnerCheck } from "@ownbot/runner/executor/host-owner.ts";
 import { PROVIDER_NAMES, PersonalGatewayProviderSchema, ProviderIdSchema, WorkspaceProvidersSchema, type ModelGatewayProvider, type ModelGatewayMode, type ProviderModels } from "@ownbot/contracts";
-import { getPersonalGatewaySelection, listSharedProviderUsage, listOwnerProviderUsage, withOwnerProviderRefreshLease } from "@ownbot/db";
+import { getPersonalGatewaySelection, listSharedProviderUsage, listOwnerProviderUsage } from "@ownbot/db";
 import { listModelGatewayCatalog, modelGatewayDeployment, modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
 import { resolveProviderAccess } from "@ownbot/runner/executor/provider-access.ts";
 import { type AppAuth, actorRoutes, createAppAuth, deviceKeysEnabled, publicAuthRoutes, requireUser, trustedOriginOnly } from "./auth/app-auth.ts";
@@ -257,7 +257,7 @@ export function createApp(deps: AppDeps): Hono {
   const remoteCredential = createRemoteCredentialLoader(deps.db, secrets);
   app.get("/api/providers", async (c) => {
     const catalog = c.get("hostMember") ? (await hostMembership.memberProviders()).providers : ProviderIdSchema.options;
-    const shared = c.get("hostMember") && modelGatewayEnabled() ? await listOwnerProviderUsage(deps.db, c.get("actorId")) : [];
+    const shared = c.get("hostMember") && modelGatewayEnabled() ? await listOwnerProviderUsage(deps.db, c.get("actorId"), c.get("hostOwnerId")) : [];
     const providers = [...new Set([...catalog, ...shared.map(({ provider }) => provider)])];
     return c.json({ providers: providers.map((id) => ({ id, name: PROVIDER_NAMES[id] })) });
   });
@@ -271,7 +271,7 @@ export function createApp(deps: AppDeps): Hono {
   const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
     url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
     account: { db: deps.db, ownerId: async () => (await getHostOwnerId(deps.db)) ?? (auth.mode === "single_user" ? DEV_USER_ID : undefined) },
-  } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit), requireHomeSignIn);
+  } : undefined, requireHomeSignIn);
   const personalProviders = createPersonalProviders({
     db: deps.db, signingKey: providerSigningKey,
     executor: deps.personalProviderExecutor ?? createPersonalProviderExecutor(env.sandbox.provider === "docker" ? {
@@ -284,11 +284,12 @@ export function createApp(deps: AppDeps): Hono {
   const gatewaySignIn = createPersonalGatewaySignIn(undefined, providerSigningKey);
   app.get("/api/me/providers", async (c) => {
     const userId = c.get("actorId");
-    const hostAccess = await cliOwner(userId);
+    const hostOwnerId = c.get("hostOwnerId");
+    const hostAccess = await cliOwner(userId, { ...c.get("actor"), hostOwnerId });
     c.header("Cache-Control", "private, no-store");
     const available = hostAccess ? [] : await personalProviders.available();
-    const usage = modelGatewayEnabled() && !hostAccess ? await listOwnerProviderUsage(deps.db, userId) : [];
-    const sharedUsage = modelGatewayEnabled() && !hostAccess ? await listSharedProviderUsage(deps.db, userId) : [];
+    const usage = modelGatewayEnabled() && !hostAccess ? await listOwnerProviderUsage(deps.db, userId, hostOwnerId) : [];
+    const sharedUsage = modelGatewayEnabled() && !hostAccess ? await listSharedProviderUsage(deps.db, userId, false, hostOwnerId) : [];
     const deployment = modelGatewayDeployment();
     const credentialId = c.get("authCredentialId") ?? (c.get("credential") === "single_user" ? "single_user" : undefined);
     const gatewayStatus = deployment !== undefined && credentialId

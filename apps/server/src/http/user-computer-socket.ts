@@ -7,7 +7,7 @@ import {
 } from "@ownbot/contracts";
 import {
   clearUserComputerPresence, pairUserComputer, refreshUserComputerPresence, sendOnCurrentUserComputer, setUserComputerState,
-  getUserRole, recordDeviceUse, type Db,
+  recordDeviceUse, type Db,
 } from "@ownbot/db";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { WebSocket, WebSocketServer } from "ws";
@@ -35,7 +35,7 @@ export function computerUpgradeAuth(db: Db, auth: AppAuth, publicUrl?: string) {
   return async (authorization: string) => {
     if (!enabled) return;
     const device = await findAuthorizedDevice(db, authorization);
-    if (!device || !await getUserRole(db, device.id)) return;
+    if (!device?.role) return;
     await recordDeviceUse(db, device.id, device.deviceId, device.lastUsedAt);
     return { userId: device.id, deviceId: device.deviceId };
   };

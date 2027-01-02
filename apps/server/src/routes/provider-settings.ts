@@ -18,7 +18,7 @@ export function providerSettingsRoutes(service: ProviderSettingsService, nativeT
     await next();
   });
   app.get("/", async (c) => {
-    const result = await service.list();
+    const result = await service.list(c.get("hostOwnerId"));
     if (c.get("actor").role === "owner") {
       return c.json(nativeTools ? { ...result, nativeTools: await nativeTools.list() } : result);
     }
@@ -39,7 +39,7 @@ export function providerSettingsRoutes(service: ProviderSettingsService, nativeT
   app.get("/:id/models", async (c) => {
     const id = ProviderIdSchema.safeParse(c.req.param("id"));
     if (!id.success) throw new RequestError("not_found");
-    return c.json(await service.models(id.data));
+    return c.json(await service.models(id.data, c.get("hostOwnerId")));
   });
   app.post("/:id", bodyLimit({ maxSize: 8192, onError: () => { throw new RequestError("invalid_body"); } }), async (c) => {
     const id = ProviderIdSchema.safeParse(c.req.param("id"));
@@ -49,7 +49,7 @@ export function providerSettingsRoutes(service: ProviderSettingsService, nativeT
       (command.action !== "connect" && command.action !== "answer" && command.action !== "disconnect" && command.action !== "key"))) {
       throw new AuthRequestError("forbidden");
     }
-    return c.json(await service.command(id.data, command));
+    return c.json(await service.command(id.data, command, c.get("hostOwnerId")));
   });
   return app;
 }

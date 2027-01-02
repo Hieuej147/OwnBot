@@ -1,6 +1,7 @@
 import { PersonalGatewayProviderSchema } from "@ownbot/contracts";
 import { and, eq, getTableColumns, gt, isNotNull, isNull, ne, notExists, or, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
+import { runProviderTransaction } from "../provider-transactions.ts";
 import { gatewayAccountBlobCleanup as cleanup, gatewayProviderAccounts as accounts, users } from "../schema.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { removeActorGatewaySignInFlows, type GatewayAccountScope } from "./gateway-sign-in-flows.ts";
@@ -23,7 +24,8 @@ const updatedAt = sql`clock_timestamp()`;
 export function withGatewayAccountLease<T>(
   db: Db, scope: GatewayAccountScope, work: (tx: DbTransaction, allowed: boolean) => Promise<T>,
 ): Promise<T> {
-  return db.transaction(async (tx) => {
+  const key = JSON.stringify(["ownbot.gateway-account", scope.deployment, scope.userId.toLowerCase(), scope.provider]);
+  return runProviderTransaction(db, key, async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(
       jsonb_build_array('ownbot.gateway-account', ${scope.deployment}::text, ${scope.userId}::uuid, ${scope.provider}::text)::text, 0))`);
     const allowed = await lockActorAccess(tx, scope.userId);

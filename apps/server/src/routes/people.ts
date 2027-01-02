@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { requireAdmin } from "./admin-guard.ts";
+import { requireAdmin, requireAdminActor } from "./admin-guard.ts";
 import { MemberWebAccessSettingSchema, ModelGatewayProviderSchema, SharedProviderQuotaSchema, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, OwnerSubscriptionProviderSchema, PersonRoleBodySchema } from "@ownbot/contracts";
 import { AuthRequestError } from "../auth/errors.ts";
 import { RequestError } from "../http/errors.ts";
@@ -17,7 +17,7 @@ const ACTIVITY_DEFAULT = 50;
 export function memberExitRoutes(service: PeopleService): Hono {
   const app = new Hono();
   app.post("/leave", async (c) => {
-    await service.leave(c.get("actorId"));
+    await service.leave(c.get("actor"));
     return c.body(null, 204);
   });
   return app;
@@ -27,44 +27,44 @@ export function memberExitRoutes(service: PeopleService): Hono {
 export function peopleRoutes(service: PeopleService): Hono {
   const app = new Hono();
   app.get("/people", async (c) => {
-    const actor = requireAdmin(c);
+    const actor = requireAdminActor(c);
     c.header("Cache-Control", "private, no-store");
     return c.json(await service.list(actor, c.req.query("teamQuotas") === "1"));
   });
   app.get("/host/member-web-access", async (c) => {
     c.header("Cache-Control", "private, no-store");
-    return c.json({ allowed: await service.allMembersWebAccess(requireAdmin(c)) });
+    return c.json({ allowed: await service.allMembersWebAccess(requireAdminActor(c)) });
   });
   app.put("/host/member-web-access", async (c) => {
-    const actor = requireAdmin(c);
-    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const actor = requireAdminActor(c);
+    if (actor.role !== "owner") throw new AuthRequestError("forbidden");
     const { allowed } = await parseBody(c, MemberWebAccessSettingSchema);
-    await service.setMemberWebAccess(actor, allowed);
+    await service.setMemberWebAccess(actor.id, allowed);
     return c.body(null, 204);
   });
   app.get("/people/:personId/web-access", async (c) => {
-    const actor = requireAdmin(c);
-    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const actor = requireAdminActor(c);
+    if (actor.role !== "owner") throw new AuthRequestError("forbidden");
     c.header("Cache-Control", "private, no-store");
     return c.json({ allowed: await service.memberWebAccess(actor, personId(c.req.param("personId"))) });
   });
   app.put("/people/:personId/web-access", async (c) => {
-    const actor = requireAdmin(c);
-    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const actor = requireAdminActor(c);
+    if (actor.role !== "owner") throw new AuthRequestError("forbidden");
     const member = personId(c.req.param("personId"));
     const { allowed } = await parseBody(c, MemberWebAccessSettingSchema);
-    await service.setMemberWebAccess(actor, allowed, member);
+    await service.setMemberWebAccess(actor.id, allowed, member);
     return c.body(null, 204);
   });
   app.get("/people/:personId/web-visits", async (c) => {
-    const actor = requireAdmin(c);
-    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const actor = requireAdminActor(c);
+    if (actor.role !== "owner") throw new AuthRequestError("forbidden");
     c.header("Cache-Control", "private, no-store");
     return c.json({ visits: await service.memberWebVisits(actor, personId(c.req.param("personId"))) });
   });
   app.on(["PUT", "DELETE"], "/people/:personId/owner-providers/:provider", async (c) => {
-    const actor = requireAdmin(c);
-    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const actor = requireAdminActor(c);
+    if (actor.role !== "owner") throw new AuthRequestError("forbidden");
     const member = personId(c.req.param("personId"));
     const provider = OwnerGatewayProviderSchema.safeParse(c.req.param("provider"));
     if (!provider.success) throw new PeopleError("not_found");
@@ -74,8 +74,8 @@ export function peopleRoutes(service: PeopleService): Hono {
     return c.body(null, 204);
   });
   app.put("/people/:personId/team-providers/:provider/quota", async (c) => {
-    const actor = requireAdmin(c);
-    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const actor = requireAdminActor(c);
+    if (actor.role !== "owner") throw new AuthRequestError("forbidden");
     const member = personId(c.req.param("personId"));
     const provider = ModelGatewayProviderSchema.safeParse(c.req.param("provider"));
     if (!provider.success) throw new PeopleError("not_found");
@@ -83,18 +83,18 @@ export function peopleRoutes(service: PeopleService): Hono {
     return c.body(null, 204);
   });
   app.put("/people/:personId/role", async (c) => {
-    const actor = requireAdmin(c);
+    const actor = requireAdminActor(c);
     const id = personId(c.req.param("personId"));
     const { role } = await parseBody(c, PersonRoleBodySchema);
     await service.setRole(actor, id, role);
     return c.body(null, 204);
   });
   app.post("/people/:personId/revoke", async (c) => {
-    await service.revoke(requireAdmin(c), personId(c.req.param("personId")));
+    await service.revoke(requireAdminActor(c), personId(c.req.param("personId")));
     return c.body(null, 204);
   });
   app.post("/people/:personId/restore", async (c) => {
-    await service.restore(requireAdmin(c), personId(c.req.param("personId")));
+    await service.restore(requireAdminActor(c), personId(c.req.param("personId")));
     return c.body(null, 204);
   });
   app.get("/sign-in-activity", async (c) => {

@@ -519,10 +519,12 @@ export type SandboxScreenService = ReturnType<typeof createSandboxScreenService>
 export function sandboxScreenForDb(db: Db, mode?: "private" | "team", memberMaxBytes?: number) {
   const running = (row: Awaited<ReturnType<typeof getBotComputer>>) =>
     row?.state === "running" && (row.providerKind === "docker" || row.providerKind === "kubernetes") && row.providerRef && !row.dirty ? row.generation : null;
-  async function ownsBot(scope: Scope) {
+  async function ownsBot(scope: Scope, knownOwner?: string | null) {
     const bot = await getAccessibleBot(db, scope);
     if (!bot || bot.userId !== scope.userId || bot.archivedAt !== null) return false;
-    const hostOwner = mode === "team" && !bot.memberPrivate ? await getHostOwnerId(db) : undefined;
+    const hostOwner = mode === "team" && !bot.memberPrivate
+      ? knownOwner === undefined ? await getHostOwnerId(db) : knownOwner
+      : undefined;
     return !hostOwner || hostOwner === scope.userId;
   }
   return {
@@ -539,7 +541,7 @@ export function sandboxScreenForDb(db: Db, mode?: "private" | "team", memberMaxB
     ...(mode === "team" ? {
       async canUseComputer(scope: Scope) {
         const hostOwner = await getHostOwnerId(db);
-        return hostOwner === scope.userId ? hasActiveBotAccess(db, scope) : ownsBot(scope);
+        return hostOwner === scope.userId ? hasActiveBotAccess(db, scope) : ownsBot(scope, hostOwner ?? null);
       },
       canUseTerminal: ownsBot,
     } : {}),

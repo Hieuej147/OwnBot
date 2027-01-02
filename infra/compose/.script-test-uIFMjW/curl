@@ -1,0 +1,30 @@
+#!/bin/bash
+set -euo pipefail
+
+printf 'curl %s\n' "$*" >> "$TEST_WORK/calls"
+case "${!#}" in
+  http://127.0.0.1:4300/health) printf '%s\n200' "${TEST_SUPERVISOR:-{\"ready\":true\}}" ;;
+  https://staging.example.test/health)
+    if [[ ! -f "$TEST_WORK/tls-ready" ]]; then touch "$TEST_WORK/tls-ready"; exit 60; fi
+    printf '200' ;;
+  https://staging.example.test/) printf '200' ;;
+  https://staging.example.test/api/events)
+    [[ "$*" == *'--header @-'* ]]
+    read -r credential
+    [[ "$credential" =~ ^Authorization:\ Bearer\ obd_[A-Za-z0-9_-]{43}$ ]]
+    token=${credential##* }
+    digest=$(printf '%s' "$token" | sha256sum)
+    grep -Fq "${digest%% *}" "$TEST_WORK/sql"
+    ! grep -Fq "$token" "$TEST_WORK/sql"
+    printf 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n'
+    if [[ ${TEST_NO_EVENT:-} != yes ]]; then printf 'event: ready\ndata: \n\n'; fi
+    exit 28 ;;
+  https://staging.example.test/screen/invalid/websockify)
+    [[ "$*" == *'--http1.1'* ]]
+    if [[ "$*" == *'Upgrade: websocket'* ]]; then
+      printf 'HTTP/1.1 %s\r\nContent-Length: 0\r\n\r\n' "${TEST_SCREEN_STATUS:-404 Not Found}"
+    else
+      printf 'HTTP/1.1 404 Not Found\r\nCache-Control: no-store, no-transform\r\n\r\n'
+    fi ;;
+  *) exit 96 ;;
+esac

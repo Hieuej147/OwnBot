@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+
+[[ "$(cat)" == 'synthetic dump' ]]
+if [[ "$1" == --data-only ]]; then
+  [[ "$*" == *'--schema=public'* && "$*" == *'--table=users'* && "$*" == *'--table=events'* ]]
+  printf '%s\n' 'COPY public.users (id, name) FROM stdin;' '1\tsample\nname' '\.' \
+    'COPY public.bots (id) FROM stdin;' '\.' \
+    'COPY public.threads (id) FROM stdin;' '\.' \
+    'COPY public.messages (id) FROM stdin;' '\.' \
+    'COPY public.events (id) FROM stdin;' 1 '\.'
+else
+  [[ "$*" == *'--username=ownbot'* && "$*" == *'--host=127.0.0.1'* && "$*" == *'--single-transaction'* ]]
+  [[ "$PGPASSWORD" == "$TEST_SECRET" ]]
+  if [[ ${TEST_RESTORE_ERROR:-} == yes ]]; then printf '%s\n' "$TEST_SECRET" >&2; exit 42; fi
+fi

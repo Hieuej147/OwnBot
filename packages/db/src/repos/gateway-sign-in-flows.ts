@@ -1,6 +1,7 @@
 import type { ModelGatewayProvider } from "@ownbot/contracts";
 import { and, count, eq, getTableColumns, gt, lte, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
+import { runProviderTransaction } from "../provider-transactions.ts";
 import { gatewaySignInFlows as flows } from "../schema.ts";
 
 export type GatewayAccountScope = { deployment: string; userId: string; provider: ModelGatewayProvider };
@@ -68,8 +69,9 @@ export async function cleanupGatewaySignInFlows(db: Db, deployment: string) {
 }
 
 export function withGatewaySignInKeyLock<T>(db: Db, deployment: string, work: () => Promise<T>) {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"ownbot.gateway-sign-in-key:" + deployment}, 0))`);
+  const key = "ownbot.gateway-sign-in-key:" + deployment;
+  return runProviderTransaction(db, key, async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
     return work();
   });
 }
