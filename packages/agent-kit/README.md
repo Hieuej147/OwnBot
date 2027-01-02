@@ -64,7 +64,9 @@ Host tools are model-visible when OwnBot advertises them and they appear in the 
 
 Combine groups with `|`, for example `QUESTION_HOST_TOOLS | SKILL_HOST_TOOLS`. Add routines with `CHAT_HOST_TOOLS | ROUTINE_HOST_TOOLS`. `LangGraphAdapter.asgi_app()` advertises the adapter's allowed tools in the authenticated `GET /info` response. Other adapters can pass `host_tools` to `create_app`. The server limits this response to 16 KiB.
 
-Commands, file access, browsing, and long-running work are tools your agent runs in its own service. Write them as LangChain `@tool` functions, pass them in `tools`, and gate effects with `request_approval(runtime, message)` from `ownbot_agent_kit.langgraph.approval`.
+Commands, file access, browsing, and long-running work are tools your agent runs in its own service. Write them as LangChain `@tool` functions, pass them in `tools`, and classify them with `native_tool` from `ownbot_agent_kit.langgraph.approval`.
+
+Place `@native_tool("read_only")` or `@native_tool("effect")` above `@tool`. Unmarked tools count as effects. Both `OwnBotMiddleware` and `attach_host_tools` accept `policy="ask"` or `policy="allow"`. The default asks under `AGENT_TOOL_POLICY_MODE=rules` and allows otherwise. Automatic prompts show the tool name and declared argument names, omitting values. OwnBot handles host tools.
 
 Both graph paths put the agent's system prompt first and give it precedence. The model then receives host guidance, turn instructions, and separately quoted bot name, memories, skills, additional context entries, and summary data in that order. The model can use additional entries such as an A2UI catalog as reference data for tool arguments. A quiet SSE connection sends a keepalive comment every 15 seconds. The endpoint also serves `GET /health`.
 
@@ -89,7 +91,7 @@ attach_host_tools(
 graph = builder.compile(checkpointer=storage.checkpointer, store=storage.store)
 ```
 
-To gate a native effect, call `request_approval(runtime, message)` from `ownbot_agent_kit.langgraph.approval` before performing it. Take the action only if the helper returns true. If the person starts a new turn while an approval waits, the adapter closes the suspended tasks. If the process restarted and cannot find an approval, the caller can send a new message.
+For a custom prompt, set `@native_tool("effect", approval="custom")` and call `request_approval(runtime, message)` from `ownbot_agent_kit.langgraph.approval` before performing it. This skips the automatic prompt. Take the action only if the helper returns true. Reserve `approval="allow"` for explicitly permitted effects such as recording a conversation-local expense. If the person starts a new turn while an approval waits, the adapter closes the suspended tasks. If the process restarted and cannot find an approval, the caller can send a new message.
 
 ## Store conversation data
 

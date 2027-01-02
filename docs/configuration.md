@@ -9,7 +9,8 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | Variable | Default | Accepted values and effect |
 | --- | --- | --- |
 | `DATABASE_URL` | Required. Development template uses `postgres://postgres:postgres@localhost:5432/ownbot_dev`. | Postgres connection URL. Give the API, worker, and migration command the same database. See [development setup](development.md#start-the-stack) for database creation. |
-| `DB_POOL_MAX` | `10` | Positive integer. DML connections per API or worker process. |
+| `DB_POOL_MAX` | `10` | Positive integer. DML connections per API, worker, or model gateway process. |
+| `DB_POOL_CHECKOUT_TIMEOUT_MS` | `10000` | Milliseconds a DML query or transaction may wait for a pool slot. Use a whole number from 1 to 2147483647. |
 | `REALTIME_DATABASE_URL` | `DATABASE_URL` | Direct or session-capable Postgres URL for LISTEN. It must point to the same database. |
 | `PORT` | `3000` | API listener port. Vite uses the same value to proxy `/api`. |
 | `OWNBOT_COMPUTER_API_URL` | `http://127.0.0.1:<PORT>` | Worker address for the API that handles desktop computer requests. Production Compose uses the private Caddy listener at `http://caddy:8080`. Keep the internal route off the public proxy. Both processes use the same `OWNBOT_SECRETS_KEY` to authenticate requests. |
@@ -31,6 +32,8 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | `EVENT_DELTA_RETENTION_DAYS` | Unset or blank disables text delta compaction. | Set a whole number from 1 to 36500 in the worker environment to combine adjacent text deltas from completed runs older than that many days. Full message text and replay cursor positions are preserved. |
 | `ROUTINE_DIGEST_UTC_HOUR` | `8` (08:00 UTC). | Set a whole hour from 0 to 23 in the worker environment. Routines that report a digest appear in a single daily notification per bot. |
 | `LOG_COLOR` | Auto | `on` forces colored level names and `off` disables colors. Otherwise colors depend on whether stdout is a terminal. Compose sets `off`. |
+
+A checkout that waits at least one second can emit a `db.pool.saturated` warning with the pool limit, active slots, and queued checkouts. The pool reports at most once every 10 seconds while there is contention. Provider transactions that can hold a connection during external work share at most half the pool, rounded down, with a minimum of one slot. Their admission queue waits up to 60 seconds.
 
 Production Compose derives each API's forwarding origin from its address on `OWNBOT_APP_SUBNET`. It uses `USER_DEVICE_FORWARD_SECRET` if set, otherwise `OWNBOT_SECRETS_KEY`. For other deployments, leave forwarding unset for one API or supply both forwarding settings to each API replica. Configure each origin to reach its instance directly. If the API binds to loopback, a private reverse proxy can expose its forwarding endpoint to peers while keeping `/internal/computers/forward` off the public proxy. Use HTTPS or an encrypted private network when forwarding across hosts. Desktops advertise a route when they connect. If a command times out during forwarding, verify its result before issuing it again.
 
@@ -111,6 +114,8 @@ Each person turns on push from the mobile app. Expo receives the installation pu
 
 Both run limits end the run with a timeout error. An existing `.env` with `RUN_MAX_DURATION_MS=600000` keeps the ten-minute total limit until you change or remove the setting. CLI runs on older computer images still have a ten-minute session authority and need a computer image that supports renewal to run longer.
 
+Owners can also configure per-member provider quotas in **People** for runs, tokens, and reported USD cost. See [Set provider quotas](members.md#set-provider-quotas).
+
 ## Enable semantic memory and skill imports
 
 | Variable | Default | Accepted values and effect |
@@ -186,16 +191,20 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 
 Workspace file operations can share an agent computer with CLI turns. Governed shell commands request the tool profile, which has no provider credential mounts. If the agent profile is in use, those commands report that the computer is busy.
 
-### Route Team keys and owner-account grants through the model gateway
+### Configure model gateway sign-in, Team keys and owner-account grants
 
 | Variable | Default | Accepted values and effect |
 | --- | --- | --- |
-| `MODEL_GATEWAY_ENABLED` | `false` | Set to `true` on the API, worker, supervisor and gateway to enable Team-key runs and owner-account grants. Production also needs the `model-gateway` Compose profile. |
+| `MODEL_GATEWAY_ENABLED` | `false` | Set to `true` on the API, worker, supervisor and gateway to enable gateway sign-in, Team-key runs and owner-account grants. Production also needs the `model-gateway` Compose profile. |
 | `MODEL_GATEWAY_KEY` | Unset | At least 32 random bytes, shared by the API, worker and gateway. |
 | `MODEL_GATEWAY_SOCKET` | `/run/ownbot-model/gateway.sock` | Unix socket path. Development defaults to `.dev/model-gateway/gateway.sock` in the checkout. |
 | `MODEL_GATEWAY_ACCOUNT_STORE_DIR` | Unset. Compose and Kubernetes use `/credentials/accounts`. | Persistent encrypted sign-in store mounted by the gateway. All replicas use the same directory. |
 | `MODEL_GATEWAY_ACCOUNT_STORE_KEY` | Unset | Gateway-only encryption key for personal sign-ins. Generate it with `openssl rand -hex 32` and keep it distinct from `MODEL_GATEWAY_KEY`. |
 | `MODEL_GATEWAY_CLAUDE_SETUP_TOKEN` | `false` | Enables Claude setup-token sign-in. Enable only after Anthropic approves this use for your deployment. |
+
+With the gateway and its account store enabled, use **Settings → Providers** on the web or on mobile to connect your account on Docker or Kubernetes. The mobile app seals a pasted key or token on the phone, as the browser does, so only the gateway can read it. The owner can also find the gateway sign-in link under **Host providers**. Codex and Kimi use device codes. Claude uses a gated setup token. Mistral Vibe, Pi, OpenCode, DeepSeek, OpenRouter, Inception, Copilot and Antigravity use API keys.
+
+Pi accepts a named key in `NAME=value` format for Anthropic, OpenAI, DeepSeek, OpenRouter, Mistral, Groq, Cerebras, xAI, Together or Fireworks. OpenCode takes an OpenCode Go key, Copilot BYOK takes an OpenAI API key, and Antigravity takes a Gemini API key. Docker also offers direct CLI sign-in.
 
 Keep a separate secure backup of the account-store key. Losing the key loses every stored sign-in, including those in old backups. Restore the original key with the matching database and account-store volume. Compose release updates preserve the key in the deployment environment.
 

@@ -2,10 +2,9 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { Readable, Writable } from "node:stream";
-import { setTimeout as delay } from "node:timers/promises";
 import type * as Kubernetes from "@kubernetes/client-node";
 import {
-  CommandJobStatusSchema, ComputerHealthSchema, EgressPolicySchema, OwnerFileListSchema,
+  ModelGatewayProviderSchema, CommandJobStatusSchema, ComputerHealthSchema, EgressPolicySchema, OwnerFileListSchema,
   SandboxInUseError, SandboxRequestError, SandboxUnavailableError, SupervisorJobRequestSchema, WorkspaceRequestSchema,
   WORKSPACE_OPERATION_TIMEOUT_MS, WORKSPACE_PREVIEW_MAX_BYTES, computerOwnerKey, desktopKey, logEvent, teamComputerKey,
   type CommandRequest, type ComputerRef, type DesktopDispatch, type EnsureResponse, type SupervisorJobRequest, type WorkspaceRequest, type ProvisionRequest, type SandboxContext, type SandboxProvider, type StopRequest,
@@ -16,103 +15,26 @@ import { mountSkillSnapshot, skillSnapshot } from "./kubernetes-skills.ts";
 import type { KubernetesSandboxOptions } from "./kubernetes-settings.ts";
 import {
   ATTEMPT, BOT, COMPONENT, COMPUTER_PORT, DEPLOYMENT, FENCE, GENERATION, OWNER, PROXY_UID, REVISION, SCOPE, SPEC, VERSION,
-  computerName, computerPod, digest, homeClaim, persistentClaim, proxyPod, runtimeClass, sandboxNetworkPolicies, type ClaimPlan,
+  computerName, computerPod, digest, homeClaim, proxyPod, runtimeClass,
 } from "./kubernetes-resources.ts";
+import { KubernetesObjects, REQUEST_MS, bounded, ready, status, terminal, type ExecSocket, type KubernetesSandboxSdk } from "./kubernetes-objects.ts";
 
-const REQUEST_MS = 10_000;
+export type { KubernetesSandboxSdk };
+
 const INVENTORY_PAGE_SIZE = 200;
 type Target = EnsureResponse & { webAccess: boolean };
-type Metadata = Kubernetes.V1ObjectMeta;
 type Pod = Kubernetes.V1Pod;
-type KubeObject = { metadata?: Metadata };
-
-export interface KubernetesSandboxSdk {
-  core: Pick<Kubernetes.CoreV1Api, "createNamespacedPod" | "readNamespacedPod" | "listNamespacedPod" | "deleteNamespacedPod"
-    | "createNamespacedPersistentVolumeClaim" | "readNamespacedPersistentVolumeClaim" | "replaceNamespacedPersistentVolumeClaim"
-    | "deleteNamespacedPersistentVolumeClaim" | "createNamespacedConfigMap">;
-  network: Pick<Kubernetes.NetworkingV1Api, "createNamespacedNetworkPolicy" | "readNamespacedNetworkPolicy">;
-  attach: Pick<Kubernetes.Attach, "attach">;
-  exec: Pick<Kubernetes.Exec, "exec">;
-}
-type ExecSocket = Awaited<ReturnType<KubernetesSandboxSdk["exec"]["exec"]>>;
-
-let kubernetesModule: Promise<typeof Kubernetes> | undefined;
-const loadKubernetes = () => kubernetesModule ??= import("@kubernetes/client-node");
-
-function status(error: unknown, code: number) {
-  return typeof error === "object" && error !== null && "code" in error && error.code === code;
-}
-
-function terminal(pod: Pod) {
-  return pod.status?.phase === "Failed" || pod.status?.phase === "Succeeded" || Boolean(pod.metadata?.deletionTimestamp);
-}
-
-function ready(pod: Pod) {
-  return !!pod.status?.podIP && pod.status.phase === "Running" && pod.status.conditions?.some((condition) => condition.type === "Ready" && condition.status === "True");
-}
-
-function bounded<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    void operation.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-    if (signal.aborted) abort();
-  });
-}
 
 export class KubernetesSandboxProvider extends ManagedComputerClient implements SandboxProvider {
   readonly kind = "kubernetes" as const;
-  static requireInAppCliSignIn(): never {
-    throw new SandboxUnavailableError("kubernetes_cli_signin_unavailable");
-  }
 
-  private clientsValue?: Promise<KubernetesSandboxSdk>;
+  private readonly kube: KubernetesObjects;
   private readonly computers = new Map<string, Target>();
   private readonly desktops = new Map<string, Promise<boolean>>();
 
   constructor(private readonly options: KubernetesSandboxOptions, sdk?: KubernetesSandboxSdk, fetcher = globalThis.fetch) {
     super(fetcher);
-    if (sdk) this.clientsValue = Promise.resolve(sdk);
-  }
-
-  private clients() {
-    return this.clientsValue ??= loadKubernetes().then(({ KubeConfig, CoreV1Api, NetworkingV1Api, Attach, Exec }) => {
-      const config = new KubeConfig();
-      config.loadFromDefault();
-      return { core: config.makeApiClient(CoreV1Api), network: config.makeApiClient(NetworkingV1Api), attach: new Attach(config), exec: new Exec(config) };
-    });
-  }
-
-  private async api<T>(signal: AbortSignal, call: (sdk: KubernetesSandboxSdk, options: Kubernetes.ConfigurationOptions) => Promise<T>) {
-    signal.throwIfAborted();
-    const limit = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)]);
-    return bounded(Promise.all([this.clients(), loadKubernetes()]).then(([sdk, { Observable }]) => {
-      limit.throwIfAborted();
-      return call(sdk, {
-        middlewareMergeStrategy: "append",
-        middleware: [{
-          pre: (request) => {
-            request.setSignal(limit);
-            return new Observable(Promise.resolve(request));
-          },
-          post: (response) => new Observable(Promise.resolve(response)),
-        }],
-      });
-    }), limit);
-  }
-
-  private location(name: string) {
-    return { name, namespace: this.options.namespace };
-  }
-
-  private async read<T>(call: () => Promise<T>) {
-    try { return await call(); } catch (error) {
-      if (!status(error, 404)) throw error;
-    }
-  }
-
-  private pod(name: string, signal: AbortSignal): Promise<Pod | undefined> {
-    return this.read(() => this.api<Pod>(signal, ({ core }, opts) => core.readNamespacedPod(this.location(name), opts)));
+    this.kube = new KubernetesObjects(options, sdk);
   }
 
   private owned(pod: Pod, request: Pick<ProvisionRequest, "ownerKey" | "botId">, name: string, component: string) {
@@ -124,106 +46,9 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     return metadata;
   }
 
-  private async waitForPod(name: string, signal: AbortSignal, accept: (pod: Pod) => boolean): Promise<Pod> {
-    for (;;) {
-      const pod = await this.pod(name, signal);
-      if (!pod || terminal(pod)) throw new SandboxUnavailableError();
-      if (accept(pod)) return pod;
-      await delay(500, undefined, { signal });
-    }
-  }
-
-  private async deletePod(pod: Pod, signal: AbortSignal) {
-    const { name, uid, resourceVersion } = pod.metadata ?? {};
-    if (!name || !uid || !resourceVersion) throw new SandboxUnavailableError();
-    await this.read(() => this.api(signal, ({ core }, opts) => core.deleteNamespacedPod({
-      ...this.location(name), body: { propagationPolicy: "Background", preconditions: { uid, resourceVersion } },
-    }, opts)));
-    for (;;) {
-      const found = await this.pod(name, signal);
-      if (!found || found.metadata?.uid !== uid) return;
-      await delay(500, undefined, { signal });
-    }
-  }
-
-  private async createOrRead<T extends KubeObject>(
-    create: () => Promise<T>, read: () => Promise<T | undefined>,
-  ): Promise<{ resource: T; created: boolean }> {
-    const existing = await read();
-    if (existing) return { resource: existing, created: false };
-    try { return { resource: await create(), created: true }; }
-    catch (error) {
-      if (status(error, 409)) {
-        const winner = await read();
-        if (winner) return { resource: winner, created: false };
-      }
-      throw error;
-    }
-  }
-
-  private async ensureClaim(plan: ClaimPlan, signal: AbortSignal) {
-    const body = persistentClaim(this.options, plan);
-    const { resource } = await this.createOrRead<Kubernetes.V1PersistentVolumeClaim>(
-      () => this.api(signal, ({ core }, opts) => core.createNamespacedPersistentVolumeClaim({ namespace: this.options.namespace, body }, opts)),
-      () => this.read(() => this.api(signal, ({ core }, opts) => core.readNamespacedPersistentVolumeClaim(this.location(plan.name), opts))));
-    this.checkClaim(resource, plan);
-    return resource;
-  }
-
-  private checkClaim(resource: Kubernetes.V1PersistentVolumeClaim, plan: ClaimPlan) {
-    const body = persistentClaim(this.options, plan);
-    if (resource.metadata?.deletionTimestamp || !Object.entries(body.metadata!.labels!).every(([key, value]) => resource.metadata?.labels?.[key] === value) ||
-        !Object.entries(body.metadata!.annotations!).every(([key, value]) => resource.metadata?.annotations?.[key] === value)) {
-      throw new SandboxUnavailableError();
-    }
-  }
-
-  private async readClaim(plan: ClaimPlan, signal: AbortSignal) {
-    const claim = await this.read(() => this.api(signal, ({ core }, opts) => core.readNamespacedPersistentVolumeClaim(this.location(plan.name), opts)));
-    if (claim) this.checkClaim(claim, plan);
-    return claim;
-  }
-
-  private async writeWorkspaceState(claim: Kubernetes.V1PersistentVolumeClaim, state: WorkspaceState, signal: AbortSignal) {
-    const { uid, name, annotations } = claim.metadata ?? {};
-    if (!uid || !name) throw new SandboxUnavailableError("backup_failed");
-    const location = this.location(name);
-    for (let attempt = 0; attempt < 3; attempt++) {
-      // The binder can update status and resourceVersion independently of the workspace pointer.
-      const resource = await this.api(signal, ({ core }, opts) => core.readNamespacedPersistentVolumeClaim(location, opts));
-      const metadata = resource.metadata;
-      if (!metadata?.resourceVersion || metadata.uid !== uid || metadata.deletionTimestamp ||
-          metadata.annotations?.[WORKSPACE_STATE] !== annotations?.[WORKSPACE_STATE]) throw new SandboxInUseError();
-      const { status: _status, ...body } = resource;
-      body.metadata = { ...metadata, annotations: { ...metadata.annotations, [WORKSPACE_STATE]: JSON.stringify(state) } };
-      try {
-        return await this.api(signal, ({ core }, opts) => core.replaceNamespacedPersistentVolumeClaim({ ...location, body }, opts));
-      } catch (error) {
-        if (!status(error, 409)) throw error;
-      }
-    }
-    throw new SandboxInUseError();
-  }
-
-  private async removeClaim(plan: ClaimPlan, signal: AbortSignal) {
-    const { uid, resourceVersion } = (await this.readClaim(plan, signal))?.metadata ?? {};
-    if (!uid || !resourceVersion) return;
-    await this.read(() => this.api(signal, ({ core }, opts) => core.deleteNamespacedPersistentVolumeClaim({
-      ...this.location(plan.name), body: { preconditions: { uid, resourceVersion } },
-    }, opts)));
-  }
-
-  private async ensurePolicies(name: string, signal: AbortSignal) {
-    for (const body of sandboxNetworkPolicies(this.options, name)) {
-      const location = this.location(body.metadata!.name!);
-      const stamp = digest(body.spec);
-      body.metadata!.annotations = { [SPEC]: stamp };
-      const { resource } = await this.createOrRead<Kubernetes.V1NetworkPolicy>(
-        () => this.api(signal, ({ network }, opts) => network.createNamespacedNetworkPolicy({ namespace: location.namespace, body }, opts)),
-        () => this.read(() => this.api(signal, ({ network }, opts) => network.readNamespacedNetworkPolicy(location, opts))));
-      if (resource.metadata?.deletionTimestamp || resource.metadata?.labels?.[DEPLOYMENT] !== this.options.deployment ||
-          resource.metadata?.labels?.[SCOPE] !== name || resource.metadata?.annotations?.[SPEC] !== stamp) throw new SandboxUnavailableError("egress_firewall_required");
-    }
+  private writeWorkspaceState(claim: Kubernetes.V1PersistentVolumeClaim, state: WorkspaceState, signal: AbortSignal) {
+    if (!claim.metadata?.uid || !claim.metadata.name) throw new SandboxUnavailableError("backup_failed");
+    return this.kube.annotateClaim(claim, WORKSPACE_STATE, JSON.stringify(state), signal);
   }
 
   private token(uid: string, purpose = "computer") {
@@ -264,10 +89,10 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     // A timed out create may have reached Kubernetes. Only remove objects stamped by this attempt.
     const signal = AbortSignal.timeout(REQUEST_MS);
     for (const [podName, component] of [[name, "ownbot-computer"], [name + "-proxy", "ownbot-egress-proxy"]] as const) {
-      const pod = await this.pod(podName, signal);
+      const pod = await this.kube.pod(podName, signal);
       if (pod?.metadata?.annotations?.[ATTEMPT] !== attempt) continue;
       this.owned(pod, request, name, component);
-      await this.deletePod(pod, signal);
+      await this.kube.deletePod(pod, signal);
     }
   }
 
@@ -275,7 +100,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     if (request.botId !== context.botId || !/^[0-9a-f-]{36}$/.test(request.botId) || !/^[0-9a-f]{64}$/.test(request.ownerKey) ||
         !Number.isSafeInteger(request.generation) || request.generation < 1 || !Number.isSafeInteger(request.fence) || request.fence < 0 ||
         (request.profile === "agent" && !request.agentProvider) ||
-        (request.modelGateway && request.agentProvider !== "claude" && request.agentProvider !== "codex")) {
+        (request.modelGateway && !ModelGatewayProviderSchema.safeParse(request.agentProvider).success)) {
       throw new SandboxUnavailableError();
     }
     const { teamKey } = request;
@@ -291,11 +116,11 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     let creating = false;
     try {
       const base = { name, scope: request.ownerKey, kind: "workspace" as const };
-      const state = workspaceState(await this.readClaim(base, signal));
+      const state = workspaceState(await this.kube.readClaim(base, signal));
       if ((state.heldUntil ?? 0) > Date.now() || request.fence < state.fence ||
           (request.fence === state.fence && request.generation <= state.generation)) throw new SandboxInUseError();
       const workspace = state.selected ? { ...base, name: `${name}-${state.selected}` } : base;
-      const current = await this.pod(name, signal);
+      const current = await this.kube.pod(name, signal);
       const annotations = current && this.owned(current, request, name, "ownbot-computer").annotations;
       const generation = Number(current?.metadata?.labels?.[GENERATION]);
       const expectedRuntime = runtimeClass(this.options, request.requiredRuntime);
@@ -313,7 +138,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
       });
       const fingerprint = digest(expectedRuntime, this.options.computerImage, this.options.proxyImage, this.options.screen, this.options.excludedCidrs,
         this.options.dns, this.options.sessionCapacity, this.options.podLabels, this.options.podAnnotations, this.options.cpuLimit, this.options.memoryLimit, egress, release, home, teamKey, skills?.digest, state.selected);
-      const proxy = await this.pod(name + "-proxy", signal);
+      const proxy = await this.kube.pod(name + "-proxy", signal);
       const proxyMetadata = proxy && this.owned(proxy, request, name, "ownbot-egress-proxy");
       if (generation > request.generation || (generation === request.generation && (
         Number(annotations?.[FENCE]) > request.fence || Number(annotations?.[REVISION]) > egress.revision
@@ -326,28 +151,28 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
         current?.metadata?.annotations?.["ownbot.io/team"] === teamKey;
       if (canRetain && proxy && ready(proxy) && !terminal(proxy) && proxyMetadata?.uid === annotations?.[PROXY_UID] &&
           (annotations?.[SPEC] === fingerprint || joinCompatible)) {
-        await this.ensurePolicies(name, signal);
-        return this.remember(await this.waitForPod(name, signal, (pod) => pod.metadata?.uid === current.metadata?.uid && Boolean(ready(pod))), request, false);
+        await this.kube.ensurePolicies(name, signal);
+        return this.remember(await this.kube.waitForPod(name, signal, (pod) => pod.metadata?.uid === current.metadata?.uid && Boolean(ready(pod))), request, false);
       }
       if (request.join || (canRetain && await this.activity(current, signal))) throw new SandboxInUseError();
-      if (current) await this.deletePod(current, signal);
-      if (proxy) await this.deletePod(proxy, signal);
+      if (current) await this.kube.deletePod(current, signal);
+      if (proxy) await this.kube.deletePod(proxy, signal);
 
-      await this.ensurePolicies(name, signal);
+      await this.kube.ensurePolicies(name, signal);
       if (state.selected) {
-        if (!await this.readClaim(workspace, signal)) throw new SandboxUnavailableError("backup_failed");
-      } else await this.ensureClaim(workspace, signal);
-      if (home) await this.ensureClaim(home, signal);
+        if (!await this.kube.readClaim(workspace, signal)) throw new SandboxUnavailableError("backup_failed");
+      } else await this.kube.ensureClaim(workspace, signal);
+      if (home) await this.kube.ensureClaim(home, signal);
       const team = teamKey && { name: "ownbot-team-" + teamKey.slice(0, 44), scope: teamKey, kind: "team" as const };
-      if (team) await this.ensureClaim(team, signal);
-      if (this.options.screen) await this.ensureClaim({ name: name + "-desktop", scope: request.ownerKey, kind: "desktop" }, signal);
+      if (team) await this.kube.ensureClaim(team, signal);
+      if (this.options.screen) await this.kube.ensureClaim({ name: name + "-desktop", scope: request.ownerKey, kind: "desktop" }, signal);
       const labels = { [SCOPE]: name, [DEPLOYMENT]: this.options.deployment, [BOT]: request.botId, [GENERATION]: String(request.generation) };
       const stamp = { [OWNER]: request.ownerKey, [FENCE]: String(request.fence), [REVISION]: String(egress.revision), [SPEC]: fingerprint, [ATTEMPT]: attempt,
         "ownbot.io/bot-egress": digest(request.egress), ...(teamKey ? { "ownbot.io/team": teamKey } : {}), ...(release ? { [VERSION]: release.version } : {}) };
       creating = true;
       const createdProxy = await this.createPod(proxyPod(this.options, name, labels, stamp, egress), signal);
       const uid = this.owned(createdProxy, request, name, "ownbot-egress-proxy").uid!;
-      const runningProxy = await this.waitForPod(name + "-proxy", signal, (pod) => pod.metadata?.uid === uid && Boolean(ready(pod)));
+      const runningProxy = await this.kube.waitForPod(name + "-proxy", signal, (pod) => pod.metadata?.uid === uid && Boolean(ready(pod)));
       const ip = runningProxy.status?.podIP;
       if (!ip || !isIPv4(ip)) throw new SandboxUnavailableError();
       const body = computerPod(this.options, name, labels, { ...stamp, [PROXY_UID]: uid }, request, ip, home, team || undefined, workspace.name);
@@ -356,13 +181,13 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
       const podUid = this.owned(created, request, name, "ownbot-computer").uid!;
       for (const map of maps) {
         map.metadata!.ownerReferences = [{ apiVersion: "v1", kind: "Pod", name, uid: podUid }];
-        await this.api(signal, ({ core }, opts) => core.createNamespacedConfigMap({ namespace: this.options.namespace, body: map }, opts));
+        await this.kube.api(signal, ({ core }, opts) => core.createNamespacedConfigMap({ namespace: this.options.namespace, body: map }, opts));
       }
-      await this.waitForPod(name, signal, (pod) => pod.metadata?.uid === podUid &&
+      await this.kube.waitForPod(name, signal, (pod) => pod.metadata?.uid === podUid &&
         Boolean(pod.status?.containerStatuses?.find((entry) => entry.name === "computer")?.state?.running));
       const closeBootstrap = await this.bootstrap(name, this.token(podUid), signal);
       try {
-        const pod = await this.waitForPod(name, signal, (p) => p.metadata?.uid === podUid && Boolean(ready(p)));
+        const pod = await this.kube.waitForPod(name, signal, (p) => p.metadata?.uid === podUid && Boolean(ready(p)));
         return this.remember(pod, request, true);
       } finally {
         closeBootstrap();
@@ -377,12 +202,12 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
   }
 
   private createPod(body: Pod, signal: AbortSignal) {
-    return this.api(signal, ({ core }, opts) => core.createNamespacedPod({ namespace: this.options.namespace, body }, opts));
+    return this.kube.api(signal, ({ core }, opts) => core.createNamespacedPod({ namespace: this.options.namespace, body }, opts));
   }
 
   private async bootstrap(name: string, token: string, signal: AbortSignal) {
     const stdin = Readable.from([token + "\n"]);
-    const setup = this.clients().then(({ attach }) => {
+    const setup = this.kube.clients().then(({ attach }) => {
       signal.throwIfAborted();
       return attach.attach(this.options.namespace, name, "computer", null, null, stdin, false);
     });
@@ -419,7 +244,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     try {
       if (scope.userId && scope.ownerKey !== computerOwnerKey(this.options.deployment, scope.userId, scope.botId)) return;
       const name = computerName(this.options.deployment, scope.ownerKey, scope.botId);
-      const pod = await this.pod(name, signal);
+      const pod = await this.kube.pod(name, signal);
       if (!pod || terminal(pod) || !ready(pod)) return;
       const metadata = this.owned(pod, scope, name, "ownbot-computer");
       if (metadata.labels?.[GENERATION] !== String(scope.generation) || (scope.instance && scope.instance !== digest(metadata.uid))) return;
@@ -482,7 +307,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     if (health.ok && current.success && current.data.desktop) return true;
     const stdin = Readable.from([`${desktopKey(token)}\n${this.token(uid, "desktop-close")}\n`]);
     let socket: ExecSocket | undefined;
-    const connecting = this.clients().then(({ exec }) => exec.exec(
+    const connecting = this.kube.clients().then(({ exec }) => exec.exec(
       this.options.namespace, name, "desktop", ["/usr/local/bin/ownbot-desktop"], null, null, stdin, false,
     ));
     try {
@@ -516,7 +341,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
       "/opt/ownbot/apps/agent-computer/src/close-desktop.ts", String(target.generation)];
     let finish!: () => void;
     const finished = new Promise<void>((resolve) => { finish = resolve; });
-    const connection = this.clients().then(({ exec }) => {
+    const connection = this.kube.clients().then(({ exec }) => {
       signal.throwIfAborted();
       return exec.exec(this.options.namespace, target.providerRef, "desktop", command, null, null, stdin, false, finish);
     });
@@ -545,11 +370,11 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     const signal = AbortSignal.any([caller, AbortSignal.timeout(REQUEST_MS)]);
     const name = computerName(this.options.deployment, ownerKey, botId);
     try {
-      const state = workspaceState(await this.readClaim({ name, scope: ownerKey, kind: "workspace" }, signal));
+      const state = workspaceState(await this.kube.readClaim({ name, scope: ownerKey, kind: "workspace" }, signal));
       if ((state.heldUntil ?? 0) > Date.now() || state.fence > fence || state.generation > generation) {
         throw new SandboxRequestError("not_found");
       }
-      const pod = await this.pod(name, signal);
+      const pod = await this.kube.pod(name, signal);
       if (!pod || terminal(pod) || !ready(pod)) throw new SandboxRequestError("not_found");
       const metadata = this.owned(pod, { ownerKey, botId }, name, "ownbot-computer");
       if (metadata.labels?.[GENERATION] !== String(generation) || Number(metadata.annotations?.[FENCE]) > fence) {
@@ -597,8 +422,8 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     try {
       uid = (await this.createPod(requested, signal)).metadata?.uid;
       if (!uid) throw new SandboxUnavailableError("backup_failed");
-      await this.waitForPod(name, signal, (pod) => pod.metadata?.uid === uid && Boolean(ready(pod)));
-      connecting = this.clients().then(({ exec }) => {
+      await this.kube.waitForPod(name, signal, (pod) => pod.metadata?.uid === uid && Boolean(ready(pod)));
+      connecting = this.kube.clients().then(({ exec }) => {
         signal.throwIfAborted();
         return exec.exec(this.options.namespace, name, "workspace", command, stdout, null, null, false, finish);
       });
@@ -620,11 +445,11 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
       stdout.destroy();
       void connecting?.then((socket) => socket.close(), () => {});
       const cleanup = AbortSignal.timeout(5_000);
-      const pod = await this.pod(name, cleanup).catch(() => undefined);
+      const pod = await this.kube.pod(name, cleanup).catch(() => undefined);
       // The unique helper name is assigned before creation, so a lost create response can still be cleaned up.
       if (pod && (uid ? pod.metadata?.uid === uid : pod.metadata?.labels?.[COMPONENT] === "ownbot-workspace-helper" &&
           pod.metadata.labels[DEPLOYMENT] === this.options.deployment && pod.metadata.labels[SCOPE] === base)) {
-        await this.deletePod(pod, cleanup).catch(() => {});
+        await this.kube.deletePod(pod, cleanup).catch(() => {});
       }
     }
   }
@@ -649,9 +474,9 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     const base = { name: computerName(this.options.deployment, ownerKey, botId), scope: ownerKey, kind: "workspace" as const };
     const signal = AbortSignal.any([caller, AbortSignal.timeout(WORKSPACE_OPERATION_TIMEOUT_MS)]);
     try {
-      const claim = await this.readClaim(base, signal);
+      const claim = await this.kube.readClaim(base, signal);
       const state = workspaceState(claim);
-      const current = await this.pod(base.name, signal);
+      const current = await this.kube.pod(base.name, signal);
       const metadata = current && this.owned(current, { botId, ownerKey }, base.name, "ownbot-computer");
       if (Number(metadata?.labels?.[GENERATION]) > generation || Number(metadata?.annotations?.[FENCE]) > fence ||
           state.fence > fence || state.generation > generation) throw new SandboxInUseError();
@@ -660,7 +485,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
       const workspace = state.selected ? plan(state.selected) : base;
       if (operation.action === "list" || operation.action === "preview") {
         if ((current && !terminal(current)) || (state.heldUntil ?? 0) > Date.now()) throw new SandboxInUseError();
-        if (!claim || (state.selected && !await this.readClaim(workspace, signal))) throw new SandboxRequestError("not_found");
+        if (!claim || (state.selected && !await this.kube.readClaim(workspace, signal))) throw new SandboxRequestError("not_found");
         const bytes = await this.runWorkspaceHelper(base.name, workspace.name, { readOnly: true }, [
           "/usr/local/bin/node", "--disable-warning=ExperimentalWarning", "/opt/ownbot/apps/agent-computer/src/workspace-read.ts",
           operation.action, operation.path,
@@ -673,10 +498,10 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
           (current && !terminal(current) && await this.activity(current, signal))) throw new SandboxInUseError();
       const revision = operation.action === "recover" ? (operation.revision ?? state.revisions[0]?.id) : undefined;
       if (operation.action === "recover" && (!revision || !state.revisions.some(({ id }) => id === revision) ||
-          !await this.readClaim(plan(revision), signal))) throw new SandboxRequestError("not_found");
-      if (state.selected && !await this.readClaim(workspace, signal)) throw new SandboxUnavailableError("backup_failed");
+          !await this.kube.readClaim(plan(revision), signal))) throw new SandboxRequestError("not_found");
+      if (state.selected && !await this.kube.readClaim(workspace, signal)) throw new SandboxUnavailableError("backup_failed");
       const held = { ...state, generation, fence, heldUntil: Date.now() + WORKSPACE_OPERATION_TIMEOUT_MS };
-      const reserved = await this.writeWorkspaceState(claim ?? await this.ensureClaim(base, signal), held, signal);
+      const reserved = await this.writeWorkspaceState(claim ?? await this.kube.ensureClaim(base, signal), held, signal);
       const replacement = operation.action === "update" ? undefined : randomUUID();
       const backup = claim ? randomUUID() : undefined;
       const maintenanceId = randomUUID();
@@ -686,18 +511,18 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
       try {
         if (live) await this.workspaceHold(live, maintenanceId, "hold", signal);
         if (replacement) {
-          const target = await this.ensureClaim(plan(replacement), signal);
+          const target = await this.kube.ensureClaim(plan(replacement), signal);
           if (revision) await this.runWorkspaceHelper(base.name, target.metadata!.name!, { readOnly: false, source: plan(revision).name }, copyWorkspaceCommand, 0, signal);
         }
         if (backup) {
-          await this.ensureClaim(plan(backup), signal);
+          await this.kube.ensureClaim(plan(backup), signal);
           await this.runWorkspaceHelper(base.name, plan(backup).name, {
             readOnly: false, source: workspace.name, nodeName: current && !terminal(current) ? current.spec?.nodeName : undefined,
           }, copyWorkspaceCommand, 0, signal);
         }
         stopping = true;
         await this.stop({ botId, providerRef: base.name, generation }, { ownerKey, fence, graceful: true }, signal, false);
-        if (await this.pod(base.name, signal)) throw new SandboxInUseError();
+        if (await this.kube.pod(base.name, signal)) throw new SandboxInUseError();
         const revisions = backup ? [{ id: backup, savedAt: new Date().toISOString() }, ...state.revisions] : state.revisions;
         publishing = true;
         await this.writeWorkspaceState(reserved, {
@@ -705,8 +530,8 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
         }, signal);
         const cleanup = AbortSignal.timeout(5_000);
         await Promise.allSettled([
-          ...(replacement && state.selected ? [this.removeClaim(plan(state.selected), cleanup)] : []),
-          ...revisions.slice(5).map(({ id }) => this.removeClaim(plan(id), cleanup)),
+          ...(replacement && state.selected ? [this.kube.removeClaim(plan(state.selected), cleanup)] : []),
+          ...revisions.slice(5).map(({ id }) => this.kube.removeClaim(plan(id), cleanup)),
         ]);
         return Response.json({ ok: true });
       } catch (error) {
@@ -715,7 +540,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
         if (live) await this.workspaceHold(live, maintenanceId, "release", cleanup).catch(() => {});
         if (!publishing) {
           await this.writeWorkspaceState(reserved, state, cleanup).catch(() => {});
-          await Promise.allSettled([replacement, backup].flatMap((id) => id ? [this.removeClaim(plan(id), cleanup)] : []));
+          await Promise.allSettled([replacement, backup].flatMap((id) => id ? [this.kube.removeClaim(plan(id), cleanup)] : []));
         }
         if (publishing || (stopping && !(error instanceof SandboxInUseError))) throw new SandboxUnavailableError();
         throw error;
@@ -733,7 +558,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
       const entries: Array<{ providerRef: string; botId: string; generation: number }> = [];
       let cursor: string | undefined;
       do {
-        const page: Kubernetes.V1PodList = await this.api(signal, ({ core }, opts) => core.listNamespacedPod({
+        const page: Kubernetes.V1PodList = await this.kube.api(signal, ({ core }, opts) => core.listNamespacedPod({
           namespace: this.options.namespace, labelSelector: `${DEPLOYMENT}=${this.options.deployment},${COMPONENT}=ownbot-computer`,
           limit: INVENTORY_PAGE_SIZE, _continue: cursor,
         }, opts));
@@ -754,7 +579,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
 
   private async checkpointStoppedWorkspace(name: string, ownerKey: string, generation: number, fence: number, signal: AbortSignal) {
     const base = { name, scope: ownerKey, kind: "workspace" as const };
-    const claim = await this.readClaim(base, signal);
+    const claim = await this.kube.readClaim(base, signal);
     if (!claim) return;
     const state = workspaceState(claim);
     if ((state.heldUntil ?? 0) > Date.now() || state.fence > fence || state.generation > generation) return;
@@ -763,19 +588,19 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     const reserved = await this.writeWorkspaceState(claim, { ...state, heldUntil: Date.now() + 15_000 }, signal);
     let publishing = false;
     try {
-      await this.ensureClaim(snapshot(id), signal);
+      await this.kube.ensureClaim(snapshot(id), signal);
       await this.runWorkspaceHelper(name, snapshot(id).name, {
         readOnly: false, source: state.selected ? snapshot(state.selected).name : name,
       }, copyWorkspaceCommand, 0, signal);
       publishing = true;
       const revisions = [{ id, savedAt: new Date().toISOString() }, ...state.revisions];
       await this.writeWorkspaceState(reserved, { ...state, revisions: revisions.slice(0, 5) }, signal);
-      await Promise.allSettled(revisions.slice(5).map(({ id: revision }) => this.removeClaim(snapshot(revision), signal)));
+      await Promise.allSettled(revisions.slice(5).map(({ id: revision }) => this.kube.removeClaim(snapshot(revision), signal)));
     } catch (error) {
       const cleanup = AbortSignal.timeout(3_000);
       if (!publishing) {
         await this.writeWorkspaceState(reserved, state, cleanup).catch(() => {});
-        await this.removeClaim(snapshot(id), cleanup).catch(() => {});
+        await this.kube.removeClaim(snapshot(id), cleanup).catch(() => {});
       }
       throw error;
     }
@@ -787,7 +612,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     const signal = AbortSignal.any([caller, AbortSignal.timeout(25_000)]);
     try {
       const base = { name, scope: request.ownerKey, kind: "workspace" as const };
-      const claim = await this.readClaim(base, signal);
+      const claim = await this.kube.readClaim(base, signal);
       const state = workspaceState(claim);
       if (state.fence > request.fence || state.generation > computer.generation) return;
       if (checkpoint && claim && (state.heldUntil ?? 0) > Date.now()) {
@@ -797,7 +622,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
         }, signal);
       }
       for (const [podName, component] of [[name, "ownbot-computer"], [name + "-proxy", "ownbot-egress-proxy"]] as const) {
-        const pod = await this.pod(podName, signal);
+        const pod = await this.kube.pod(podName, signal);
         if (!pod) continue;
         const metadata = this.owned(pod, { ownerKey: request.ownerKey, botId: computer.botId }, name, component);
         const generation = Number(metadata.labels?.[GENERATION]);
@@ -809,7 +634,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
             await this.closeDesktop(pod, signal).catch(() => {});
           }
         }
-        await this.deletePod(pod, signal);
+        await this.kube.deletePod(pod, signal);
       }
       this.computers.delete(name);
       if (checkpoint && request.graceful && !request.revoke && !caller.aborted) {

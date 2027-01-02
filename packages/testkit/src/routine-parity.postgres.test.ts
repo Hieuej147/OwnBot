@@ -53,6 +53,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("routine parity", () => {
     const application = `routine-cas-${crypto.randomUUID()}`;
     const url = new URL(databaseUrl()); url.searchParams.set("application_name", application);
     const other = createDb(url.href);
+    // The holder keeps one of handle's connections; the observer needs its own even with one per pool.
+    const monitor = createDb();
     let unlock!: () => void; const released = new Promise<void>((resolve) => { unlock = resolve; });
     let locked!: () => void; const ready = new Promise<void>((resolve) => { locked = resolve; });
     const holder = handle.db.transaction(async (tx) => {
@@ -64,7 +66,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("routine parity", () => {
     let monitoring = true;
     const observed = (async () => {
       while (monitoring) {
-        const rows = await handle.db.execute(sql`select 1 from pg_stat_activity where application_name = ${application} and wait_event_type = 'Lock'`);
+        const rows = await monitor.db.execute(sql`select 1 from pg_stat_activity where application_name = ${application} and wait_event_type = 'Lock'`);
         if (rows.length) return "blocked";
       }
       return "stopped";
@@ -76,7 +78,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("routine parity", () => {
       expect(await pending).toMatchObject({ scheduleId: row.id });
     } finally {
       monitoring = false; unlock();
-      await Promise.allSettled([holder, pending, observed]); await other.close();
+      await Promise.allSettled([holder, pending, observed]); await other.close(); await monitor.close();
     }
   });
   test("HTTP only creates recurring routines and cursor pages survive new history rows", async () => {

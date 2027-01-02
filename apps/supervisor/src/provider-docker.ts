@@ -82,6 +82,27 @@ export const HOME_SIGNED_IN = 'test -s "$1" || find "$2" -mindepth 1 -maxdepth 1
 const ACP_SIGN_IN = "/opt/ownbot/apps/agent-computer/src/acp-sign-in.ts";
 /** The Muse device-code sign-in program of the image (apps/agent-computer/src/msp-sign-in.ts). */
 const MSP_SIGN_IN = "/opt/ownbot/apps/agent-computer/src/msp-sign-in.ts";
+/**
+ * The `/bin/sh` arguments that check a provider home: exit 0 when signed in, or with `json`, signed in
+ * when the output is a non-empty JSON array (statusJsonSignedIn). A saved key always counts.
+ */
+export function providerStatusCommand(release: Release): { args: string[]; json: boolean } {
+  const entry = `${PROVIDER_RUNTIME}/${release.entry}`;
+  if (release.statusJson) {
+    // A saved key counts as connected too: disconnect removes both, so it must stay reachable.
+    return { json: true, args: ["-c", 'if test -s "$1"; then echo \'["key"]\'; exit 0; fi; shift; exec "$@"', "ownbot", KEY, entry, ...release.statusJson] };
+  }
+  return { json: false, args: release.signedInFile
+    ? ["-c", 'test -s "$1" || test -s "$2"', "ownbot", KEY, release.signedInFile]
+    : release.status
+    ? ["-c", 'test -s "$1" || { shift; exec "$@"; }', "ownbot", KEY, entry, ...release.status]
+    // Muse writes its home at every start: its host says whether an account is signed in (account/read).
+    : release.mspSignIn
+    ? ["-c", 'test -s "$1" || { shift; exec "$@"; }', "ownbot", KEY, "node", "--disable-warning=ExperimentalWarning", MSP_SIGN_IN, "--status", entry]
+    // No status command: signed in once the CLI left anything of its own in the home volume.
+    : ["-c", HOME_SIGNED_IN, "ownbot", KEY, PROVIDER_HOME] };
+}
+
 export function providerLoginCommand(release: Release): string[] | undefined {
   const entry = `${PROVIDER_RUNTIME}/${release.entry}`;
   if (release.login) return [entry, ...release.login];
@@ -410,21 +431,11 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
   }
 
   async function ready(release: Release, home?: string) {
-    if (release.statusJson) {
-      // A saved key counts as connected too: disconnect removes both, so it must stay reachable.
-      const args = ["-c", 'if test -s "$1"; then echo \'["key"]\'; exit 0; fi; shift; exec "$@"', "ownbot", KEY, cli(release), ...release.statusJson];
-      const output = await withStatusMounts(release, (mounts) => offlineOutput(release, args, mounts, home ? { home } : undefined), home);
+    const { args: statusArgs, json } = providerStatusCommand(release);
+    if (json) {
+      const output = await withStatusMounts(release, (mounts) => offlineOutput(release, statusArgs, mounts, home ? { home } : undefined), home);
       return output !== undefined && statusJsonSignedIn(output);
     }
-    const statusArgs = release.signedInFile
-      ? ["-c", 'test -s "$1" || test -s "$2"', "ownbot", KEY, release.signedInFile]
-      : release.status
-      ? ["-c", 'test -s "$1" || { shift; exec "$@"; }', "ownbot", KEY, cli(release), ...release.status]
-      // Muse writes its home at every start: its host says whether an account is signed in (account/read).
-      : release.mspSignIn
-      ? ["-c", 'test -s "$1" || { shift; exec "$@"; }', "ownbot", KEY, "node", "--disable-warning=ExperimentalWarning", MSP_SIGN_IN, "--status", cli(release)]
-      // No status command: signed in once the CLI left anything of its own in the home volume.
-      : ["-c", HOME_SIGNED_IN, "ownbot", KEY, PROVIDER_HOME];
     return (release.status
       ? await withStatusMounts(release, (protectedMounts) => offline(release, statusArgs, { protectedMounts, home }), home)
       : await offline(release, statusArgs, { home })) === 0;

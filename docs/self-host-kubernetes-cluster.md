@@ -407,7 +407,7 @@ sudo nft list table ip ownbot_host_guard
 kubectl get --raw /readyz
 ```
 
-For tool-only computers, use `PROVIDER_RUNTIMES='{}'`. For each CLI you enable, create a separate versioned runtime claim in `ownbot-sandboxes`. Mounts in computers are read-only. Keep tokens in separately provisioned provider homes. Kubernetes interactive CLI sign-in is currently unavailable. [CLI runtime and credential provisioning](self-host-kubernetes.md#provide-cli-runtimes-and-credentials)
+For tool-only computers, use `PROVIDER_RUNTIMES='{}'`. For each CLI you enable, create a separate versioned runtime claim in `ownbot-sandboxes`. Mounts in computers are read-only. Tokens stay in the provider home claims. Generate the runtime map with its `signIn` entries from the pins so the owner and members can sign in from the app. [CLI runtime and credential provisioning](self-host-kubernetes.md#provide-cli-runtimes-and-credentials)
 
 For example, provision Codex for the Oracle arm64 node. Use the version, ARM download and SHA-256 pin in [the release's provider lock](../apps/supervisor/src/provider-lock.ts). If a later node uses another architecture, include both verified distributions and use an architecture-dispatching executable as the configured entry. Use a new claim and config version for each release.
 
@@ -462,7 +462,8 @@ kubectl -n ownbot-sandboxes exec seed-codex-runtime -- su -s /bin/sh nobody -c '
 kubectl -n ownbot-sandboxes delete pod seed-codex-runtime
 kubectl -n ownbot-sandboxes get pvc "$CLAIM"
 rm -rf -- "$CODEX_STAGE"
-PROVIDER_RUNTIMES=$(printf '{"codex":{"claim":"%s","version":"%s","entry":"bin/codex","hosts":["auth.openai.com","chatgpt.com","api.openai.com"]}}' "$CLAIM" "$CODEX_VERSION")
+# Run from a checkout of the deployed release with dependencies installed.
+PROVIDER_RUNTIMES=$(node --experimental-transform-types apps/supervisor/src/kubernetes-provider-runtimes.ts "codex=$CLAIM@$CODEX_VERSION")
 ```
 
 ## 6. Provision Postgres, deploy and sign in

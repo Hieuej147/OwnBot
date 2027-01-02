@@ -203,6 +203,8 @@ export const AuditTargetSchema = z
     termsVersion: auditTargetValue.optional(),
     dailyRunLimit: auditTargetValue.optional(),
     concurrentRunLimit: auditTargetValue.optional(),
+    dailyTokenLimit: auditTargetValue.optional(),
+    dailyCostLimitUsd: auditTargetValue.optional(),
     /**
      * A Composio tool, and composio.connection_changed: the toolkit, and the id and revision of the
      * connection the call is about, and the tool's own slug, which its name may only start with. Never

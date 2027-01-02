@@ -47,7 +47,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("routine recovery at startu
   async function restart(db: ScratchDatabase["handle"]["db"]) {
     await recoverAtStartup(db);
     const registry = new RunRegistry({ db });
-    await createScheduleWorker({ db, runs: registry, runtime: framesOf(createEchoRuntime()) }).sweep();
+    await createScheduleWorker({ db, runs: registry, runtime: framesOf(createEchoRuntime()) }, { scratchUrl: scratch.url }).sweep();
     await registry.drain();
   }
 

@@ -1,5 +1,5 @@
-import { CLAUDE_SETUP_TOKEN_MAX_LENGTH, CODEX_DEVICE_VERIFICATION_URL, MISTRAL_API_KEY_MAX_LENGTH, type GatewaySignInFlow, KUBERNETES_CLI_SIGNIN_UNAVAILABLE, PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
-import { ownerUsageText, personalProviderRow } from "@ownbot/client-core";
+import { GatewayApiKeyProviderSchema, type ProviderId, type GatewaySignInFlow, KUBERNETES_CLI_SIGNIN_UNAVAILABLE, PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
+import { gatewayAnswerPrompt, gatewayDeviceProviderName, gatewaySignInRow, ownerUsageText, personalProviderRow } from "@ownbot/client-core";
 import { useEffect, useState } from "react";
 import { answerGatewaySignIn, cancelGatewaySignIn, disconnectGatewaySignIn, pollGatewaySignIn, startGatewaySignIn, answerPersonalProvider, cancelPersonalProvider, disconnectPersonalProvider, pollPersonalProvider, startPersonalProvider } from "../../lib/providers/personal";
 import { usePageSidebar } from "../../app/use-page-sidebar";
@@ -10,7 +10,7 @@ import { SettingsGroup, SettingsRow } from "../../components/ui/settings-rows";
 import { useWorkspaceProviders } from "../../lib/providers/queries";
 
 /** A provider the member can sign in to. Until their own account is ready, an owner grant serves their runs. */
-export function PersonalProviderRow({ provider, changed }: { provider: WorkspaceProvider; changed: () => Promise<unknown> }) {
+export function PersonalProviderRow({ provider, changed, direct = false }: { provider: WorkspaceProvider; changed: () => Promise<unknown>; direct?: boolean }) {
   const { id, name } = provider;
   const [flow, setFlow] = useState<PersonalProviderFlow>();
   const [code, setCode] = useState("");
@@ -54,7 +54,7 @@ export function PersonalProviderRow({ provider, changed }: { provider: Workspace
   const challenge = connecting ? flow.challenge : undefined;
   const key = challenge?.kind === "key";
   const answerLabel = key ? challenge.named ? "API key (NAME=value)" : "API key" : "Sign-in code";
-  return <SettingsRow label={name} control={<>
+  return <SettingsRow label={direct ? name + " CLI sign-in" : name} control={<>
     <span className="text-sm text-muted-foreground">{row.status}</span>
     {connecting ? <Button size="sm" variant="outline" disabled={pending} onClick={() => void act(() => cancelPersonalProvider(id, flow.id))}>Cancel sign-in</Button>
       : connected ? <Button size="sm" variant="outline" disabled={pending} onClick={() => void act(() => disconnectPersonalProvider(id))}>Disconnect</Button>
@@ -84,8 +84,9 @@ export function PersonalProviderRow({ provider, changed }: { provider: Workspace
   </SettingsRow>;
 }
 
-export function GatewaySignInPanel({ flow, pending, submit }: {
+export function GatewaySignInPanel({ flow, pending, submit, provider }: {
   flow: GatewaySignInFlow;
+  provider?: ProviderId;
   pending: boolean;
   submit: (token: string) => void;
 }) {
@@ -93,9 +94,8 @@ export function GatewaySignInPanel({ flow, pending, submit }: {
   const [token, setToken] = useState("");
   const { challenge } = flow;
   if (challenge?.kind === "device") {
-    const provider = challenge.url === CODEX_DEVICE_VERIFICATION_URL ? "Codex" : "Kimi";
     return <div className="space-y-2 pt-2 text-sm">
-      <a href={challenge.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Open {provider} sign-in</a>
+      <a href={challenge.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Open {gatewayDeviceProviderName(challenge.url)} sign-in</a>
       <div className="flex flex-wrap items-center gap-2">
         <span>Device code <code>{challenge.code}</code></span>
         <Button size="sm" variant="outline" onClick={async () => {
@@ -110,21 +110,20 @@ export function GatewaySignInPanel({ flow, pending, submit }: {
       </div>
     </div>;
   }
-  if (!challenge || !flow.nonce) return null;
-  const mistral = challenge.kind === "mistral_api_key";
+  const prompt = gatewayAnswerPrompt(challenge, provider);
+  if (!prompt || !flow.nonce) return null;
+  const { instruction } = prompt;
   return <div className="space-y-2 pt-2 text-sm">
-    {mistral
-      ? <p>Paste your personal <code>MISTRAL_API_KEY</code>.</p>
-      : <p>Run <code>claude setup-token</code> on your machine and paste the token here.</p>}
+    <p>{instruction.before}{instruction.code && <code>{instruction.code}</code>}{instruction.after}</p>
     <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
       event.preventDefault();
       if (pending || !token.trim()) return;
       submit(token.trim());
       setToken("");
     }}>
-      <Input type="password" aria-label={mistral ? "Mistral API key" : "Claude setup token"} autoComplete="off" value={token}
-        maxLength={mistral ? MISTRAL_API_KEY_MAX_LENGTH : CLAUDE_SETUP_TOKEN_MAX_LENGTH} onChange={(event) => setToken(event.target.value)} className="w-60" />
-      <Button size="sm" type="submit" disabled={pending || !token.trim()}>Connect {mistral ? "Vibe" : "Claude"}</Button>
+      <Input type="password" aria-label={prompt.field} autoComplete="off" value={token}
+        maxLength={prompt.maxLength} onChange={(event) => setToken(event.target.value)} className="w-60" />
+      <Button size="sm" type="submit" disabled={pending || !token.trim()}>{prompt.submit}</Button>
     </form>
   </div>;
 }
@@ -186,7 +185,7 @@ export function GatewayProviderRow({ provider, changed }: {
     }
   }
 
-  const label = state === "connecting" ? "Connecting" : state === "ready" ? "Ready" : state === "not_connected" ? "Not connected" : "Needs reconnect";
+  const { status: label, connectLabel } = gatewaySignInRow(state, gatewaySignIn.canConnect);
   const usage = provider.sharedUsage ?? provider.ownerUsage;
   return <SettingsRow label={id === "mistral" ? "Mistral Vibe" : provider.name} control={<>
     <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">{label}</span>
@@ -195,8 +194,8 @@ export function GatewayProviderRow({ provider, changed }: {
       : <>
         {state === "ready" && <Button size="sm" variant="outline" disabled={pending}
           onClick={() => void act(() => disconnectGatewaySignIn(id))}>Disconnect</Button>}
-        {gatewaySignIn.canConnect && <Button size="sm" variant={state === "ready" ? "outline" : "default"} disabled={pending}
-          onClick={() => void act(() => startGatewaySignIn(id))}>{state === "ready" ? "Reconnect" : state === "connecting" ? "Resume sign-in" : "Connect"}</Button>}
+        {connectLabel && <Button size="sm" variant={state === "ready" ? "outline" : "default"} disabled={pending}
+          onClick={() => void act(() => startGatewaySignIn(id))}>{connectLabel}</Button>}
       </>}
   </>}>
     {provider.access !== "own_sign_in" && provider.access !== "unavailable" &&
@@ -204,7 +203,7 @@ export function GatewayProviderRow({ provider, changed }: {
     {usage && <p className="text-sm text-muted-foreground">{ownerUsageText(usage)}</p>}
     {state === "ready" && id === "kimi" && <p className="text-sm text-muted-foreground">Manage devices in your Kimi account.</p>}
     {state === "ready" && id === "mistral" && <p className="text-sm text-muted-foreground">Revoke keys in the Mistral console.</p>}
-    {connecting && <GatewaySignInPanel key={flow.id} flow={flow} pending={pending}
+    {connecting && <GatewaySignInPanel key={flow.id} flow={flow} provider={id} pending={pending}
       submit={(token) => void act(() => answerGatewaySignIn(id, flow, token))} />}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </SettingsRow>;
@@ -227,7 +226,11 @@ export default function WorkspaceProvidersPage() {
         {providers.data.some(({ signInUnavailableReason }) => signInUnavailableReason) &&
           <p className="px-4 py-3 text-sm text-muted-foreground">{KUBERNETES_CLI_SIGNIN_UNAVAILABLE}</p>}
         {providers.data.map((provider) => provider.gatewaySignIn
-          ? <GatewayProviderRow key={provider.id} provider={{ ...provider, gatewaySignIn: provider.gatewaySignIn }} changed={providers.refetch} />
+          ? [
+            <GatewayProviderRow key={provider.id} provider={{ ...provider, gatewaySignIn: provider.gatewaySignIn }} changed={providers.refetch} />,
+            GatewayApiKeyProviderSchema.safeParse(provider.id).success && provider.personal && provider.personal !== "unavailable" &&
+              <PersonalProviderRow key={provider.id + "-cli"} provider={provider} changed={providers.refetch} direct />,
+          ]
           : provider.personal && provider.personal !== "unavailable"
             ? <PersonalProviderRow key={provider.id} provider={provider} changed={providers.refetch} />
             : <WorkspaceAccessRow key={provider.id} provider={provider} />)}

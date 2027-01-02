@@ -27,14 +27,14 @@ import { createNotificationService } from "./services/notifications.ts";
 import { botNotificationRoutes, notificationRoutes, workerStatusRoutes } from "./routes/notifications.ts";
 import { createMessagingService } from "./services/messaging.ts";
 import { messagingIngressRoutes, messagingRoutes } from "./routes/messaging.ts";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { ArtifactStore, MessagingSurface, SecretStore } from "@ownbot/adapter-kit";
-import { type ComposioSettings, type McpSettings, type MemoryEmbedder, KubernetesSandboxProvider, PROVIDER_SESSIONS, createMessagingSurface, createComposioClient, createMemoryEmbedder, createSecretStore, parseAllowedOrigins } from "@ownbot/adapters";
+import { type ComposioSettings, type McpSettings, type MemoryEmbedder, PROVIDER_SESSIONS, createKubernetesProviderSignIn, createMessagingSurface, createComposioClient, createMemoryEmbedder, createSecretStore, parseAllowedOrigins } from "@ownbot/adapters";
 import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
 import { createTeachSessionRepo, getBotForUser, insertUsageRecord, type Db } from "@ownbot/db";
 import { createHostOwnerCheck } from "@ownbot/runner/executor/host-owner.ts";
-import { PROVIDER_NAMES, PersonalGatewayProviderSchema, ProviderIdSchema, WorkspaceProvidersSchema, type ModelGatewayProvider, type ModelGatewayMode, type ProviderModels } from "@ownbot/contracts";
-import { getPersonalGatewaySelection, listSharedProviderUsage, listOwnerProviderUsage, withOwnerProviderRefreshLease } from "@ownbot/db";
+import { PROVIDER_NAMES, PersonalGatewayProviderSchema, ProviderIdSchema, WorkspaceProvidersSchema, type GatewaySignInStatusResult, type ModelGatewayProvider, type ModelGatewayMode, type ProviderModels } from "@ownbot/contracts";
+import { getPersonalGatewaySelection, listSharedProviderUsage, listOwnerProviderUsage } from "@ownbot/db";
 import { listModelGatewayCatalog, modelGatewayDeployment, modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
 import { resolveProviderAccess } from "@ownbot/runner/executor/provider-access.ts";
 import { type AppAuth, actorRoutes, createAppAuth, deviceKeysEnabled, publicAuthRoutes, requireUser, trustedOriginOnly } from "./auth/app-auth.ts";
@@ -257,49 +257,53 @@ export function createApp(deps: AppDeps): Hono {
   const remoteCredential = createRemoteCredentialLoader(deps.db, secrets);
   app.get("/api/providers", async (c) => {
     const catalog = c.get("hostMember") ? (await hostMembership.memberProviders()).providers : ProviderIdSchema.options;
-    const shared = c.get("hostMember") && modelGatewayEnabled() ? await listOwnerProviderUsage(deps.db, c.get("actorId")) : [];
+    const shared = c.get("hostMember") && modelGatewayEnabled() ? await listOwnerProviderUsage(deps.db, c.get("actorId"), c.get("hostOwnerId")) : [];
     const providers = [...new Set([...catalog, ...shared.map(({ provider }) => provider)])];
     return c.json({ providers: providers.map((id) => ({ id, name: PROVIDER_NAMES[id] })) });
   });
   const cliOwner = createHostOwnerCheck(deps.db, auth.mode === "single_user"
     ? { singleUser: true, ownerEmail: undefined }
     : { singleUser: false, ownerEmail: auth.settings.initialAdminEmails[0] });
-  // Only the in-computer home flows require the Docker writer.
-  const requireHomeSignIn = env.sandbox.provider === "kubernetes" ? KubernetesSandboxProvider.requireInAppCliSignIn : undefined;
+  // On Kubernetes the API runs in-app CLI sign-in itself, behind the supervisor's provider routes.
+  const kubernetesSignIn = env.sandbox.provider === "kubernetes" ? createKubernetesProviderSignIn(env.sandbox.kubernetes!) : undefined;
+  const supervisor = kubernetesSignIn ? { url: "http://kubernetes-sign-in.invalid", token: "" }
+    : env.sandbox.provider === "docker" ? { url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken! } : undefined;
   // Shared by every API replica; each use adds its own domain label before signing.
   const providerSigningKey = secretsKey ?? env.sandbox.supervisorToken ?? crypto.randomUUID();
-  const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
-    url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
+  const providerSettings = createProviderSettings(supervisor ? {
+    ...supervisor, ...(kubernetesSignIn ? { fetch: kubernetesSignIn.owner } : {}),
     account: { db: deps.db, ownerId: async () => (await getHostOwnerId(deps.db)) ?? (auth.mode === "single_user" ? DEV_USER_ID : undefined) },
-  } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit), requireHomeSignIn);
+  } : undefined);
   const personalProviders = createPersonalProviders({
     db: deps.db, signingKey: providerSigningKey,
-    executor: deps.personalProviderExecutor ?? createPersonalProviderExecutor(env.sandbox.provider === "docker" ? {
-      url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
-    } : undefined, requireHomeSignIn),
-    kubernetesSignIn: requireHomeSignIn,
+    executor: deps.personalProviderExecutor ?? createPersonalProviderExecutor(supervisor
+      ? { ...supervisor, ...(kubernetesSignIn ? { fetch: kubernetesSignIn.personal } : {}) } : undefined),
     ownerCatalog: deps.ownerProviderCatalog ?? ((provider, mode) =>
       provider === "claude" && mode !== "shared" ? providerSettings.models(provider) : listModelGatewayCatalog(provider, mode)),
   });
   const gatewaySignIn = createPersonalGatewaySignIn(undefined, providerSigningKey);
+  async function gatewayStatusForActor(c: Context): Promise<GatewaySignInStatusResult> {
+    const credentialId = c.get("authCredentialId") ?? (c.get("credential") === "single_user" ? "single_user" : undefined);
+    return modelGatewayEnabled() && credentialId
+      ? gatewaySignIn.status({ userId: c.get("actorId"), credentialId, checkCredential: c.get("checkCredential") }, c.req.raw.signal)
+      : {};
+  }
   app.get("/api/me/providers", async (c) => {
     const userId = c.get("actorId");
-    const hostAccess = await cliOwner(userId);
+    const hostOwnerId = c.get("hostOwnerId");
+    const hostAccess = await cliOwner(userId, { ...c.get("actor"), hostOwnerId });
     c.header("Cache-Control", "private, no-store");
     const available = hostAccess ? [] : await personalProviders.available();
-    const usage = modelGatewayEnabled() && !hostAccess ? await listOwnerProviderUsage(deps.db, userId) : [];
-    const sharedUsage = modelGatewayEnabled() && !hostAccess ? await listSharedProviderUsage(deps.db, userId) : [];
+    const usage = modelGatewayEnabled() && !hostAccess ? await listOwnerProviderUsage(deps.db, userId, hostOwnerId) : [];
+    const sharedUsage = modelGatewayEnabled() && !hostAccess ? await listSharedProviderUsage(deps.db, userId, false, hostOwnerId) : [];
     const deployment = modelGatewayDeployment();
-    const credentialId = c.get("authCredentialId") ?? (c.get("credential") === "single_user" ? "single_user" : undefined);
-    const gatewayStatus = deployment !== undefined && credentialId
-      ? await gatewaySignIn.status({ userId, credentialId, checkCredential: c.get("checkCredential") }, c.req.raw.signal)
-      : {};
+    const gatewayStatus = await gatewayStatusForActor(c);
     const providers = await Promise.all(ProviderIdSchema.options.map(async (id) => {
       const selected = deployment === undefined ? undefined : await getPersonalGatewaySelection(deps.db, { userId, provider: id }, deployment);
       const access = selected ? (selected.ready ? "own_sign_in" as const : "unavailable" as const)
         : await resolveProviderAccess({ db: deps.db, cliOwner: async () => hostAccess }, userId, id);
-      const personal = access === "own_sign_in" ? "ready" as const
-        : available.includes(id) ? await personalProviders.status(userId, id) : undefined;
+      const personal = available.includes(id) ? await personalProviders.status(userId, id)
+        : access === "own_sign_in" && !selected ? "ready" as const : undefined;
       const ownerUsage = usage.find(({ provider }) => provider === id);
       const teamUsage = access === "shared" ? sharedUsage.find(({ provider }) => provider === id) : undefined;
       const gatewayProvider = PersonalGatewayProviderSchema.safeParse(id);
@@ -310,13 +314,15 @@ export function createApp(deps: AppDeps): Hono {
         : undefined;
       return { id, name: PROVIDER_NAMES[id], access, ...(personal ? { personal } : {}),
         ...(signIn ? { gatewaySignIn: signIn } : {}),
-        ...(requireHomeSignIn && !signIn ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
+        ...(kubernetesSignIn && !signIn && !kubernetesSignIn.supports(id) ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
         ...(ownerUsage ? { ownerUsage } : {}), ...(teamUsage ? { sharedUsage: teamUsage } : {}) };
     }));
     return c.json(WorkspaceProvidersSchema.parse({ providers }));
   });
   app.route("/api/me/providers", personalProviderRoutes(personalProviders, gatewaySignIn));
-  app.route("/api/provider-settings", providerSettingsRoutes(providerSettings, providerNativeToolPreferences(deps.db)));
+  app.route("/api/provider-settings", providerSettingsRoutes(providerSettings, providerNativeToolPreferences(deps.db), {
+    status: gatewayStatusForActor, models: personalProviders.gatewayModels,
+  }));
   const templates = createBotTemplateService({ db: deps.db, readyProviders: deps.readyTemplateProviders ?? (async () => {
     try {
       return (await providerSettings.list()).providers.filter(({ status }) => status === "ready").map(({ id }) => id);

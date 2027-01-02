@@ -80,6 +80,7 @@ services:
       SANDBOX_DEPLOYMENT: production
       DATABASE_URL: postgresql://ownbot:${OWNBOT_DB_PASSWORD:?Set OWNBOT_DB_PASSWORD}@postgres:5432/ownbot
       DB_POOL_MAX: "4"
+      DB_POOL_CHECKOUT_TIMEOUT_MS:
     networks: [database]
     volumes:
       - model_gateway_socket:/run/ownbot-model

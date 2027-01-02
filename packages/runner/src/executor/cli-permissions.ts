@@ -7,7 +7,7 @@ import { cancelCliApproval, cliApprovalDecision, cliQuestionAnswer, createCliApp
 import { ActionRefusedError } from "../gateway/gateway.ts";
 import { logEvent } from "../logging/logger.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
-import { ModelGatewayProviderSchema } from "@ownbot/contracts";
+import { GatewayModelIdSchema, GatewayModelLaunchProviderSchema, ModelGatewayProviderSchema } from "@ownbot/contracts";
 import { openModelGateway, type ModelGatewaySelection } from "./model-gateway.ts";
 import { ApprovalPending, safeCliJson, type RunActionScope } from "../tools/governed.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
@@ -354,11 +354,14 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
    */
   const pending = new Set<Promise<unknown>>();
   let agentVersion: string | undefined;
-  const launch: CliRunAccess["launch"] = (args, launchSignal, relay, timings) => new Promise((resolve, reject) => {
+  const launch: CliRunAccess["launch"] = (args, launchSignal, relay, timings, model) => new Promise((resolve, reject) => {
     if (!sandbox) {
       reject(new SandboxUnavailableError());
       return;
     }
+    // An id the CLI config could not carry leaves the computer's default model for that CLI.
+    const gatewayModel = GatewayModelLaunchProviderSchema.safeParse(sandbox.provider).success
+      ? GatewayModelIdSchema.safeParse(model).data : undefined;
     let opened = false;
     const governed = gateway.govern(scope, {
       tool: PROVIDER_SESSION_TOOL, intent: "fetch", toolCallId: null, target: { host: sandbox.provider }, args: undefined,
@@ -405,8 +408,9 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
                   owner: scope.userId, fence: context.authority.fence }),
                 botId: scope.botId, generation: computer.generation, computerFence: context.authority.fence,
                 sessionId: context.authority.sessionId ?? context.authority.operationId,
-              }, context.signal, modelGatewayProbe).catch(() => {
+              }, context.signal, modelGatewayProbe).catch((error: unknown) => {
                 context.signal.throwIfAborted();
+                if (error instanceof ProviderTurnError) throw error;
                 throw new ProviderTurnError("unavailable", "Model gateway admission refused");
               });
             })();
@@ -416,6 +420,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             const stdio = await provider.openAgentStdio(computer, {
               profile: sandbox.provider, args, ...(personalProviderHome ? { personalProviderHome } : {}), ...(relay ? { relay: true } : {}),
               ...(inference ? { modelGateway: inference.mode, ...(inference.piBackend ? { piBackend: inference.piBackend } : {}) } : {}),
+              ...(inference && gatewayModel ? { gatewayModel } : {}),
             }, permit, context);
             keepAgentAlive?.(stdio);
             const process = await openProviderProcess(stdio, relay, inference ? inference.forward : undefined);

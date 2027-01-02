@@ -125,37 +125,42 @@ describe.skipIf(!enabled)("run transitions (compare-and-set)", () => {
 
   test("a writer blocked on the row lock re-checks the status after the first commits", async () => {
     const run = await newRun();
+    const writer = createDb();
+    const observer = createDb();
     let blocked: Promise<Awaited<ReturnType<typeof transitionRun>>> | undefined;
-
-    await handle.db.transaction(async (tx) => {
-      const [self] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
-      await tx
-        .update(runs)
-        .set({ status: "completed", finishedAt: new Date() })
-        .where(and(eq(runs.threadId, run.threadId), eq(runs.id, run.id)));
-      // Another connection tries running -> cancelled while this transaction holds the row lock.
-      blocked = transitionRun(handle.db, {
-        threadId: run.threadId,
-        runId: run.id,
-        from: ["running"],
-        to: "cancelled",
-        finishedAt: new Date(),
+    try {
+      await handle.db.transaction(async (tx) => {
+        const [self] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+        await tx
+          .update(runs)
+          .set({ status: "completed", finishedAt: new Date() })
+          .where(and(eq(runs.threadId, run.threadId), eq(runs.id, run.id)));
+        // Independent database sessions keep the lock race valid with a single slot per pool.
+        blocked = transitionRun(writer.db, {
+          threadId: run.threadId,
+          runId: run.id,
+          from: ["running"],
+          to: "cancelled",
+          finishedAt: new Date(),
+        });
+        await expect
+          .poll(
+            async () => {
+              const [row] = await observer.db.execute<{ waiting: number }>(
+                sql`select count(*)::int as waiting from pg_stat_activity where ${self!.pid}::int = any(pg_blocking_pids(pid))`,
+              );
+              return row?.waiting ?? 0;
+            },
+            { timeout: 5000, interval: 10 },
+          )
+          .toBe(1);
       });
-      await expect
-        .poll(
-          async () => {
-            const [row] = await handle.db.execute<{ waiting: number }>(
-              sql`select count(*)::int as waiting from pg_stat_activity where ${self!.pid}::int = any(pg_blocking_pids(pid))`,
-            );
-            return row?.waiting ?? 0;
-          },
-          { timeout: 5000, interval: 10 },
-        )
-        .toBe(1);
-    });
 
-    expect(await blocked).toEqual({ ok: false, current: "completed" });
-    expect((await statusOf(run))?.status).toBe("completed");
+      expect(await blocked).toEqual({ ok: false, current: "completed" });
+      expect((await statusOf(run))?.status).toBe("completed");
+    } finally {
+      await Promise.all([writer.close(), observer.close()]);
+    }
   });
 
   test("an unknown run in the thread is reported as current null", async () => {

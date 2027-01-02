@@ -1,9 +1,9 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { expect, test, vi } from "vitest";
 import {
   changeSharedProviderQuota, listSharedProviderUsage, updateHostMemberProvider, answerCliApproval, auditEvents, authorizeOwnerProviderRun, changeOwnerProviderGrant, createSchedule, fireScheduleNow, getRunForThreadUser, insertPolicyRule, jobOutbox, loadExecutionIntent, loadRunEventsThrough, providerAccounts, botComputers, botComputerSessions, claimRunLease, createBot, createThread, hostBotGrants, listOwnerProviderUsage,
-  markRunExecutionStarted, setProviderNativeToolMode, runs, threads, users, type Db, type OwnerProviderRunScope,
+  markRunExecutionStarted, setProviderNativeToolMode, runs, threads, usageRecords, users, type Db, type OwnerProviderRunScope,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { z } from "zod";
@@ -34,14 +34,22 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each([
       method, headers: { ...asUser(actor), "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    const grant = { mode, termsVersion: 1, dailyRunLimit: 1, concurrentRunLimit: null };
+    const grant = { mode, termsVersion: 1, dailyRunLimit: 1, concurrentRunLimit: null, dailyTokenLimit: 100, dailyCostLimitUsd: 2.5 };
     expect((await request(admin, "PUT", grant)).status).toBe(403);
     expect((await request(owner, "PUT", { ...grant, termsVersion: 0 })).status).toBe(400);
+    expect((await request(owner, "PUT", { ...grant, dailyTokenLimit: 0 })).status).toBe(400);
     if (mode === "owner_api_key") expect((await request(owner, "PUT", { ...grant, mode: "owner_subscription" })).status).toBe(400);
     expect((await request(owner, "PUT", grant)).status).toBe(204);
     expect(await listOwnerProviderUsage(db, member)).toEqual([expect.objectContaining({
-      provider, dailyRuns: 0, activeRuns: 0, dailyRunLimit: 1,
+      provider, dailyRuns: 0, activeRuns: 0, dailyRunLimit: 1, dailyTokenLimit: 100, dailyCostLimitUsd: 2.5,
     })]);
+    const peopleResponse = await harness.app.request("/api/admin/people", { headers: asUser(owner) });
+    expect(peopleResponse.status).toBe(200);
+    expect(await peopleResponse.json()).toMatchObject({
+      people: expect.arrayContaining([expect.objectContaining({
+        id: member, ownerProviders: [expect.objectContaining({ dailyTokens: 0, dailyCostUsd: null, dailyTokenLimit: 100, dailyCostLimitUsd: 2.5 })],
+      })]),
+    });
 
     const bot = await createBot(db, { userId: owner, name: "Shared fixture", provider });
     await db.insert(hostBotGrants).values({ userId: member, botId: bot.id, level: "chat" });
@@ -79,6 +87,13 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each([
     expect((await request(owner, "PUT", { ...grant, dailyRunLimit: null, concurrentRunLimit: 1 })).status).toBe(204);
     expect(await authorizeOwnerProviderRun(db, admissions[0] ? second : first, true)).toBe(false);
     expect(await authorizeOwnerProviderRun(db, selected)).toBe(true);
+    await db.insert(usageRecords).values({
+      userId: member, botId: bot.id, threadId: selected.threadId, runId: selected.runId,
+      provider, model: "fixture-model", source: "llm_call", usageMissing: false, inputTokens: 70, outputTokens: 40, costUsd: 1,
+    });
+    expect((await request(owner, "PUT", { ...grant, dailyRunLimit: null, concurrentRunLimit: null })).status).toBe(204);
+    await expect(authorizeOwnerProviderRun(db, admissions[0] ? second : first, true)).rejects.toMatchObject({ limit: "dailyTokenLimit" });
+    expect(await authorizeOwnerProviderRun(db, selected)).toBe(true);
 
     expect((await request(owner, "DELETE")).status).toBe(204);
     expect(await authorizeOwnerProviderRun(db, selected)).toBe(false);
@@ -95,7 +110,8 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each([
     await db.delete(threads).where(eq(threads.id, selected.threadId));
     expect((await request(owner, "PUT", { mode: grant.mode, termsVersion: grant.termsVersion })).status).toBe(204);
     expect(await listOwnerProviderUsage(db, member)).toEqual([expect.objectContaining({
-      dailyRuns: 1, activeRuns: 0, dailyRunLimit: null, concurrentRunLimit: null,
+      dailyRuns: 1, activeRuns: 0, dailyRunLimit: null, concurrentRunLimit: null, dailyTokens: 110, dailyCostUsd: 1,
+      dailyTokenLimit: null, dailyCostLimitUsd: null,
     })]);
   } finally {
     if (previous === undefined) delete process.env.MODEL_GATEWAY_ENABLED;
@@ -286,12 +302,14 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["opencode", "copilot"] as
   vi.stubEnv("MODEL_GATEWAY_ENABLED", "true");
   const scratch = await createScratchDatabase();
   const { db } = scratch.handle;
+  const harness = createAgentHarness({ database: scratch.handle });
   try {
     await migrate(db, { migrationsFolder });
     const [owner, member] = await db.insert(users).values([
       { email: "team-owner@example.test" }, { email: "team-member@example.test" },
     ]).returning({ id: users.id });
-    await signInAs(db, owner!.id, "owner");
+    const ownerId = owner!.id;
+    await signInAs(db, ownerId, "owner");
     await signInAs(db, member!.id, "member");
     const userId = member!.id;
     const bot = await createBot(db, { userId, name: "Team fixture", provider, memberPrivate: true });
@@ -331,6 +349,46 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["opencode", "copilot"] as
     ]);
     expect(await changeSharedProviderQuota(db, owner!.id, userId, provider, { dailyRunLimit: 1, concurrentRunLimit: null })).toBe("ok");
     expect(await authorizeOwnerProviderRun(db, refused, true)).toBe(false);
+
+    const quotaPath = `/api/admin/people/${userId}/team-providers/${provider}/quota`;
+    const setQuota = (dailyCostLimitUsd: number) => harness.app.request(quotaPath, {
+      method: "PUT", headers: { ...asUser(ownerId), "content-type": "application/json" },
+      body: JSON.stringify({ dailyRunLimit: null, concurrentRunLimit: null, dailyTokenLimit: 100, dailyCostLimitUsd }),
+    });
+    expect((await setQuota(-1)).status).toBe(400);
+    expect((await setQuota(1)).status).toBe(204);
+    const record = {
+      userId, botId: bot.id, threadId: active.threadId, runId: active.runId,
+      provider, model: "fixture-model", source: "llm_call", usageMissing: false,
+    } as const;
+    const midnight = sql`date_trunc('day', now(), 'UTC')`;
+    await db.insert(usageRecords).values([
+      { ...record, inputTokens: 40, outputTokens: 30, costUsd: null, createdAt: midnight },
+      { ...record, inputTokens: 10, outputTokens: 10, costUsd: 0, createdAt: midnight },
+      { ...record, inputTokens: 100, outputTokens: 100, costUsd: 5, createdAt: sql`${midnight} - interval '1 millisecond'` },
+      // This usage has no Team-key or owner credential admission, as with a personal sign-in.
+      { ...record, runId: refused.runId, threadId: refused.threadId, inputTokens: 100, outputTokens: 100, costUsd: 5 },
+    ]);
+    const peopleResponse = await harness.app.request("/api/admin/people?teamQuotas=1", { headers: asUser(ownerId) });
+    expect(peopleResponse.status).toBe(200);
+    expect(await peopleResponse.json()).toMatchObject({
+      people: expect.arrayContaining([expect.objectContaining({
+        id: userId, sharedProviders: [expect.objectContaining({ provider, dailyTokens: 90, dailyCostUsd: 0, dailyTokenLimit: 100, dailyCostLimitUsd: 1 })],
+      })]),
+    });
+    const workspace = await harness.app.request("/api/me/providers", { headers: asUser(userId) });
+    expect(workspace.status).toBe(200);
+    expect(await workspace.json()).toMatchObject({
+      providers: expect.arrayContaining([expect.objectContaining({
+        id: provider, sharedUsage: expect.objectContaining({ dailyTokens: 90, dailyCostUsd: 0, dailyTokenLimit: 100 }),
+      })]),
+    });
+    // Replace the refused run with a fresh candidate. Its admission should not count the personal usage fixture.
+    const under = await start();
+    expect(await authorizeOwnerProviderRun(db, under, true)).toBe(true);
+    await db.insert(usageRecords).values({ ...record, inputTokens: 1, outputTokens: 1, costUsd: 1.25 });
+    await expect(authorizeOwnerProviderRun(db, refused, true)).rejects.toMatchObject({ limit: "dailyCostLimitUsd" });
+    expect(await authorizeOwnerProviderRun(db, active, true)).toBe(true);
     expect(await setSharing(false)).toBe("changed");
     // Turning sharing off stops the member's running Team-key run, like revoking an owner grant.
     const [stopped] = await db.select({ stopRequestedAt: runs.stopRequestedAt }).from(runs)
@@ -341,6 +399,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["opencode", "copilot"] as
     expect(await setSharing(true)).toBe("changed");
     expect(await authorizeOwnerProviderRun(db, active)).toBe(false);
   } finally {
+    await harness.close();
     await scratch.drop();
     vi.unstubAllEnvs();
   }

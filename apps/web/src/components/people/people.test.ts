@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createElement } from "react";
 import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query";
-import { button, click, mount, settled, type, type Mounted } from "../bots/connectors/test-dom";
+import { button, click, field, mount, mountComponent, settled, type, type Mounted } from "../bots/connectors/test-dom";
+import { OwnerProviderControls } from "./owner-provider-controls";
+import { PersonSchema } from "@ownbot/contracts";
 import { TooltipProvider } from "../ui/tooltip";
 import SettingsLayout from "../../pages/settings/settings-layout";
 import AdminPage from "../../pages/admin/admin-page";
@@ -9,7 +11,7 @@ import { useShellNavigation } from "../../app/use-shell-navigation";
 import AccountSettings from "../account/account-settings";
 import { RouterProvider, createMemoryRouter } from "react-router-dom";
 import { paths, adminPath, settingsPath } from "../../app/routes";
-import { describeAuthEvent } from "./sign-in-activity-section";
+import { describeAuthEvent } from "@ownbot/client-core";
 
 /**
  * An administrator's People and Sign-in activity sections (rakazo settings
@@ -195,4 +197,37 @@ test("opening a person's access keeps their name and email beside the avatar", a
   const email = [...person.querySelectorAll("span")].find((span) => span.textContent === "member@example.com")!;
   // The panel shares the name column, so opening it cannot squeeze the name out of the row.
   expect(email.closest("div.flex-1")?.contains(button(person, "Access and sessions"))).toBe(true);
+});
+
+test("the owner grant and Team key forms submit usage limits for the chosen provider", async () => {
+  const grantPath = `/api/admin/people/${MEMBER}/owner-providers/claude`;
+  const quotaPath = `/api/admin/people/${MEMBER}/team-providers/pi/quota`;
+  answers[`PUT ${grantPath}`] = { status: 204, body: null };
+  answers[`PUT ${quotaPath}`] = { status: 204, body: null };
+  const usage = { dailyRunLimit: null, concurrentRunLimit: null, dailyRuns: 1, activeRuns: 0, resetsAt: at,
+    dailyTokens: 150, dailyTokenLimit: 200, dailyCostUsd: 0.25, dailyCostLimitUsd: 2 };
+  mounted = await mountComponent(OwnerProviderControls, { person: PersonSchema.parse(person(MEMBER, "member@example.com", {
+    ownerProviders: [{ ...usage, provider: "claude", mode: "owner_subscription" }],
+    sharedProviders: [{ ...usage, provider: "pi", mode: "shared" }, { ...usage, provider: "codex", mode: "shared" }],
+  })) });
+  const forms = [...mounted.container.querySelectorAll("form")];
+  const grant = forms.find((form) => form.querySelector("p")?.textContent === "Use my Claude Code account")!;
+  const team = forms.find((form) => form.querySelector("p")?.textContent?.includes("Pi Team key"))!;
+  const codex = forms.find((form) => form.querySelector("p")?.textContent?.includes("Codex Team key"))!;
+  expect(grant.textContent).toContain("estimate based on API prices");
+  expect(team.textContent).toContain("150 of 200 tokens · $0.25 of $2.00 daily cost");
+  expect(codex.textContent).toContain("Daily token limit");
+  expect(codex.textContent).not.toContain("Daily cost limit");
+  await type(field(grant, "Daily token limit"), "400");
+  await type(field(grant, "Daily cost limit (USD)"), "3.75");
+  await click(grant.querySelector<HTMLInputElement>('[role="switch"]')!);
+  await settled(() => grant.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+  await type(field(team, "Daily token limit"), "0");
+  expect(button(team, "Save Team key quota").disabled).toBe(true);
+  await type(field(team, "Daily token limit"), "500");
+  await type(field(team, "Daily cost limit (USD)"), "");
+  await settled(() => team.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+  const body = (path: string) => JSON.parse(String(fetchMock.mock.calls.find(([url, init]) => String(url) === path && init?.method === "PUT")?.[1]?.body));
+  expect(body(grantPath)).toMatchObject({ dailyTokenLimit: 400, dailyCostLimitUsd: 3.75 });
+  expect(body(quotaPath)).toMatchObject({ dailyTokenLimit: 500, dailyCostLimitUsd: null });
 });

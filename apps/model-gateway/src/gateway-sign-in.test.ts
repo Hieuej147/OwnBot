@@ -1,14 +1,17 @@
 import { createCipheriv, createPublicKey, publicEncrypt, randomBytes, webcrypto } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import {
   GatewaySignInFlowSchema, gatewaySignInAnswerContext, type GatewaySignInCommand, type GatewaySignInFlow, type PersonalGatewayProvider,
 } from "@ownbot/contracts";
-import { modelGatewayServiceToken } from "@ownbot/runner/executor/model-gateway.ts";
+import { listModelGatewayCatalog, listPersonalGatewayCatalog, modelGatewayServiceToken, openModelGateway, sendGatewaySignIn } from "@ownbot/runner/executor/model-gateway.ts";
 import { captureLogs } from "@ownbot/runner/logging/memory-sink.ts";
 import { expect, test, vi } from "vitest";
 import type { GatewaySignInFlowData } from "@ownbot/db";
 import type { createAccountStore } from "./account-store.ts";
-import { ownerCredentials } from "./credentials.ts";
+import { ownerCredentials, personalCredentials } from "./credentials.ts";
 import { createGatewaySignIn } from "./gateway-sign-in.ts";
 import { createModelGateway } from "./gateway.ts";
 
@@ -393,4 +396,139 @@ test.each([200, 401])("a Mistral key validated with HTTP %s stays out of replies
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test.each([
+  { provider: "pi", name: "ANTHROPIC_API_KEY", backend: "anthropic", base: "https://api.anthropic.com/v1",
+    route: "/v1/messages", upstreamRoute: "/messages", header: "x-api-key", model: "claude-fixture", id: "anthropic/claude-fixture" },
+  { provider: "pi", name: "OPENROUTER_API_KEY", backend: "openrouter", base: "https://openrouter.ai/api/v1",
+    route: "/v1/chat/completions", upstreamRoute: "/chat/completions", header: "authorization", model: "org/fixture", id: "openrouter/org/fixture" },
+  { provider: "opencode", base: "https://opencode.ai/inference/go/v1", route: "/v1/chat/completions",
+    upstream: "https://opencode.ai/inference/go/openai/v1/chat/completions", header: "authorization", model: "fixture", id: "opencode-go/fixture" },
+  { provider: "opencode", base: "https://opencode.ai/inference/go/v1", route: "/v1/messages",
+    upstream: "https://opencode.ai/inference/go/anthropic/v1/messages", header: "x-api-key", catalogHeader: "authorization",
+    model: "fixture", id: "opencode-go/fixture" },
+  { provider: "deepseek", base: "https://api.deepseek.com/v1", route: "/v1/chat/completions",
+    upstreamRoute: "/chat/completions", header: "authorization", model: "deepseek-fixture", id: "deepseek-fixture" },
+  { provider: "openrouter", base: "https://openrouter.ai/api/v1", route: "/v1/chat/completions",
+    upstreamRoute: "/chat/completions", header: "authorization", model: "org/fixture", id: "org/fixture" },
+  { provider: "inception", base: "https://api.inceptionlabs.ai/v1", route: "/v1/chat/completions",
+    upstreamRoute: "/chat/completions", header: "authorization", model: "mercury-3", id: "mercury-3" },
+  { provider: "copilot", base: "https://api.openai.com/v1", route: "/v1/responses",
+    upstreamRoute: "/responses", header: "authorization", model: "gpt-fixture", id: "gpt-fixture" },
+  { provider: "antigravity", base: "https://generativelanguage.googleapis.com/v1beta", route: "/v1beta/models/gemini-fixture:generateContent",
+    upstreamRoute: "/models/gemini-fixture:generateContent", header: "x-goog-api-key", model: "gemini-fixture", id: "gemini-fixture" },
+] as const)("$provider signs in and relays its catalog and $route in both API-key modes", async (row) => {
+  const { provider, base, route, header, model, id } = row;
+  const key = "fake-provider-api-key";
+  const cliKey = "fake-computer-placeholder";
+  const answerKey = "name" in row ? row.name + "=" + key : key;
+  const storedOwnerKey = provider === "copilot" ? "OPENAI_API_KEY=" + key : answerKey;
+  const inferenceUrl = "upstream" in row ? row.upstream : base + row.upstreamRoute;
+  const home = await mkdtemp(join(tmpdir(), "ownbot-api-key-flow-"));
+  const socketPath = join(home, "gateway.sock");
+  const seen: string[] = [];
+  const upstream: typeof fetch = async (url, init) => {
+    seen.push(String(url));
+    expect(init?.redirect).toBe("error");
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+    const isCatalog = String(url) === base + "/models";
+    expect(String(url)).toBe(isCatalog ? base + "/models" : inferenceUrl);
+    expect(init?.method ?? "GET").toBe(isCatalog ? "GET" : "POST");
+    const headers = new Headers(init?.headers);
+    const expected: string = (isCatalog && "catalogHeader" in row && row.catalogHeader) || header;
+    expect(headers.get(expected)).toBe(expected === "authorization" ? "Bearer " + key : key);
+    for (const other of ["authorization", "x-api-key", "x-goog-api-key"]) {
+      if (other !== expected) expect(headers.has(other)).toBe(false);
+    }
+    if (expected === "x-api-key") expect(headers.get("anthropic-version")).toBe("2023-06-01");
+    if (!isCatalog) return Response.json({ text: key }, { headers: { "x-upstream-echo": key, "x-codex-primary-echo": key } });
+    const payload = provider === "antigravity"
+      ? { models: [{ name: "models/" + model, displayName: key, supportedGenerationMethods: ["generateContent"] }] }
+      : { data: [{ id: model, name: key }] };
+    return Response.json(payload);
+  };
+  const { store, signIn } = fixture(upstream);
+  let stored: string | undefined;
+  store.replace.mockImplementation(async (account, generation, credential) => {
+    expect(account).toEqual({ userId: scope.userId, provider });
+    stored = credential.toString();
+    return { generation: generation + 1, revision: 1 };
+  });
+  const read = vi.fn(async () => stored ? { generation: 1, revision: 1, credential: Buffer.from(stored) } : undefined);
+  const refresh = vi.fn(async () => { throw new Error("Unexpected API key refresh"); });
+  const authorizeCatalog = vi.fn(async () => true);
+  const server = createModelGateway({
+    ...signer, credentials: ownerCredentials({ [provider]: home }, (_provider, work) => work()),
+    authorize: async () => true,
+    accountSignIn: signIn, personal: { credentials: personalCredentials({ read, refresh }), authorizeCatalog },
+    fetchUpstream: upstream,
+  });
+  const logs = captureLogs();
+  try {
+    await writeFile(join(home, ".ownbot-api-key"), storedOwnerKey, { mode: 0o600 });
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socketPath, resolve));
+    vi.stubEnv("MODEL_GATEWAY_ENABLED", "true");
+    vi.stubEnv("MODEL_GATEWAY_KEY", signer.key);
+    vi.stubEnv("SANDBOX_DEPLOYMENT", signer.deployment);
+    vi.stubEnv("MODEL_GATEWAY_SOCKET", socketPath);
+    vi.stubEnv("MODEL_GATEWAY_URL", undefined);
+    const signal = new AbortController().signal;
+    const account = { ...scope, provider };
+    const start = await sendGatewaySignIn({ ...account, action: "start" }, signal);
+    const flow = GatewaySignInFlowSchema.parse(await start?.json());
+    expect(flow.challenge?.kind).toBe("api_key");
+    expect(seen).toEqual([]);
+    const answer = await sendGatewaySignIn({
+      ...account, action: "answer", flowId: flow.id, answer: encryptCredential(flow, answerKey),
+    }, signal);
+    const body = await answer?.text();
+    expect(body).not.toContain(key);
+    expect(GatewaySignInFlowSchema.parse(JSON.parse(body!)).state).toBe("ready");
+    expect(stored).toBe(answerKey);
+    expect(seen).toEqual([base + "/models"]);
+
+    const run = { userId: scope.userId, botId: crypto.randomUUID(), runId: crypto.randomUUID(), threadId: crypto.randomUUID(),
+      owner: crypto.randomUUID(), sessionId: crypto.randomUUID(), generation: 1, computerFence: 1, fence: 1 };
+    const revision = { userId: scope.userId, provider, credentialRevision: 1 };
+    await expect(listPersonalGatewayCatalog(revision)).resolves.toEqual({ models: [{ id, name: "[redacted]", efforts: [] }] });
+    await expect(listModelGatewayCatalog(provider, "owner_api_key")).resolves.toEqual({ models: [{ id, name: "[redacted]", efforts: [] }] });
+
+    for (const mode of [{ mode: "personal_gateway", revision: 1 }, "owner_api_key"] as const) {
+      const gateway = await openModelGateway(provider, mode, run, signal);
+      expect(gateway.piBackend).toBe("backend" in row ? row.backend : undefined);
+      const reply = await gateway.forward({ method: "POST", path: route, body: Buffer.from("{}"), signal,
+        headers: { "x-api-key": cliKey, "x-goog-api-key": cliKey } });
+      expect(reply.status).toBe(200);
+      expect(await reply.json()).toEqual({ text: "[redacted]" });
+      expect(reply.headers.has("x-upstream-echo")).toBe(false);
+      expect(reply.headers.has("x-codex-primary-echo")).toBe(false);
+    }
+    expect(authorizeCatalog).toHaveBeenCalledWith(expect.objectContaining(revision));
+    authorizeCatalog.mockResolvedValue(false);
+    await expect(listPersonalGatewayCatalog(revision)).resolves.toBeUndefined();
+    if (provider === "pi") {
+      await expect(openModelGateway(provider, { mode: "personal_gateway", revision: 1 }, run, signal))
+        .rejects.toThrow("Provider credential is unavailable");
+    }
+    expect(seen).toEqual([base + "/models", base + "/models", base + "/models", inferenceUrl, inferenceUrl]);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(logs.output()).not.toContain(key);
+  } finally {
+    vi.unstubAllEnvs();
+    logs.restore();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("Pi rejects unsupported named keys without contacting an upstream or writing a credential", async () => {
+  const upstream = vi.fn<typeof fetch>();
+  const { execute, store } = fixture(upstream);
+  const flow = await start(execute, "pi");
+  const answer = encryptCredential(flow, "GEMINI_API_KEY=fixture-pi-key");
+  expect(await execute({ ...scope, provider: "pi", action: "answer", flowId: flow.id, answer }))
+    .toMatchObject({ status: 200, payload: { state: "needs_reconnect" } });
+  expect(upstream).not.toHaveBeenCalled();
+  expect(store.replace).not.toHaveBeenCalled();
 });

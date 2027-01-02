@@ -13,6 +13,7 @@ x-db-url: &db-url postgresql://ownbot:${OWNBOT_DB_PASSWORD:?Set OWNBOT_DB_PASSWO
 x-app-env: &app-env
   DATABASE_URL: *db-url
   DB_POOL_MAX: ${DB_POOL_MAX:-10}
+  DB_POOL_CHECKOUT_TIMEOUT_MS:
   REALTIME_DATABASE_URL:
   ARTIFACT_STORE:
   S3_ENDPOINT:

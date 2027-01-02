@@ -1,0 +1,28 @@
+--host unix:///var/run/docker.sock container ls --all --quiet --filter label=com.docker.compose.project=smoke-test
+--host unix:///var/run/docker.sock volume ls --quiet --filter label=com.docker.compose.project=smoke-test
+--host unix:///var/run/docker.sock network ls --quiet --filter label=com.docker.compose.project=smoke-test
+--host unix:///var/run/docker.sock container ls --all --quiet --filter label=com.docker.compose.project=ownbot-production
+--host unix:///var/run/docker.sock volume ls --quiet --filter label=com.docker.compose.project=ownbot-production
+--host unix:///var/run/docker.sock network ls --quiet --filter label=com.docker.compose.project=ownbot-production
+--host unix:///var/run/docker.sock container ls --all --quiet --filter label=ownbot.deployment=production
+--host unix:///var/run/docker.sock volume ls --quiet --filter label=ownbot.deployment=production
+--host unix:///var/run/docker.sock network ls --quiet --filter label=ownbot.deployment=production
+--host unix:///var/run/docker.sock volume ls --format {{.Name}}
+--host unix:///var/run/docker.sock network ls --format {{.Name}}
+--host unix:///var/run/docker.sock compose --project-name smoke-test --env-file /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/.env -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.prod.yml -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.computers.yml config --quiet
+--host unix:///var/run/docker.sock compose --project-name smoke-test --env-file /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/.env -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.prod.yml -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.computers.yml up -d --no-build --pull never --wait --wait-timeout 2
+--host unix:///var/run/docker.sock compose --project-name smoke-test --env-file /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/.env -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.prod.yml -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.computers.yml ps --all --quiet migrate
+--host unix:///var/run/docker.sock container inspect --format {{.State.Status}}:{{.State.ExitCode}} 0a1
+--host unix:///var/run/docker.sock compose --project-name smoke-test --env-file /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/.env -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.prod.yml -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.computers.yml exec -T api node -e fetch('http://127.0.0.1:3000/health').then(r=>console.log(r.status))
+--host unix:///var/run/docker.sock compose --project-name smoke-test --env-file /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/.env -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.prod.yml -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.computers.yml ps --all --quiet api
+--host unix:///var/run/docker.sock container inspect --format {{.State.Status}}:{{.State.Health.Status}} 0c3
+--host unix:///var/run/docker.sock compose --project-name smoke-test --env-file /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/.env -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.prod.yml -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.computers.yml ps --all --quiet worker
+--host unix:///var/run/docker.sock container inspect --format {{.State.Status}}:{{.State.Health.Status}} 0b2
+curl -q --silent --noproxy * --connect-timeout 3 --max-time 5 --write-out 
+%{http_code} http://127.0.0.1:4300/health
+--host unix:///var/run/docker.sock compose --project-name smoke-test --env-file /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/.env -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.prod.yml -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.computers.yml exec -T postgres awk /^Uid:/ { uid=$2 } /^CapEff:/ { caps=$2 } /^NoNewPrivs:/ { nnp=$2 } END { print uid ":" caps ":" nnp } /proc/1/status
+curl -q --silent --noproxy * --connect-timeout 3 --max-time 5 --resolve staging.example.test:443:127.0.0.1 --output /dev/null --write-out %{http_code} https://staging.example.test/health
+--host unix:///var/run/docker.sock compose --project-name smoke-test --env-file /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/.env -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.prod.yml -f /mnt/disk2/Bot-Clone/.worktrees/db-pool/infra/compose/docker-compose.computers.yml down --volumes --remove-orphans
+--host unix:///var/run/docker.sock container ls --all --quiet --filter label=com.docker.compose.project=smoke-test
+--host unix:///var/run/docker.sock volume ls --quiet --filter label=com.docker.compose.project=smoke-test
+--host unix:///var/run/docker.sock network ls --quiet --filter label=com.docker.compose.project=smoke-test

@@ -165,8 +165,11 @@ export function ProviderDetails({ setting, owner, checksEnabled, nativeTools }: 
       </div>
       {owner && <ProviderNativeTools id={id} mode={nativeTools ?? DEFAULT_PROVIDER_NATIVE_TOOL_MODE} />}
       {PROVIDER_NATIVE_APPROVALS[id] !== "enforced" && <p className="text-sm text-muted-foreground">{CLI_APPROVAL_LIMIT}</p>}
+      {setting.gatewaySignIn && <Link to={settingsPath("workspace-providers")} className="w-fit text-sm underline underline-offset-4">
+        Manage gateway sign-in
+      </Link>}
       {setting.signInUnavailableReason ? <p className="text-sm text-muted-foreground">{KUBERNETES_CLI_SIGNIN_UNAVAILABLE}</p>
-        : installed && <ProviderConnection setting={setting} pending={pending} onCommand={onCommand} />}
+        : installed && status !== "unavailable" && <ProviderConnection setting={setting} pending={pending} onCommand={onCommand} />}
       {acceptsKey && (status === "signed_out" || (ready && (signInOptional || (owner && (id === "copilot" || id === "antigravity"))))) && (
         <ProviderApiKey setting={setting} pending={pending} onCommand={onCommand} />
       )}
@@ -174,8 +177,8 @@ export function ProviderDetails({ setting, owner, checksEnabled, nativeTools }: 
       {isConnected(setting) && usage?.length ? (
         <SettingsGroup title="Plan limits"><div className="px-4 py-3"><PlanLimitBars windows={usage} /></div></SettingsGroup>
       ) : null}
-      {ready && <ProviderModelList id={id} paused={pending && pendingAction !== "refresh_models"}
-        refreshing={pendingAction === "refresh_models"} onRefresh={owner ? () => onCommand({ action: "refresh_models" }) : undefined} />}
+      {(ready || setting.gatewaySignIn?.state === "ready") && <ProviderModelList id={id} paused={pending && pendingAction !== "refresh_models"}
+        refreshing={pendingAction === "refresh_models"} onRefresh={owner && ready && setting.gatewaySignIn?.state !== "ready" ? () => onCommand({ action: "refresh_models" }) : undefined} />}
       {pending && <p role="status" className="text-sm text-muted-foreground">Applying changes to {name}…</p>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </section>

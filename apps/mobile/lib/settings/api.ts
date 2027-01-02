@@ -3,9 +3,12 @@ import {
   ConnectCheckSchema, ConnectionCatalogSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, HostInviteCreatedSchema, HostInvitesResponseSchema,
   MemberWebAccessSettingSchema, MemberWebVisitsSchema, PeopleResponseSchema, PersonalProviderFlowSchema, ProviderNativeToolPreferenceSchema, ProviderSettingSchema, ProviderSettingsSchema, type ProviderNativeToolMode, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
   type OwnerGatewayProvider, type OwnerProviderGrantBody, type BeginConnectBody, type BotMemoryInclusion, type PersonalProviderAnswer, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
+  AuthEventsResponseSchema, GatewaySignInFlowSchema, type GatewaySignInFlow, HostAccessResponseSchema, HostMemberProvidersSchema, HostSessionsResponseSchema, McpServersResponseSchema,
+  type BotAccessLevel, type ModelGatewayProvider, type SharedProviderQuota,
 } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
-import { hostEmpty, hostJson, jsonInit } from "../api/json";
+import { HostResponseError, hostEmpty, hostJson, jsonInit } from "../api/json";
+import { sealGatewayAnswer } from "./gateway-answer";
 
 const id = encodeURIComponent;
 const bot = (botId: string) => `/api/bots/${id(botId)}`;
@@ -20,7 +23,34 @@ export const setProviderNativeTools = (request: HostRequest, provider: ProviderI
   hostJson(request, `/api/provider-settings/${provider}/native-tools`, ProviderNativeToolPreferenceSchema, jsonInit("PATCH", { nativeTools }));
 
 const person = (personId: string) => `/api/admin/people/${id(personId)}`;
-export const listPeople = async (request: HostRequest, signal: AbortSignal) => (await hostJson(request, "/api/admin/people", PeopleResponseSchema, { signal })).people;
+/** The owner also reads each member's Team key use and limits. */
+export const listPeople = async (request: HostRequest, signal: AbortSignal) => (await hostJson(request, "/api/admin/people?teamQuotas=1", PeopleResponseSchema, { signal })).people;
+export const listSignInActivity = async (request: HostRequest, signal: AbortSignal) =>
+  (await hostJson(request, "/api/admin/sign-in-activity?limit=50", AuthEventsResponseSchema, { signal })).events;
+export const getPersonAccess = (request: HostRequest, personId: string, signal: AbortSignal) =>
+  hostJson(request, `${person(personId)}/access`, HostAccessResponseSchema, { signal });
+export type PersonAccessChange = { id: string } & (
+  | { kind: "bots"; level: BotAccessLevel; acknowledgeProviderTerms: boolean }
+  | { kind: "mcp-servers"; grant: boolean }
+);
+export function changePersonAccess(request: HostRequest, personId: string, change: PersonAccessChange) {
+  const path = `${person(personId)}/access/${change.kind}/${id(change.id)}`;
+  const put = change.kind === "bots" ? change.level !== "none" : change.grant;
+  if (!put) return hostEmpty(request, path, remove);
+  return hostEmpty(request, path, jsonInit("PUT", change.kind === "bots" ? { level: change.level, acknowledgeProviderTerms: change.acknowledgeProviderTerms } : {}));
+}
+export const getPersonSessions = async (request: HostRequest, personId: string, signal: AbortSignal) =>
+  (await hostJson(request, `${person(personId)}/sessions`, HostSessionsResponseSchema, { signal })).sessions;
+export const revokePersonSession = (request: HostRequest, personId: string, kind: "browser" | "device", sessionId: string) =>
+  hostEmpty(request, `${person(personId)}/sessions/${kind}/${id(sessionId)}`, remove);
+export const setSharedProviderQuota = (request: HostRequest, personId: string, provider: ModelGatewayProvider, quota: SharedProviderQuota) =>
+  hostEmpty(request, `${person(personId)}/team-providers/${provider}/quota`, jsonInit("PUT", quota));
+export const listMemberProviders = async (request: HostRequest, signal: AbortSignal) =>
+  (await hostJson(request, "/api/admin/member-providers", HostMemberProvidersSchema, { signal })).providers;
+export const changeMemberProvider = (request: HostRequest, provider: ProviderId, allow: boolean, acknowledgeProviderTerms: boolean) =>
+  hostEmpty(request, `/api/admin/member-providers/${provider}`, allow ? jsonInit("PUT", { acknowledgeProviderTerms }) : remove);
+export const listMcpServers = async (request: HostRequest, signal: AbortSignal) =>
+  (await hostJson(request, "/api/mcp-servers", McpServersResponseSchema, { signal })).servers;
 const allMembersWebPath = "/api/admin/host/member-web-access";
 const memberWebPath = (personId?: string) => personId ? `${person(personId)}/web-access` : allMembersWebPath;
 export const getMemberWebAccess = (request: HostRequest, signal: AbortSignal, personId?: string) =>
@@ -93,3 +123,27 @@ export const cancelPersonalProvider = (request: HostRequest, provider: ProviderI
   hostEmpty(request, `${personalPath(provider)}/login/${flow}/cancel`, { method: "POST", cache: "no-store" });
 export const disconnectPersonalProvider = (request: HostRequest, provider: ProviderId) =>
   hostEmpty(request, `${personalPath(provider)}/disconnect`, { method: "POST", cache: "no-store" });
+
+const gatewayPath = (provider: ProviderId) => `${personalPath(provider)}/gateway`;
+const gatewayFlow = (request: HostRequest, path: string, init: RequestInit = {}) =>
+  hostJson(request, path, GatewaySignInFlowSchema, { method: "POST", cache: "no-store", ...init });
+export const startGatewaySignIn = (request: HostRequest, provider: ProviderId) => gatewayFlow(request, `${gatewayPath(provider)}/login`);
+/** A short gateway outage keeps the flow and checks again, as on the web, until the flow expires. */
+export async function pollGatewaySignIn(request: HostRequest, provider: ProviderId, flow: GatewaySignInFlow, signal: AbortSignal, now = Date.now) {
+  try {
+    return await gatewayFlow(request, `${gatewayPath(provider)}/login/${flow.id}/poll`, { signal });
+  } catch (error) {
+    const retryAfterMs = Math.max(1000, Math.min(flow.pollAfterMs ?? 1000, 5000));
+    const unavailable = error instanceof TypeError || (error instanceof HostResponseError && [502, 503, 504].includes(error.status));
+    if (unavailable && !signal.aborted && now() + retryAfterMs < flow.expiresAt) return { ...flow, pollAfterMs: retryAfterMs };
+    throw error;
+  }
+}
+export const answerGatewaySignIn = (request: HostRequest, provider: ProviderId, flow: GatewaySignInFlow, secret: string) =>
+  gatewayFlow(request, `${gatewayPath(provider)}/login/${flow.id}/answer`, jsonInit("POST", sealGatewayAnswer(flow, secret)));
+export const cancelGatewaySignIn = (request: HostRequest, provider: ProviderId, flowId: string) =>
+  hostEmpty(request, `${gatewayPath(provider)}/login/${flowId}/cancel`, { method: "POST", cache: "no-store" });
+export const disconnectGatewaySignIn = (request: HostRequest, provider: ProviderId) =>
+  hostEmpty(request, `${gatewayPath(provider)}/disconnect`, { method: "POST", cache: "no-store" });
+/** Leave this host as a member or admin: the host revokes every session and device key of the caller. */
+export const leaveHost = (request: HostRequest) => hostEmpty(request, "/api/me/leave", { method: "POST" });

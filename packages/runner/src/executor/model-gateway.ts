@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
+import { ProviderTurnError } from "@ownbot/adapter-kit";
+import { PROVIDER_RUN_ERROR_MESSAGES, ProviderUsageQuotaReachedSchema } from "@ownbot/contracts";
 import { GatewayAccountRevisionSchema, modelResponseHeaders, ModelGatewayDeploymentSchema, PersonalGatewayProviderSchema, ProviderModelsSchema, ModelGatewayProviderSchema, ModelGatewayModeSchema, PiGatewayBackendSchema, RunLeaseSchema, type GatewaySignInCommand, type ModelGatewayProvider, type ModelGatewayMode } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { z } from "zod";
@@ -156,13 +158,17 @@ export async function listModelGatewayCatalog(provider: ModelGatewayProvider, mo
 export async function listPersonalGatewayCatalog(scope: Pick<PersonalCatalog, "userId" | "provider" | "credentialRevision">) {
   const settings = modelGatewaySettings();
   if (!settings) return;
-  const token = signClaims(settings.key, { ...scope, deployment: settings.deployment, action: "catalog", mode: "personal_gateway" });
+  const token = personalCatalogToken(settings, scope);
   const response = await send(settings, {
     method: "GET", path: `/catalog/${scope.provider}/personal_gateway`, signal: AbortSignal.timeout(30_000),
     headers: { authorization: "Bearer " + token },
   });
   if (!response.ok) { await response.body?.cancel(); return; }
   return ProviderModelsSchema.parse(await response.json());
+}
+
+function personalCatalogToken(settings: NonNullable<ReturnType<typeof modelGatewaySettings>>, scope: Pick<PersonalCatalog, "userId" | "provider" | "credentialRevision">) {
+  return signClaims(settings.key, { ...scope, deployment: settings.deployment, action: "catalog", mode: "personal_gateway" });
 }
 
 export type ModelGatewaySelection = Exclude<ModelGatewayMode, "personal_gateway"> | "auto" | { mode: "personal_gateway"; revision: number };
@@ -192,18 +198,39 @@ export async function openModelGateway(
     if (mode !== "auto" && credential.mode !== mode) throw new Error("Owner provider credential is unavailable");
     return credential;
   })() : { ...mode, piBackend: undefined };
+  let piBackend = selected.piBackend;
+  if (provider === "pi" && typeof selected.revision === "number") {
+    const response = await send(settings, {
+      method: "GET", path: "/catalog/pi/personal_gateway/backend", signal: setupSignal,
+      headers: { authorization: "Bearer " + personalCatalogToken(settings, {
+        userId: scope.userId, provider, credentialRevision: selected.revision,
+      }) },
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("Provider credential is unavailable");
+    }
+    piBackend = z.object({ piBackend: PiGatewayBackendSchema }).parse(await response.json()).piBackend;
+  }
   const claims = { ...scope, deployment: settings.deployment, provider, mode: selected.mode, credentialRevision: selected.revision };
   if (!probe) {
     const admitted = await send(settings, {
       method: "POST", path: "/admit", signal: setupSignal,
       headers: { authorization: "Bearer " + modelCapability(settings.key, { ...claims, action: "admit" }) },
     });
-    await admitted.body?.cancel();
+    if (admitted.status === 403) {
+      const failure = z.object({ error: z.object({ message: z.string() }) }).safeParse(await admitted.json().catch(() => undefined));
+      const limit = failure.success && ProviderUsageQuotaReachedSchema.options.find((code) =>
+        PROVIDER_RUN_ERROR_MESSAGES[code] === failure.data.error.message);
+      if (limit) throw new ProviderTurnError(limit, PROVIDER_RUN_ERROR_MESSAGES[limit]);
+    } else {
+      await admitted.body?.cancel();
+    }
     if (!admitted.ok) throw new Error("Provider access or quota is unavailable");
   }
   return {
     mode: selected.mode,
-    piBackend: selected.piBackend,
+    piBackend,
     forward(request: { method: string; path: string; headers: Record<string, string>; body?: Buffer; signal: AbortSignal }) {
       return send(settings, {
         ...request, path: (probe ? "/probe" : "/inference") + request.path,

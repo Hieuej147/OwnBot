@@ -80,6 +80,7 @@ export type AgentStdioLaunch = {
   profile: string; cwd?: string; args?: string[]; relay?: boolean;
   modelGateway?: import("@ownbot/contracts").ModelGatewayMode;
   piBackend?: import("@ownbot/contracts").PiGatewayBackend;
+  gatewayModel?: string;
   personalProviderHome?: ProvisionRequest["personalProviderHome"];
 };
 

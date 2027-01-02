@@ -14,6 +14,7 @@
     "test:e2e": "pnpm --filter @ownbot/web e2e",
     "test:unit": "vitest run --exclude '**/*.postgres.test.ts' --exclude '**/*.docker.test.ts'",
     "test:postgres": "VERIFY_DATABASE=1 vitest run postgres.test.ts",
+    "test:postgres:single-connection": "DB_POOL_MAX=1 pnpm test:postgres",
     "test:coverage": "vitest run --coverage",
     "build:production": "pnpm --filter @ownbot/web build && NODE_ENV=production node --experimental-transform-types apps/server/production/check-build.mjs",
     "setup:worktree": "node packages/dev-tools/setup-worktree.mjs",

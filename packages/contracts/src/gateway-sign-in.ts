@@ -4,7 +4,7 @@ import { GatewaySignInAvailabilitySchema, GatewaySignInStatusSchema, PersonalGat
 
 export const GATEWAY_SIGN_IN_BODY_MAX_BYTES = 8 * 1024;
 export const CLAUDE_SETUP_TOKEN_MAX_LENGTH = 4096;
-export const MISTRAL_API_KEY_MAX_LENGTH = 4096;
+export const GATEWAY_API_KEY_MAX_LENGTH = 4096;
 export const CODEX_DEVICE_VERIFICATION_URL = "https://auth.openai.com/codex/device";
 const base64 = (max: number) => z.string().min(4).max(max).regex(/^(?:[a-z0-9+/]{4})*(?:[a-z0-9+/]{2}==|[a-z0-9+/]{3}=)?$/i);
 
@@ -32,6 +32,7 @@ const challenge = z.discriminatedUnion("kind", [
   }).strict(),
   z.object({ kind: z.literal("claude_setup_token"), publicKey: base64(512) }).strict(),
   z.object({ kind: z.literal("mistral_api_key"), publicKey: base64(512) }).strict(),
+  z.object({ kind: z.literal("api_key"), publicKey: base64(512) }).strict(),
 ]);
 export const GatewaySignInFlowSchema = z.object({
   id: PersonalProviderFlowIdSchema,
@@ -44,12 +45,7 @@ export const GatewaySignInFlowSchema = z.object({
 export type GatewaySignInFlow = z.infer<typeof GatewaySignInFlowSchema>;
 export const GatewaySignInResultSchema = GatewaySignInFlowSchema.omit({ nonce: true });
 export type GatewaySignInResult = z.infer<typeof GatewaySignInResultSchema>;
-export const GatewaySignInStatusResultSchema = z.object({
-  codex: GatewaySignInAvailabilitySchema.optional(),
-  claude: GatewaySignInAvailabilitySchema.optional(),
-  kimi: GatewaySignInAvailabilitySchema.optional(),
-  mistral: GatewaySignInAvailabilitySchema.optional(),
-}).strict();
+export const GatewaySignInStatusResultSchema = z.record(PersonalGatewayProviderSchema, GatewaySignInAvailabilitySchema);
 export type GatewaySignInStatusResult = z.infer<typeof GatewaySignInStatusResultSchema>;
 
 const actor = z.object({ userId: z.string().uuid(), session: PersonalProviderNonceSchema });

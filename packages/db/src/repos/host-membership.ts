@@ -1,6 +1,6 @@
 import { recordUserComputerRevocation } from "./user-computers.ts";
 import { publishBotChanges, publishManagerChange } from "./host-access.ts";
-import { lockActorAccess, notifyActorRevoked } from "./actor-access.ts";
+import { actorAccessCondition, lockActorAccess, notifyActorRevoked } from "./actor-access.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, exists, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { AuditTarget, BotAccessLevel, ProviderId, UserRole } from "@ownbot/contracts";
@@ -8,7 +8,7 @@ import { mayManageHostRole, supportsSharedProvider } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { botComputers, bots, desktopSessionCodes, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, mobileSignInRequests, ownerProviderRuns, runs, schedules, sessions, tasks, threads, users, userRoles } from "../schema.ts";
 import { requestRunStop } from "./run-leases.ts";
-import { getHostOwnerId, getUserRole, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, recordAuthEvent } from "./auth.ts";
+import { getHostOwnerId, getUserRole, hostOwnerIdSelection, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, recordAuthEvent } from "./auth.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { cancelTaskContinuations } from "./task-continuations.ts";
 import { invalidateBotComputers } from "./bot-computers.ts";
@@ -310,10 +310,13 @@ export async function purgeExpiredMobileSignIns(db: Db) {
   await db.delete(mobileSignInRequests).where(lte(mobileSignInRequests.expiresAt, sql`clock_timestamp()`));
 }
 
-export async function findDeviceUser(db: Db, key: string) {
-  const [row] = await db.select({ id: users.id, email: users.email, name: users.name, deviceId: hostDeviceKeys.id, lastUsedAt: hostDeviceKeys.lastUsedAt }).from(hostDeviceKeys)
-    .innerJoin(users, eq(users.id, hostDeviceKeys.userId))
-    .where(and(eq(hostDeviceKeys.keyHash, digest(key)), gt(hostDeviceKeys.expiresAt, new Date())));
+export async function findDeviceUser(db: Db | DbTransaction, key: string) {
+  const [row] = await db.select({
+    id: users.id, email: users.email, name: users.name, role: userRoles.role, hostOwnerId: hostOwnerIdSelection,
+    deviceId: hostDeviceKeys.id, lastUsedAt: hostDeviceKeys.lastUsedAt,
+  }).from(hostDeviceKeys).innerJoin(users, eq(users.id, hostDeviceKeys.userId))
+    .leftJoin(userRoles, eq(userRoles.userId, users.id))
+    .where(and(eq(hostDeviceKeys.keyHash, digest(key)), gt(hostDeviceKeys.expiresAt, new Date()), actorAccessCondition(users.id)));
   return row;
 }
 

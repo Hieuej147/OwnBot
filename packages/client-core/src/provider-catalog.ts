@@ -15,7 +15,7 @@ export function managedProviders(providers: readonly ProviderSetting[]) {
   const byId = new Map(providers.map((provider) => [provider.id, provider]));
   return providerOrder.flatMap((id) => {
     const provider = byId.get(id);
-    return provider && provider.status !== "unavailable" ? [provider] : [];
+    return provider && (provider.status !== "unavailable" || provider.gatewaySignIn) ? [provider] : [];
   });
 }
 
@@ -34,6 +34,13 @@ const statusLabels: Record<ProviderSetting["status"], string> = {
 };
 
 export function providerStatus(provider: ProviderSetting) {
+  if (provider.status === "unavailable" && provider.gatewaySignIn) {
+    const { state } = provider.gatewaySignIn;
+    if (state === "ready") return "Gateway connected";
+    if (state === "connecting") return "Connecting to gateway";
+    if (state === "needs_reconnect") return "Gateway reconnect needed";
+    return "Gateway sign-in";
+  }
   if (provider.status === "ready" && provider.signInOptional && !provider.signedIn) return "Free models available";
   return statusLabels[provider.status];
 }

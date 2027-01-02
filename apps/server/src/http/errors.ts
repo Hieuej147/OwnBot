@@ -14,7 +14,7 @@ import { PolicyRuleError } from "../services/policy-rules.ts";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { SecretStoreError, VoiceProviderError, type SecretStoreErrorCode } from "@ownbot/adapters";
-import { ArtifactError, IsolationError, RunIdTakenError, ThreadBusyError } from "@ownbot/db";
+import { ArtifactError, ProviderTransactionBusyError, IsolationError, RunIdTakenError, ThreadBusyError } from "@ownbot/db";
 import { RunInputError } from "@ownbot/runner/agui/run-input.ts";
 import { RunRefusedError, ThreadArchivedError, ThreadBotMismatchError } from "@ownbot/runner/executor/run-executor.ts";
 import { ConnectionError, type ConnectionErrorCode } from "../services/connections.ts";
@@ -185,6 +185,7 @@ export function mapHttpError(error: unknown): MappedHttpError | null {
   if (error instanceof SandboxUnavailableError && (error.reason === "kubernetes_cli_signin_unavailable" || error.reason === "kubernetes_takeover_unavailable")) {
     return json(503, { error: error.reason, message: error.message });
   }
+  if (error instanceof ProviderTransactionBusyError) return json(409, { error: "provider_conflict" });
   if (error instanceof ProviderSettingsError) {
     const status = error.code === "not_found" ? 404 : error.code === "provider_conflict" ? 409 : 503;
     return { kind: "json", status, body: { error: error.code } };

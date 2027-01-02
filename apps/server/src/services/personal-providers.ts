@@ -6,14 +6,14 @@ import {
 } from "@ownbot/contracts";
 import {
   claimProviderAccountWriter, getPersonalGatewaySelection, getOwnerProviderGrant, hasMemberProvider, releaseProviderAccountWriter, consumeProviderLoginNonce, deleteProviderLoginFlow, getProviderAccount, getProviderLoginFlow, insertProviderLoginFlow,
-  lockProviderAccount, personalProviderHome, updateProviderAccount,
+  lockProviderAccount, personalProviderHome, updateProviderAccount, withProviderAccountTransaction,
   type Db, type DbTransaction, type ProviderAccount, type ProviderLoginFlowRecord,
 } from "@ownbot/db";
 import { listPersonalGatewayCatalog, modelGatewayDeployment, modelGatewayEnabled, sendGatewaySignIn } from "@ownbot/runner/executor/model-gateway.ts";
 import { z } from "zod";
 import { ProviderSettingsError } from "./provider-settings.ts";
 
-type Actor = { userId: string; credentialId: string; checkCredential: () => Promise<boolean> };
+type Actor = { userId: string; credentialId: string; checkCredential: (tx?: DbTransaction) => Promise<boolean> };
 const hidden = () => new ProviderSettingsError("not_found");
 const conflict = () => new ProviderSettingsError("provider_conflict");
 const unavailable = () => new ProviderSettingsError("provider_unavailable");
@@ -30,12 +30,9 @@ export interface PersonalProviderExecutor {
   usage(id: ProviderId, home: PersonalProviderHome): Promise<ProviderUsageWindow[]>;
 }
 
-export function createPersonalProviderExecutor(options?: { url: string; token: string; fetch?: typeof fetch }, kubernetesSignIn?: () => never): PersonalProviderExecutor {
+export function createPersonalProviderExecutor(options?: { url: string; token: string; fetch?: typeof fetch }): PersonalProviderExecutor {
   async function request(path: string, command?: PersonalProviderExecutorCommand | PersonalProviderHome) {
-    if (!options) {
-      kubernetesSignIn?.();
-      throw unavailable();
-    }
+    if (!options) throw unavailable();
     const response = await (options.fetch ?? fetch)(new URL(path, options.url), {
       method: command ? "POST" : "GET",
       headers: { authorization: `Bearer ${options.token}`, ...(command ? { "content-type": "application/json" } : {}) },
@@ -73,11 +70,10 @@ export function createPersonalProviderExecutor(options?: { url: string; token: s
   };
 }
 
-export function createPersonalProviders({ db, executor, signingKey, ownerCatalog, kubernetesSignIn, now = Date.now }: {
+export function createPersonalProviders({ db, executor, signingKey, ownerCatalog, now = Date.now }: {
   db: Db;
   executor: ReturnType<typeof createPersonalProviderExecutor>;
   signingKey: string;
-  kubernetesSignIn?: (() => never) | undefined;
   /** The models the owner's account offers through the model gateway. */
   ownerCatalog: (provider: ModelGatewayProvider, mode?: ModelGatewayMode) => Promise<ProviderModels | undefined>;
   now?: () => number;
@@ -98,7 +94,7 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
 
   async function settle(tx: DbTransaction, actor: Actor, account: ProviderAccount, flow: ProviderLoginFlowRecord,
     result: PersonalProviderExecutorResult): Promise<PersonalProviderFlow> {
-    if (flow.expiresAt.getTime() <= now() || !await actor.checkCredential()) result = { state: "failed" };
+    if (flow.expiresAt.getTime() <= now() || !await actor.checkCredential(tx)) result = { state: "failed" };
     if (result.state === "ready") {
       result = await executor.execute(account.provider, { ...envelope(account, flow), action: "confirm" });
     }
@@ -117,7 +113,20 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
     };
   }
 
+  async function gatewayModels(userId: string, provider: ProviderId) {
+    const deployment = modelGatewayDeployment();
+    const personal = PersonalGatewayProviderSchema.safeParse(provider);
+    if (deployment === undefined || !personal.success) return;
+    const selected = await getPersonalGatewaySelection(db, { userId, provider }, deployment);
+    if (!selected) return;
+    if (!selected.ready) throw unavailable();
+    const models = await listPersonalGatewayCatalog({ userId, provider: personal.data, credentialRevision: selected.revision }).catch(() => undefined);
+    if (!models) throw unavailable();
+    return models;
+  }
+
   return {
+    gatewayModels,
     available: () => executor.available().catch((): ProviderId[] => []),
     async status(userId: string, provider: ProviderId) {
       const scope = { userId, provider };
@@ -128,17 +137,8 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
     },
     async models(userId: string, provider: ProviderId, owner = false) {
       const scope = { userId, provider };
-      const deployment = modelGatewayDeployment();
-      const personal = PersonalGatewayProviderSchema.safeParse(provider);
-      if (deployment !== undefined && personal.success) {
-        const selected = await getPersonalGatewaySelection(db, scope, deployment);
-        if (selected) {
-          if (!selected.ready) throw unavailable();
-          const models = await listPersonalGatewayCatalog({ userId, provider: personal.data, credentialRevision: selected.revision }).catch(() => undefined);
-          if (!models) throw unavailable();
-          return models;
-        }
-      }
+      const gateway = await gatewayModels(userId, provider);
+      if (gateway) return gateway;
       if (owner) throw hidden();
       const account = await getProviderAccount(db, scope);
       if (account?.state !== "ready") {
@@ -167,9 +167,8 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
       return { windows };
     },
     async start(actor: Actor, provider: ProviderId) {
-      kubernetesSignIn?.();
-      return db.transaction(async (tx) => {
-        const scope = { userId: actor.userId, provider };
+      const scope = { userId: actor.userId, provider };
+      return withProviderAccountTransaction(db, scope, async (tx) => {
         let account = (await lockProviderAccount(tx, scope, true))!;
         const active = await getProviderLoginFlow(tx, scope);
         if (active && active.expiresAt.getTime() > now()) {
@@ -193,8 +192,8 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
       });
     },
     async flow(actor: Actor, provider: ProviderId, id: string, action: "poll" | "cancel" | PersonalProviderAnswer) {
-      const result = await db.transaction(async (tx) => {
-        const scope = { userId: actor.userId, provider };
+      const scope = { userId: actor.userId, provider };
+      const result = await withProviderAccountTransaction(db, scope, async (tx) => {
         const account = await lockProviderAccount(tx, scope);
         const flow = await getProviderLoginFlow(tx, scope);
         if (!account || !flow || flow.id !== id || flow.credentialId !== actor.credentialId || account.writer !== flow.id ||
@@ -203,7 +202,7 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
           await remove(tx, account, flow.id);
           return undefined;
         }
-        if (!await actor.checkCredential()) throw hidden();
+        if (!await actor.checkCredential(tx)) throw hidden();
         if (action === "cancel") {
           await remove(tx, account, flow.id);
           return { id, expiresAt: flow.expiresAt.getTime(), state: "failed" as const };
@@ -224,8 +223,9 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
       return result;
     },
     async disconnect(userId: string, provider: ProviderId) {
-      await db.transaction(async (tx) => {
-        const account = await lockProviderAccount(tx, { userId, provider });
+      const scope = { userId, provider };
+      await withProviderAccountTransaction(db, scope, async (tx) => {
+        const account = await lockProviderAccount(tx, scope);
         if (!account || account.state === "signed_out") return;
         if (account.state === "connecting" || (account.writerExpiresAt && account.writerExpiresAt.getTime() > now())) throw conflict();
         await remove(tx, account);

@@ -416,6 +416,22 @@ describe("Kubernetes computer operations", () => {
       .rejects.toBeInstanceOf(SandboxUnavailableError);
   });
 
+  it("provisions a Pi gateway computer with a relay home and a read-only runtime", async () => {
+    const kube = fakeKubernetes();
+    const options = settings();
+    options.providers.pi = { claim: "fixture-pi-runtime", entry: "pi", version: "fixture", hosts: ["api.openai.com"] };
+    const provider = new KubernetesSandboxProvider(options, kube.sdk, kube.fetcher);
+    const ref = await provider.provision(request({ profile: "agent", agentProvider: "pi", modelGateway: true, requiredRuntime: "member" }),
+      permit, context());
+    const pod = kube.pods.get(ref.providerRef)!;
+    expect(pod.spec?.containers[0]?.env).toContainEqual({ name: "OWNBOT_AGENT_MODEL_GATEWAY", value: "1" });
+    expect(pod.spec?.volumes).toContainEqual({
+      name: "provider-runtime", persistentVolumeClaim: { claimName: "fixture-pi-runtime", readOnly: true },
+    });
+    const home = pod.spec?.volumes?.find(({ name }) => name === "provider-home");
+    expect(home?.persistentVolumeClaim?.claimName).toMatch(/^ownbot-relay-/);
+  });
+
   it("serializes immutable skill sources and mounts Team files and skills read-only", async () => {
     const kube = fakeKubernetes();
     const options = settings();
@@ -486,16 +502,6 @@ describe("Kubernetes computer operations", () => {
     const restored = await provider.provision({ ...input, generation: 4, fence: 7 }, permit, context());
     expect(kube.pods.get(restored.providerRef)?.spec?.volumes?.[0]?.persistentVolumeClaim?.claimName)
       .toMatch(new RegExp(`^${ref.providerRef}-[a-f0-9-]{36}$`));
-  });
-
-  it("refuses in-app login before contacting the cluster or allocating a home", () => {
-    const kube = fakeKubernetes();
-    expect(() => KubernetesSandboxProvider.requireInAppCliSignIn()).toThrow(expect.objectContaining({
-      name: "SandboxUnavailableError", reason: "kubernetes_cli_signin_unavailable",
-    }));
-    expect(kube.claims.size).toBe(0);
-    expect(kube.core.createNamespacedPod).not.toHaveBeenCalled();
-    expect(kube.exec.exec).not.toHaveBeenCalled();
   });
 });
 

@@ -4,7 +4,7 @@ import { open, rename, rm, writeFile } from "node:fs/promises";
 import { machine, release, type as osType } from "node:os";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
-import { OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, parseNamedAgentKey, piGatewayBackend, supportsSharedProvider, type OwnerGatewayProvider, type ModelGatewayProvider, type ModelGatewayMode, type PersonalGatewayProvider, type PiGatewayBackend } from "@ownbot/contracts";
+import { GatewayApiKeyProviderSchema, OwnerSubscriptionProviderSchema, parseNamedAgentKey, piGatewayBackend, supportsSharedProvider, type OwnerGatewayProvider, type ModelGatewayProvider, type ModelGatewayMode, type PersonalGatewayProvider, type PiGatewayBackend } from "@ownbot/contracts";
 
 import type { createAccountStore } from "./account-store.ts";
 
@@ -126,8 +126,7 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
   async function load(provider: ModelGatewayProvider, mode: ModelGatewayMode): Promise<Credential | undefined> {
     if (mode === "personal_gateway") return;
     const home = homes[provider];
-    const ownerProvider = OwnerGatewayProviderSchema.safeParse(provider);
-    if (!home || (mode === "shared" ? !supportsSharedProvider(provider) : !ownerProvider.success)) return;
+    if (!home || (mode === "shared" && !supportsSharedProvider(provider))) return;
     const subscription = OwnerSubscriptionProviderSchema.safeParse(provider);
     if (mode === "owner_subscription" && !subscription.success) return;
     const path = join(home, mode === "owner_subscription" && subscription.success ? SUBSCRIPTION_FILE[subscription.data] : ".ownbot-api-key");
@@ -144,14 +143,8 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
           const access = named?.name === "OPENAI_API_KEY" ? field(named.value) : undefined;
           return access ? { mode, access, revision, path, fingerprint: digest } : undefined;
         }
-        if (provider === "pi") {
-          const named = parseNamedAgentKey(contents);
-          const piBackend = named && piGatewayBackend(named.name);
-          const access = named && field(named.value);
-          return piBackend && access ? { mode, piBackend, access, revision, path, fingerprint: digest } : undefined;
-        }
-        const access = field(contents.trim());
-        return access ? { mode, access, revision, path, fingerprint: digest } : undefined;
+        const key = apiKeyCredential(provider, contents.trim());
+        return key && { mode, ...key, revision, path, fingerprint: digest };
       }
       // Vibe 3.1.0 browser sign-in on headless Linux writes a long-lived API key.
       if (provider === "mistral") {
@@ -211,14 +204,25 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
 }
 
 type PersonalAccount = { userId: string; provider: PersonalGatewayProvider };
-type PersonalCredential = RelayCredential & { mode: "personal_gateway"; piBackend?: never };
+type PersonalCredential = RelayCredential & { mode: "personal_gateway"; piBackend?: PiGatewayBackend };
+
+export function apiKeyCredential(provider: ModelGatewayProvider, value: string): Pick<Credential, "access" | "piBackend"> | undefined {
+  if (provider === "pi") {
+    const named = parseNamedAgentKey(value);
+    const piBackend = named && piGatewayBackend(named.name);
+    const access = named && field(named.value);
+    return piBackend && access ? { access, piBackend } : undefined;
+  }
+  const access = field(value);
+  return access ? { access } : undefined;
+}
 
 export function personalKimiDeviceId(blob: Buffer) {
   return parseOAuth("kimi", blob.toString("utf8"))?.deviceId;
 }
 
 function parsePersonalOAuth(provider: PersonalGatewayProvider, contents: string) {
-  if (provider === "mistral") return;
+  if (provider !== "claude" && provider !== "codex" && provider !== "kimi") return;
   const oauth = parseOAuth(provider, contents);
   return provider !== "kimi" || oauth?.deviceId ? oauth : undefined;
 }
@@ -226,9 +230,10 @@ function parsePersonalOAuth(provider: PersonalGatewayProvider, contents: string)
 function parsePersonalCredential(provider: PersonalGatewayProvider, blob: Buffer) {
   const contents = blob.toString("utf8");
   const oauth = parsePersonalOAuth(provider, contents);
-  const access = provider === "mistral" || (provider === "claude" && !contents.trimStart().startsWith("{"))
-    ? field(contents.trim()) : undefined;
-  return { oauth, credential: oauth ?? (access ? { access } : undefined) };
+  const key = GatewayApiKeyProviderSchema.safeParse(provider).success ||
+    (provider === "claude" && !contents.trimStart().startsWith("{"))
+    ? apiKeyCredential(provider, contents.trim()) : undefined;
+  return { oauth, credential: oauth ?? key };
 }
 
 export function personalCredentials(store: Pick<NonNullable<ReturnType<typeof createAccountStore>>, "read" | "refresh">, fetchUpstream = fetch) {
@@ -246,7 +251,7 @@ export function personalCredentials(store: Pick<NonNullable<ReturnType<typeof cr
     if (!credential) return;
     if (!oauth || oauth.expiry > Date.now() + REFRESH_SKEW_MS) return { ...credential, mode: "personal_gateway" };
     const { provider } = account;
-    if (provider === "mistral") return;
+    if (provider !== "claude" && provider !== "codex" && provider !== "kimi") return;
     await store.refresh(account, stored.generation, async (blob) => {
       try {
         const current = parsePersonalOAuth(provider, blob.toString("utf8"));

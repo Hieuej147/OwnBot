@@ -282,6 +282,9 @@ export function acpSession(args: readonly string[], options: {
     let sessionId: string;
     let sequence = 0;
     let live = false;
+    // A loaded session needs a replayed baseline before its cumulative cost can be attributed.
+    let sessionCostUsd: number | undefined = start.sessionId ? undefined : 0;
+    let reportedCostUsd: number | undefined;
     // Aborts when the current turn ends, so an unanswered question never outlives its turn.
     let turnQuestionSignal: AbortSignal | undefined;
     let permissionDenied = false;
@@ -335,6 +338,13 @@ export function acpSession(args: readonly string[], options: {
       async sessionUpdate({ sessionId: updatedSessionId, update }) {
         // A loaded session replays its history first: only what the current turn says is shown.
         if (!live && update.sessionUpdate === "config_option_update") setupConfigs.set(updatedSessionId, update.configOptions);
+        if (update.sessionUpdate === "usage_update" && (updatedSessionId === sessionId || updatedSessionId === start.sessionId)) {
+          const cost = update.cost;
+          if (cost?.currency === "USD" && Number.isFinite(cost.amount) && cost.amount >= 0) {
+            if (live) reportedCostUsd = cost.amount;
+            else sessionCostUsd = cost.amount;
+          }
+        }
         if (!live || updatedSessionId !== sessionId) return;
         if (update.sessionUpdate === "usage_update") {
           const sample = contextUsage(update.used, update.size);
@@ -482,6 +492,7 @@ export function acpSession(args: readonly string[], options: {
         mcpFailed = false;
         opening = options.failsWithWarningAnswer ? warningAnswer(emitText) : undefined;
         events.push({ type: "session", sessionId });
+        reportedCostUsd = undefined;
         live = true;
         const turnFinished = new AbortController();
         turnQuestionSignal = AbortSignal.any([signal, turnFinished.signal]);
@@ -495,27 +506,34 @@ export function acpSession(args: readonly string[], options: {
         const cancel = () => { void connection.cancel({ sessionId }).catch(() => {}); answers.denyAll(); };
         signal.addEventListener("abort", cancel, { once: true });
         const prompted = connection.prompt({ sessionId, prompt: [{ type: "text", text: prompt }] }).then(async (response) => {
-          if (response.usage) {
-            const { inputTokens, outputTokens, totalTokens, cachedReadTokens, cachedWriteTokens, thoughtTokens } = response.usage;
-            // ACP agents can include cache in inputTokens or report it separately. Add it only
-            // when the total accounts for it separately, allowing for separate reasoning tokens.
-            const cacheTokens = (cachedReadTokens ?? 0) + (cachedWriteTokens ?? 0);
-            const thought = thoughtTokens ?? 0;
-            const remainder = totalTokens - inputTokens - outputTokens;
-            const separateCache = remainder !== thought && (remainder === cacheTokens || remainder === cacheTokens + thought);
-            events.push({ type: "usage", usage: { model: start.model ?? "acp", inputTokens: inputTokens + (separateCache ? cacheTokens : 0), outputTokens, costUsd: null } });
+          try {
+            if (mcpFailed) throw new Error(PROVIDER_RUN_ERROR_MESSAGES.mcpLoad);
+            signal.throwIfAborted();
+            opening?.finish();
+            opening = undefined;
+            // Some agents end the turn as cancelled after receiving a permission denial.
+            const cancelledAfterDenial = permissionDenied && !signal.aborted && !start.signal.aborted;
+            if (response.stopReason === "refusal" || (response.stopReason === "cancelled" && !cancelledAfterDenial)) {
+              throw new Error(`ACP turn ${response.stopReason}`);
+            }
+            // Some agents publish their final usage after replying to session/prompt.
+            await delay(options.lateContextUsage ? 100 : 0, undefined, { signal });
+          } finally {
+            const costUsd = reportedCostUsd !== undefined && sessionCostUsd !== undefined && reportedCostUsd >= sessionCostUsd
+              ? reportedCostUsd - sessionCostUsd : null;
+            if (response.usage) {
+              const { inputTokens, outputTokens, totalTokens, cachedReadTokens, cachedWriteTokens, thoughtTokens } = response.usage;
+              // ACP agents can include cache in inputTokens or report it separately. Add it only
+              // when the total accounts for it separately, allowing for separate reasoning tokens.
+              const cacheTokens = (cachedReadTokens ?? 0) + (cachedWriteTokens ?? 0);
+              const thought = thoughtTokens ?? 0;
+              const remainder = totalTokens - inputTokens - outputTokens;
+              const separateCache = remainder !== thought && (remainder === cacheTokens || remainder === cacheTokens + thought);
+              events.push({ type: "usage", usage: { model: start.model ?? "acp", inputTokens: inputTokens + (separateCache ? cacheTokens : 0), outputTokens, costUsd } });
+            } else if (costUsd !== null) {
+              events.push({ type: "usage", usage: { model: start.model ?? "acp", inputTokens: null, outputTokens: null, costUsd } });
+            }
           }
-          if (mcpFailed) throw new Error(PROVIDER_RUN_ERROR_MESSAGES.mcpLoad);
-          signal.throwIfAborted();
-          opening?.finish();
-          opening = undefined;
-          // Some agents end the turn as cancelled after receiving a permission denial.
-          const cancelledAfterDenial = permissionDenied && !signal.aborted && !start.signal.aborted;
-          if (response.stopReason === "refusal" || (response.stopReason === "cancelled" && !cancelledAfterDenial)) {
-            throw new Error(`ACP turn ${response.stopReason}`);
-          }
-          // Some agents publish their final occupancy after replying to session/prompt.
-          await delay(options.lateContextUsage ? 100 : 0, undefined, { signal });
           events.push({ type: "done" });
           events.close();
         }).catch((error: unknown) => events.fail(
@@ -532,6 +550,7 @@ export function acpSession(args: readonly string[], options: {
           turnFinished.abort();
           turnQuestionSignal = undefined;
           await prompted;
+          sessionCostUsd = reportedCostUsd;
         }
       },
       async answerPermission(requestId, allowed) {

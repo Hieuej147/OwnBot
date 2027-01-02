@@ -1,4 +1,4 @@
-import { ModelGatewayModeSchema, ModelGatewayProviderSchema, PiGatewayBackendSchema } from "./providers.ts";
+import { GatewayModelIdSchema, ModelGatewayModeSchema, ModelGatewayProviderSchema, PiGatewayBackendSchema } from "./providers.ts";
 import { PersonalProviderHomeSchema } from "./personal-providers.ts";
 import { z } from "zod";
 import { VisualMediaKindSchema, VISUAL_MEDIA_LIMITS, visualMediaUrl } from "./visual-media.ts";
@@ -233,6 +233,8 @@ export const AgentStdioRequestSchema = z.object({
   relay: z.boolean().optional(),
   modelGateway: ModelGatewayModeSchema.optional(),
   piBackend: PiGatewayBackendSchema.optional(),
+  /** The run's catalog model, for a gateway CLI whose config names one model (Kimi, Vibe, Copilot). */
+  gatewayModel: GatewayModelIdSchema.optional(),
 }).strict();
 export const AgentStdioInputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("stdin"), data: AgentStdioData }).strict(),

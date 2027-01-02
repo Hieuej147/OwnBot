@@ -5,6 +5,22 @@ export const ProviderIdSchema = z.enum([
   "copilot", "mistral", "hermes", "grok", "acp", "pi", "inception", "deepseek", "openrouter", "muse",
 ]);
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
+
+/** Whether the adapter can report USD cost. ACP reporting depends on the agent. */
+export function providerReportsCost(provider: ProviderId): boolean {
+  switch (provider) {
+    // Claude Code reports total_cost_usd. These Pi profiles all read usage.cost.total.
+    case "claude": case "pi": case "inception": case "deepseek": case "openrouter":
+    // The ACP adapters accept optional USD cost in session usage updates.
+    case "acp": case "opencode": case "antigravity": case "cursor": case "cline":
+    case "kimi": case "devin": case "copilot": case "mistral": case "hermes": case "grok":
+      return true;
+    default:
+      return false;
+  }
+}
+
+export const CLAUDE_SUBSCRIPTION_COST_NOTE = "Claude subscription cost is an estimate based on API prices.";
 export const ProviderNativeToolModeSchema = z.enum(["ownbot_only", "native_on"]);
 export type ProviderNativeToolMode = z.infer<typeof ProviderNativeToolModeSchema>;
 
@@ -116,7 +132,8 @@ export const OwnerProviderModeSchema = z.enum(["owner_subscription", "owner_api_
 export type OwnerProviderMode = z.infer<typeof OwnerProviderModeSchema>;
 export const ModelGatewayProviderSchema = z.enum([...OwnerGatewayProviderSchema.options, "opencode", "pi", "inception", "deepseek", "openrouter"]);
 export type ModelGatewayProvider = z.infer<typeof ModelGatewayProviderSchema>;
-export const PersonalGatewayProviderSchema = z.enum(["claude", "codex", "kimi", "mistral"]);
+export const GatewayApiKeyProviderSchema = ModelGatewayProviderSchema.exclude(["claude", "codex", "kimi"]);
+export const PersonalGatewayProviderSchema = ModelGatewayProviderSchema;
 export type PersonalGatewayProvider = z.infer<typeof PersonalGatewayProviderSchema>;
 export const ModelGatewayDeploymentSchema = z.string().regex(/^[a-z0-9-]{1,24}$/);
 export const GatewayAccountRevisionSchema = z.number().int().min(1).max(2_147_483_647);
@@ -171,6 +188,10 @@ export const CODEX_GATEWAY_ACCOUNT_ID = "00000000-0000-4000-8000-000000000001";
 export const KIMI_GATEWAY_MODEL = "kimi-for-coding";
 export const MISTRAL_GATEWAY_MODEL = "mistral-medium-3.5";
 export const COPILOT_GATEWAY_MODEL = "gpt-5.4-mini";
+/** The gateway CLIs whose computer config is written for the run's model, not for one fixed model. */
+export const GatewayModelLaunchProviderSchema = z.enum(["kimi", "mistral", "copilot"]);
+/** A catalog model id a gateway CLI's config can carry: no quotes, spaces or line breaks. */
+export const GatewayModelIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@\/-]{0,199}$/);
 export const ANTIGRAVITY_ACP_DATA_DIR = "antigravity-acp";
 export const OWNER_PROVIDER_TERMS_VERSION = 1;
 export function ownerProviderTerms(provider: OwnerGatewayProvider): string {
@@ -182,9 +203,17 @@ export function ownerProviderTerms(provider: OwnerGatewayProvider): string {
   if (provider === "antigravity") return acknowledgment + " I accept the Gemini API terms and charges for Antigravity.";
   return acknowledgment;
 }
+export const DAILY_TOKEN_LIMIT_MAX = 2_147_483_647;
+export const DAILY_COST_LIMIT_USD_MIN = 0.01;
+export const DAILY_COST_LIMIT_USD_MAX = 10_000;
+const UsageQuota = {
+  dailyTokenLimit: z.number().int().min(1).max(DAILY_TOKEN_LIMIT_MAX).nullable().optional(),
+  dailyCostLimitUsd: z.number().min(DAILY_COST_LIMIT_USD_MIN).max(DAILY_COST_LIMIT_USD_MAX).nullable().optional(),
+};
 const ProviderQuota = {
   dailyRunLimit: z.number().int().min(1).max(10_000).nullable(),
   concurrentRunLimit: z.number().int().min(1).max(100).nullable(),
+  ...UsageQuota,
 };
 const OwnerGrantModelSchema = z.string().trim().min(1).max(200).nullable();
 export const OwnerProviderGrantBodySchema = z.object({
@@ -193,11 +222,14 @@ export const OwnerProviderGrantBodySchema = z.object({
   model: OwnerGrantModelSchema.optional(),
   dailyRunLimit: ProviderQuota.dailyRunLimit.optional(),
   concurrentRunLimit: ProviderQuota.concurrentRunLimit.optional(),
+  ...UsageQuota,
 }).strict();
 export type OwnerProviderGrantBody = z.infer<typeof OwnerProviderGrantBodySchema>;
 const ProviderUsage = {
   dailyRuns: z.number().int().nonnegative(),
   activeRuns: z.number().int().nonnegative(),
+  dailyTokens: z.number().int().nonnegative().optional(),
+  dailyCostUsd: z.number().nonnegative().nullable().optional(),
   resetsAt: z.string().datetime(),
 };
 export const SharedProviderQuotaSchema = z.object(ProviderQuota).strict();
@@ -217,6 +249,9 @@ export const OwnerProviderUsageSchema = z.object({
   ...ProviderUsage,
 }).strict();
 export type OwnerProviderUsage = z.infer<typeof OwnerProviderUsageSchema>;
+
+export const ProviderUsageQuotaReachedSchema = z.enum(["dailyTokenLimit", "dailyCostLimitUsd"]);
+export type ProviderUsageQuotaReached = z.infer<typeof ProviderUsageQuotaReachedSchema>;
 
 export const WorkspaceProviderAccessSchema = z.enum(["host", "shared", "own_sign_in", "owner_subscription", "owner_api_key", "unavailable"]);
 export type WorkspaceProviderAccess = z.infer<typeof WorkspaceProviderAccessSchema>;

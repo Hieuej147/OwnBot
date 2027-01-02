@@ -123,6 +123,43 @@ test.each(["owner_subscription", "owner_api_key", "personal_gateway"] as const)(
   }]);
 });
 
+test("the run's catalog model is the one the Kimi, Vibe and Copilot configs name", async () => {
+  const home = await mkdtemp(join(tmpdir(), "ownbot-model-choice-test-"));
+  try {
+    const kimi = await providerGatewayLaunch("kimi", "owner_subscription", home, relay, { model: "kimi-k2.7-code" });
+    const config = await readFile(join(kimi.env.KIMI_SHARE_DIR!, "config.toml"), "utf8");
+    // The quoted key keeps a dotted id one table; a bare [models.kimi-k2.7-code] would nest tables.
+    expect(config).toContain('default_model = "kimi-k2.7-code"');
+    expect(config).toContain('[models."kimi-k2.7-code"]\nprovider = "ownbot"\nmodel = "kimi-k2.7-code"');
+
+    const vibe = await providerGatewayLaunch("mistral", "owner_api_key", home, relay, { model: "devstral-latest" });
+    expect(vibe.env.VIBE_ACTIVE_MODEL).toBe("devstral-latest");
+    expect(JSON.parse(vibe.env.VIBE_MODELS!)).toEqual([{ name: "devstral-latest", provider: "mistral", alias: "devstral-latest" }]);
+    // Vibe's built-in alias already has its model (mistral-vibe-cli-latest), so nothing replaces it.
+    const builtIn = await providerGatewayLaunch("mistral", "owner_api_key", home, relay, { model: "mistral-medium-3.5" });
+    expect(builtIn.env.VIBE_ACTIVE_MODEL).toBe("mistral-medium-3.5");
+    expect(builtIn.env).not.toHaveProperty("VIBE_MODELS");
+
+    const copilot = await providerGatewayLaunch("copilot", "owner_api_key", home, relay, { model: "o4-mini" });
+    expect(copilot.env.COPILOT_MODEL).toBe("o4-mini");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("without a run model the Kimi and Vibe configs keep their default model", async () => {
+  const home = await mkdtemp(join(tmpdir(), "ownbot-model-default-test-"));
+  try {
+    const kimi = await providerGatewayLaunch("kimi", "owner_subscription", home, relay);
+    expect(await readFile(join(kimi.env.KIMI_SHARE_DIR!, "config.toml"), "utf8")).toContain('[models."kimi-for-coding"]');
+    const vibe = await providerGatewayLaunch("mistral", "owner_api_key", home, relay);
+    expect(vibe.env.VIBE_ACTIVE_MODEL).toBe("mistral-medium-3.5");
+    expect(vibe.env).not.toHaveProperty("VIBE_MODELS");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test.each(["claude", "codex", "opencode"] as const)("shared %s receives a loopback endpoint and placeholder", async (provider) => {
   const settings = JSON.stringify({ permissions: [{ action: "shell", resource: "*", effect: "ask" }] });
   const launch = await providerGatewayLaunch(provider, "shared", "/unused-fixture-home", relay, { opencode: settings });
@@ -184,3 +221,28 @@ test("the CLI receives the plan usage headers of a model reply so it can report 
     relay.close();
   }
 });
+
+for (const mode of ["personal_gateway", "owner_api_key"] as const) {
+  test.each(["pi", "deepseek", "openrouter", "inception", "opencode", "copilot", "antigravity"] as const)(
+    `%s uses the Team key relay configuration in ${mode} mode`, async (profile) => {
+      const home = await mkdtemp(join(tmpdir(), "ownbot-key-relay-test-"));
+      const config = { piBackend: profile === "pi" ? "anthropic" as const : undefined };
+      try {
+        const shared = await providerGatewayLaunch(profile, "shared", home, relay, config);
+        try {
+          const launch = await providerGatewayLaunch(profile, mode, home, relay, config);
+          try {
+            expect(launch.args).toEqual(shared.args);
+            const { PI_CODING_AGENT_DIR: directory, ...env } = launch.env;
+            const { PI_CODING_AGENT_DIR: sharedDirectory, ...sharedEnv } = shared.env;
+            expect(env).toEqual(sharedEnv);
+            if (directory && sharedDirectory) {
+              expect(await readFile(join(directory, "models.json"), "utf8"))
+                .toBe(await readFile(join(sharedDirectory, "models.json"), "utf8"));
+            }
+          } finally { await launch.cleanup?.(); }
+        } finally { await shared.cleanup?.(); }
+      } finally { await rm(home, { recursive: true, force: true }); }
+    },
+  );
+}

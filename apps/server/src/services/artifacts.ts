@@ -87,8 +87,10 @@ function summaryOf(row: ArtifactRow) {
 }
 
 export function createArtifactService(db: Db, store?: ArtifactStore, operatorMaxBytes = 0, memberMaxBytes = operatorMaxBytes) {
-  const actorLimit = async (userId: string) => (await getHostOwnerId(db)) === userId
-    ? operatorMaxBytes : Math.min(operatorMaxBytes, memberMaxBytes);
+  async function actorLimit(userId: string, knownOwner?: string | null) {
+    const hostOwnerId = knownOwner === undefined ? await getHostOwnerId(db) : knownOwner;
+    return hostOwnerId === userId ? operatorMaxBytes : Math.min(operatorMaxBytes, memberMaxBytes);
+  }
   const uploads = new Map<string, number>();
   const operations = new Map<string, Promise<void>>();
 
@@ -113,15 +115,15 @@ export function createArtifactService(db: Db, store?: ArtifactStore, operatorMax
   }
 
   return {
-    async uploadConfig(userId: string, legacy = false) {
-      const maxBytes = store ? await actorLimit(userId) : 0;
+    async uploadConfig(userId: string, legacy = false, knownOwner?: string | null) {
+      const maxBytes = store ? await actorLimit(userId, knownOwner) : 0;
       return ChatUploadConfigSchema.parse({ maxBytes: legacy ? Math.min(maxBytes, DEFAULT_MEMBER_FILE_MAX_BYTES) : maxBytes });
     },
     async upload(userId: string, botId: string, uploadId: string, request: {
       encodedName?: string; contentLength?: string; body: ReadableStream<Uint8Array> | null; signal: AbortSignal;
-    }) {
+    }, knownOwner?: string | null) {
       await uploadBot(userId, botId);
-      const maxBytes = await actorLimit(userId);
+      const maxBytes = await actorLimit(userId, knownOwner);
       if (!store || maxBytes <= 0) throw new ArtifactError("storage_unavailable");
       let decoded: string;
       try { decoded = decodeURIComponent(request.encodedName ?? ""); } catch { throw new ArtifactError("invalid_name"); }

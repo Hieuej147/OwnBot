@@ -15,7 +15,7 @@ vi.mock("../shared/bot-avatar", () => ({ BotAvatar: "BotAvatar" }));
 vi.mock("../chat/tool-line", () => ({ ShimmerText: "ShimmerText" }));
 vi.mock("../chat/plan-card", () => ({ PlanCard: "PlanCard" }));
 vi.mock("../content/markdown", () => ({ BotMarkdown: "BotMarkdown" }));
-vi.mock("../content/primitives", () => ({ copyText: vi.fn() }));
+vi.mock("../content/select-text", () => ({ TextActions: "TextActions" }));
 
 const target = { id: "task", recipientBotId: "writer", executionThreadId: "thread", runId: "run" };
 const bot = { id: "writer", name: "Writer", color: "#2563eb", avatar: null };

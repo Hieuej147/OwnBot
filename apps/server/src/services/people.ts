@@ -1,6 +1,7 @@
 import { type AuthEventsResponse, type ModelGatewayProvider, type SharedProviderQuota, type PeopleResponse, type UserRole, type OwnerGatewayProvider, type OwnerProviderGrantBody, mayManageHostRole, AuthEventsResponseSchema, PeopleResponseSchema, MemberWebVisitsSchema, type MemberWebVisit } from "@ownbot/contracts";
 import { type Db, changePersonRole, changeOwnerProviderGrant, listOwnerProviderUsage, changeSharedProviderQuota, listSharedProviderUsage, getAllMembersWebAccess, changeMemberWebAccess, getMemberWebAccess, getUserRole, listAuthEvents, listPeople, restoreUserAccess, revokeUserAccess } from "@ownbot/db";
 import { SandboxEgressError } from "./sandbox-egress.ts";
+import type { Actor } from "../auth/app-auth.ts";
 import { AuthRequestError } from "../auth/errors.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { disconnectRevokedComputers } from "./computer-revocation.ts";
@@ -21,17 +22,17 @@ export class PeopleError extends Error {
 }
 
 export interface PeopleService {
-  list(actorId: string, teamQuotas?: boolean): Promise<PeopleResponse>;
-  allMembersWebAccess(actorId: string): Promise<boolean>;
-  memberWebAccess(actorId: string, personId: string): Promise<boolean>;
+  list(actor: Actor, teamQuotas?: boolean): Promise<PeopleResponse>;
+  allMembersWebAccess(actor: Actor): Promise<boolean>;
+  memberWebAccess(actor: Actor, personId: string): Promise<boolean>;
   setMemberWebAccess(actorId: string, allowed: boolean, personId?: string): Promise<void>;
-  memberWebVisits(actorId: string, personId: string): Promise<MemberWebVisit[]>;
-  ownerProvider(actorId: string, personId: string, provider: OwnerGatewayProvider, grant?: OwnerProviderGrantBody): Promise<void>;
-  sharedProviderQuota(actorId: string, personId: string, provider: ModelGatewayProvider, quota: SharedProviderQuota): Promise<void>;
-  setRole(actorId: string, personId: string, role: Exclude<UserRole, "owner">): Promise<void>;
-  revoke(actorId: string, personId: string): Promise<void>;
-  leave(actorId: string): Promise<void>;
-  restore(actorId: string, personId: string): Promise<void>;
+  memberWebVisits(actor: Actor, personId: string): Promise<MemberWebVisit[]>;
+  ownerProvider(actor: Actor, personId: string, provider: OwnerGatewayProvider, grant?: OwnerProviderGrantBody): Promise<void>;
+  sharedProviderQuota(actor: Actor, personId: string, provider: ModelGatewayProvider, quota: SharedProviderQuota): Promise<void>;
+  setRole(actor: Actor, personId: string, role: Exclude<UserRole, "owner">): Promise<void>;
+  revoke(actor: Actor, personId: string): Promise<void>;
+  leave(actor: Actor): Promise<void>;
+  restore(actor: Actor, personId: string): Promise<void>;
   activity(limit: number): Promise<AuthEventsResponse>;
 }
 
@@ -45,27 +46,27 @@ export function createPeopleService(deps: {
   sandbox?: Pick<SandboxLifecycle, "removeNow">;
   supervisor?: { url: string; token: string };
 }): PeopleService {
-  async function requireOwner(actorId: string) {
-    if (await getUserRole(deps.db, actorId) !== "owner") throw new AuthRequestError("forbidden");
+  function requireOwner(actor: Actor) {
+    if (actor.role !== "owner") throw new AuthRequestError("forbidden");
   }
 
-  async function requireMember(personId: string) {
-    const role = await getUserRole(deps.db, personId);
+  async function requireMember(actor: Actor, personId: string) {
+    const role = personId === actor.id ? actor.role : await getUserRole(deps.db, personId);
     if (!role || role === "owner") throw new PeopleError("not_found");
   }
 
-  async function changeable(actorId: string, personId: string): Promise<void> {
-    const [actor, target] = await Promise.all([getUserRole(deps.db, actorId), getUserRole(deps.db, personId)]);
+  async function changeable(actor: Actor, personId: string): Promise<void> {
+    if (personId === actor.id) throw new PeopleError("self");
+    const target = await getUserRole(deps.db, personId);
     if (!target) throw new PeopleError("not_found");
-    if (personId === actorId) throw new PeopleError("self");
-    if (!actor || !mayManageHostRole(actor, target)) {
+    if (!mayManageHostRole(actor.role, target)) {
       throw new AuthRequestError("forbidden");
     }
   }
 
   return {
-    async list(actorId, teamQuotas = false) {
-      const showProviderGrants = modelGatewayEnabled() && await getUserRole(deps.db, actorId) === "owner";
+    async list(actor, teamQuotas = false) {
+      const showProviderGrants = modelGatewayEnabled() && actor.role === "owner";
       const people = await listPeople(deps.db);
       return PeopleResponseSchema.parse({
         people: await Promise.all(people.map(async (person) => ({
@@ -74,21 +75,21 @@ export function createPeopleService(deps: {
           lastSignedInAt: person.lastSignedInAt?.toISOString() ?? null,
           createdAt: person.createdAt.toISOString(),
           ...(showProviderGrants && person.role && person.role !== "owner" ? {
-            ownerProviders: await listOwnerProviderUsage(deps.db, person.id),
-            ...(teamQuotas ? { sharedProviders: await listSharedProviderUsage(deps.db, person.id, true) } : {}),
+            ownerProviders: await listOwnerProviderUsage(deps.db, person.id, actor.id),
+            ...(teamQuotas ? { sharedProviders: await listSharedProviderUsage(deps.db, person.id, true, actor.id) } : {}),
           } : {}),
         }))),
       });
     },
 
-    async allMembersWebAccess(actorId) {
-      await requireOwner(actorId);
+    async allMembersWebAccess(actor) {
+      requireOwner(actor);
       return getAllMembersWebAccess(deps.db);
     },
 
-    async memberWebAccess(actorId, personId) {
-      await requireOwner(actorId);
-      await requireMember(personId);
+    async memberWebAccess(actor, personId) {
+      requireOwner(actor);
+      await requireMember(actor, personId);
       return getMemberWebAccess(deps.db, personId);
     },
 
@@ -112,9 +113,9 @@ export function createPeopleService(deps: {
       if (failed) throw new SandboxEgressError("sandbox_stop_failed");
     },
 
-    async memberWebVisits(actorId, personId) {
-      await requireOwner(actorId);
-      await requireMember(personId);
+    async memberWebVisits(actor, personId) {
+      requireOwner(actor);
+      await requireMember(actor, personId);
       if (!deps.supervisor) return [];
       try {
         const response = await fetch(new URL("/computers/member-web-visits/" + personId, deps.supervisor.url), {
@@ -130,44 +131,43 @@ export function createPeopleService(deps: {
       throw new SandboxEgressError("web_visits_unavailable");
     },
 
-    async ownerProvider(actorId, personId, provider, grant) {
-      if (await getUserRole(deps.db, actorId) !== "owner") throw new AuthRequestError("forbidden");
+    async ownerProvider(actor, personId, provider, grant) {
+      requireOwner(actor);
       if (!modelGatewayEnabled()) throw new PeopleError("not_found");
-      const result = await changeOwnerProviderGrant(deps.db, actorId, personId, provider, grant);
+      const result = await changeOwnerProviderGrant(deps.db, actor.id, personId, provider, grant);
       if (result === "forbidden") throw new AuthRequestError("forbidden");
       if (result === "not_found") throw new PeopleError("not_found");
     },
 
-    async sharedProviderQuota(actorId, personId, provider, quota) {
-      await requireOwner(actorId);
+    async sharedProviderQuota(actor, personId, provider, quota) {
+      requireOwner(actor);
       if (!modelGatewayEnabled()) throw new PeopleError("not_found");
-      const result = await changeSharedProviderQuota(deps.db, actorId, personId, provider, quota);
+      const result = await changeSharedProviderQuota(deps.db, actor.id, personId, provider, quota);
       if (result === "forbidden") throw new AuthRequestError("forbidden");
       if (result === "not_found") throw new PeopleError("not_found");
     },
 
-    async setRole(actorId, personId, role) {
-      await changeable(actorId, personId);
-      if (!(await changePersonRole(deps.db, { actorId, personId, role }))) throw new PeopleError("not_found");
+    async setRole(actor, personId, role) {
+      await changeable(actor, personId);
+      if (!(await changePersonRole(deps.db, { actorId: actor.id, personId, role }))) throw new PeopleError("not_found");
     },
 
-    async revoke(actorId, personId) {
-      await changeable(actorId, personId);
-      if (!(await revokeUserAccess(deps.db, { userId: personId, revokedBy: actorId }))) throw new PeopleError("not_found");
-      logEvent({ event: "auth.access_revoked", userId: personId, revokedBy: actorId });
+    async revoke(actor, personId) {
+      await changeable(actor, personId);
+      if (!(await revokeUserAccess(deps.db, { userId: personId, revokedBy: actor.id }))) throw new PeopleError("not_found");
+      logEvent({ event: "auth.access_revoked", userId: personId, revokedBy: actor.id });
       await disconnectRevokedComputers(deps.db, deps.sandbox, { userId: personId });
     },
 
-    async leave(actorId) {
-      const role = await getUserRole(deps.db, actorId);
-      if (!role || role === "owner") throw new AuthRequestError("forbidden");
-      if (!await revokeUserAccess(deps.db, { userId: actorId, revokedBy: actorId })) throw new PeopleError("not_found");
-      await disconnectRevokedComputers(deps.db, deps.sandbox, { userId: actorId });
+    async leave(actor) {
+      if (actor.role === "owner") throw new AuthRequestError("forbidden");
+      if (!await revokeUserAccess(deps.db, { userId: actor.id, revokedBy: actor.id })) throw new PeopleError("not_found");
+      await disconnectRevokedComputers(deps.db, deps.sandbox, { userId: actor.id });
     },
 
-    async restore(actorId, personId) {
-      await changeable(actorId, personId);
-      if (!(await restoreUserAccess(deps.db, { userId: personId, restoredBy: actorId }))) throw new PeopleError("not_found");
+    async restore(actor, personId) {
+      await changeable(actor, personId);
+      if (!(await restoreUserAccess(deps.db, { userId: personId, restoredBy: actor.id }))) throw new PeopleError("not_found");
     },
 
     async activity(limit) {
