@@ -5,6 +5,7 @@ export * from "./background-jobs.ts";
 export * from "./messaging.ts";
 export * from "./sandbox.ts";
 export * from "./provider-session.ts";
+export * from "./provider-login.ts";
 export * from "./semantic-memory.ts";
 
 export * from "./artifacts.ts";

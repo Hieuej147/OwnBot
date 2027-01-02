@@ -29,7 +29,7 @@ import { createMessagingService } from "./services/messaging.ts";
 import { messagingIngressRoutes, messagingRoutes } from "./routes/messaging.ts";
 import { Hono } from "hono";
 import type { ArtifactStore, MessagingSurface, SecretStore } from "@ownbot/adapter-kit";
-import { type ComposioSettings, type McpSettings, type MemoryEmbedder, KubernetesSandboxProvider, PROVIDER_SESSIONS, createMessagingSurface, createComposioClient, createMemoryEmbedder, createSecretStore, parseAllowedOrigins } from "@ownbot/adapters";
+import { type ComposioSettings, type McpSettings, type MemoryEmbedder, PROVIDER_SESSIONS, createKubernetesProviderSignIn, createMessagingSurface, createComposioClient, createMemoryEmbedder, createSecretStore, parseAllowedOrigins } from "@ownbot/adapters";
 import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
 import { createTeachSessionRepo, getBotForUser, insertUsageRecord, type Db } from "@ownbot/db";
 import { createHostOwnerCheck } from "@ownbot/runner/executor/host-owner.ts";
@@ -264,20 +264,20 @@ export function createApp(deps: AppDeps): Hono {
   const cliOwner = createHostOwnerCheck(deps.db, auth.mode === "single_user"
     ? { singleUser: true, ownerEmail: undefined }
     : { singleUser: false, ownerEmail: auth.settings.initialAdminEmails[0] });
-  // Only the in-computer home flows require the Docker writer.
-  const requireHomeSignIn = env.sandbox.provider === "kubernetes" ? KubernetesSandboxProvider.requireInAppCliSignIn : undefined;
+  // On Kubernetes the API runs in-app CLI sign-in itself, behind the supervisor's provider routes.
+  const kubernetesSignIn = env.sandbox.provider === "kubernetes" ? createKubernetesProviderSignIn(env.sandbox.kubernetes!) : undefined;
+  const supervisor = kubernetesSignIn ? { url: "http://kubernetes-sign-in.invalid", token: "" }
+    : env.sandbox.provider === "docker" ? { url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken! } : undefined;
   // Shared by every API replica; each use adds its own domain label before signing.
   const providerSigningKey = secretsKey ?? env.sandbox.supervisorToken ?? crypto.randomUUID();
-  const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
-    url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
+  const providerSettings = createProviderSettings(supervisor ? {
+    ...supervisor, ...(kubernetesSignIn ? { fetch: kubernetesSignIn.owner } : {}),
     account: { db: deps.db, ownerId: async () => (await getHostOwnerId(deps.db)) ?? (auth.mode === "single_user" ? DEV_USER_ID : undefined) },
-  } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit), requireHomeSignIn);
+  } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit));
   const personalProviders = createPersonalProviders({
     db: deps.db, signingKey: providerSigningKey,
-    executor: deps.personalProviderExecutor ?? createPersonalProviderExecutor(env.sandbox.provider === "docker" ? {
-      url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
-    } : undefined, requireHomeSignIn),
-    kubernetesSignIn: requireHomeSignIn,
+    executor: deps.personalProviderExecutor ?? createPersonalProviderExecutor(supervisor
+      ? { ...supervisor, ...(kubernetesSignIn ? { fetch: kubernetesSignIn.personal } : {}) } : undefined),
     ownerCatalog: deps.ownerProviderCatalog ?? ((provider, mode) =>
       provider === "claude" && mode !== "shared" ? providerSettings.models(provider) : listModelGatewayCatalog(provider, mode)),
   });
@@ -310,7 +310,7 @@ export function createApp(deps: AppDeps): Hono {
         : undefined;
       return { id, name: PROVIDER_NAMES[id], access, ...(personal ? { personal } : {}),
         ...(signIn ? { gatewaySignIn: signIn } : {}),
-        ...(requireHomeSignIn && !signIn ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
+        ...(kubernetesSignIn && !signIn && !kubernetesSignIn.supports(id) ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
         ...(ownerUsage ? { ownerUsage } : {}), ...(teamUsage ? { sharedUsage: teamUsage } : {}) };
     }));
     return c.json(WorkspaceProvidersSchema.parse({ providers }));
