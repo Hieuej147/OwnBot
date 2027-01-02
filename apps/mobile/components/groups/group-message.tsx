@@ -41,7 +41,7 @@ export const GroupMessage = memo(function GroupMessage({ message, replied, bots,
         className="overflow-hidden rounded-3xl rounded-br-lg border border-border bg-card px-4 py-2.5 text-base text-foreground">
         {mentionParts(message.text).map((part, index) => part.kind === "text" ? part.text : <Text key={index} className="font-semibold">@{part.name}</Text>)}
       </Text> : <Pressable accessible={false} onLongPress={options}>
-        <BotMarkdown text={plainMentionText(message.text)} copyMessage={options} menuLabel="Message options" />
+        <BotMarkdown text={plainMentionText(message.text)} />
       </Pressable>}
       {!!message.attachments?.length && <Attachments files={message.attachments} />}
       {message.tasks.length > 0 && <View className="flex-row flex-wrap gap-1.5">

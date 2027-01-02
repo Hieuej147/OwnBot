@@ -5,7 +5,7 @@ import { Text } from "../shared/text";
 import { PlanCard } from "../chat/plan-card";
 import { RunElapsed } from "../chat/run-status-line";
 import { BotMarkdown } from "../content/markdown";
-import { copyText } from "../content/primitives";
+import { TextActions } from "../content/select-text";
 import { BotAvatar } from "../shared/bot-avatar";
 
 export type GroupBot = Pick<BotRecord, "id" | "name" | "avatar" | "color">;
@@ -24,7 +24,7 @@ export function LiveReply({ reply, bot, name }: { reply: GroupLiveReply; bot: Gr
         {!draft.finished && <RunElapsed startedAt={startedAt} withLabel />}
       </View>
       {!draft.finished && draft.plan ? <PlanCard plan={draft.plan} /> : null}
-      {!draft.finished && draft.text ? <BotMarkdown text={draft.text} copyMessage={() => copyText(draft.text)} streaming /> : null}
+      {!draft.finished && draft.text ? <TextActions text={draft.text}><BotMarkdown text={draft.text} streaming /></TextActions> : null}
     </View>
   </View>;
 }

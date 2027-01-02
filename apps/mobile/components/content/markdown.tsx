@@ -20,22 +20,25 @@ const renderers: MarkdownRenderers = {
   image: ({ altText }) => <ImageAlt altText={altText} />,
 };
 
+/**
+ * Bot Markdown in a scrolling transcript. It is not selectable: a selection focuses the native text view,
+ * and Android scrolls the list to the top of a long one. Callers offer Copy and Select text on a long press.
+ */
 export const BotMarkdown = memo(function BotMarkdown({
-  text, copyMessage, menuLabel = "Copy message", animate = false, streaming = false,
+  text, animate = false, streaming = false,
 }: {
-  text: string; copyMessage: () => void; menuLabel?: string; animate?: boolean; streaming?: boolean;
+  text: string; animate?: boolean; streaming?: boolean;
 }) {
   const theme = useTheme();
   const style = useMemo(() => markdownStyle(theme), [theme]);
-  const menu = useMemo(() => [{ text: menuLabel, onPress: copyMessage }], [copyMessage, menuLabel]);
   const id = useId();
   const [sorts, setSorts] = useState<ReadonlyMap<number, TableSort>>(new Map());
   const tables = useMemo(() => streaming ? undefined : mobileMarkdownTables(text, `ownbot-sort-${id}`, sorts),
     [text, streaming, id, sorts]);
   return <EnrichedMarkdownText markdown={tables?.markdown ?? text} flavor="github" markdownStyle={style} md4cFlags={flags}
-    selectable allowFontScaling spoilerOverlay="solid" enableTaskListItemToggle={false} enableLinkPreview={false}
+    selectable={false} allowFontScaling spoilerOverlay="solid" enableTaskListItemToggle={false} enableLinkPreview={false}
     streamingAnimation={animate} streamingConfig={streamingConfig}
-    contextMenuItems={menu} resolveImageSource={resolveImageSource} renderers={renderers}
+    resolveImageSource={resolveImageSource} renderers={renderers}
     onLinkPress={({ url }) => {
       const target = tables?.targets.get(url);
       if (!target) {

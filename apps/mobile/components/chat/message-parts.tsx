@@ -15,7 +15,9 @@ import type { TranscriptViewport } from "../../lib/chat/viewport";
 import { ToolAppCatalog } from "../../lib/chat/tool-app-catalog";
 import { linkedInterrupt, pendingApproval, projectTranscript, type SurfacePart, type TranscriptPart, type TranscriptRow } from "../../lib/chat/transcript-parts";
 import { createSurfaceForm, type SurfaceForm } from "../../lib/content/form-state";
+import { selectableText } from "../../lib/content/selectable-text";
 import { BotMarkdown } from "../content/markdown";
+import { TextActions } from "../content/select-text";
 import { copyText, openHttp } from "../content/primitives";
 import { Attachments } from "./attachments";
 import { PlanCard } from "./plan-card";
@@ -107,7 +109,7 @@ function ToolStep({ part, status, trace }: { part: ToolCallMessagePart; status: 
       {assignment && <Text className="text-sm text-muted-foreground">{assignment}</Text>}
       {row.plan && <PlanCard plan={row.plan} />}
       {row.parts.map((entry) => entry.kind === "text"
-        ? <BotMarkdown key={entry.index} text={entry.text} copyMessage={() => copyText(entry.text)} />
+        ? <TextActions key={entry.index} text={entry.text}><BotMarkdown text={entry.text} /></TextActions>
         : <TracePart key={entry.index} entry={entry} trace={trace} />)}
       {childResult && !row.parts.some((entry) => entry.kind === "text" && entry.text.trim().startsWith(childResult.trim())) &&
         <ResultField result={childResult} />}
@@ -134,7 +136,7 @@ function ToolStep({ part, status, trace }: { part: ToolCallMessagePart; status: 
 
 function ResultField({ result }: { result: string }) {
   return <TraceField label="Result" value={result}>
-    <BotMarkdown text={forDisplay(result)} copyMessage={() => copyText(result)} menuLabel="Copy result" />
+    <TextActions text={result} title="Result"><BotMarkdown text={forDisplay(result)} /></TextActions>
   </TraceField>;
 }
 
@@ -164,7 +166,7 @@ function ReasoningStep({ part, status, trace }: { part: ReasoningMessagePart; st
   const { interrupted, truncated } = reasoningFlags(part, trace.threadId);
   const { label, running } = reasoningLine(part, status, interrupted);
   return <ToolLine label={label} icon="brain" running={running} reduceMotion={trace.reduceMotion}>
-    <BotMarkdown text={part.text} copyMessage={() => copyText(part.text)} streaming={running} />
+    <TextActions text={part.text} title="Thinking"><BotMarkdown text={part.text} streaming={running} /></TextActions>
     {truncated && <Text className="text-xs text-muted-foreground">truncated</Text>}
   </ToolLine>;
 }
@@ -202,7 +204,10 @@ export const MessageRow = memo(function MessageRow({ row, forms, viewport, threa
     return [message.role === "user" ? readA2uiActionLabel(part.text) ?? part.text : part.text];
   }), [message.content, message.role]);
   const openMenu = useMessageMenu();
-  const showMenu = useCallback(() => openMenu(message.id, stripVisualMarkers(paragraphs.join("\n\n"))), [message.id, openMenu, paragraphs]);
+  const showMenu = useCallback(() => {
+    const text = stripVisualMarkers(paragraphs.join("\n\n"));
+    openMenu(message.id, text, message.role === "user" ? text : selectableText(text));
+  }, [message.id, message.role, openMenu, paragraphs]);
   if (message.role === "system" || (!plan && !parts.length && !surfaces.length && !attachments.length)) return null;
   const user = message.role === "user";
   const streaming = message.role === "assistant" && message.status.type === "running";
@@ -230,7 +235,7 @@ export const MessageRow = memo(function MessageRow({ row, forms, viewport, threa
             return surface && surface.index === entry.index && !historical ? visual(surface) : null;
           }
           return <Pressable key={`${entry.index}-${at}`} accessible={false} onLongPress={showMenu}>
-            <BotMarkdown text={piece.text} copyMessage={showMenu} menuLabel="Message options" streaming={streaming} animate={streaming && !reduceMotion} />
+            <BotMarkdown text={piece.text} streaming={streaming} animate={streaming && !reduceMotion} />
           </Pressable>;
         });
       })}

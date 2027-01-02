@@ -12,6 +12,8 @@ import { useBots } from "../../lib/inbox/use-inbox";
 import { useSession } from "../../lib/session/session";
 import { useAuth } from "../../lib/session/session-root";
 import { copyText } from "../content/primitives";
+import { useSelectText } from "../content/select-text";
+import { selectableText } from "../../lib/content/selectable-text";
 import { IconButton, ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
 import { Sheet, SheetItem } from "../shared/form";
@@ -62,6 +64,7 @@ function OpenGroup({ group }: { group: ChannelRecord }) {
   const { open, stopped, failed } = useGroupWork(group.id, focused);
   const changed = useGroupChanged(group.id);
   const [selected, setSelected] = useState<ChannelMessage>();
+  const selection = useSelectText();
   const [replyTo, setReplyTo] = useState<ChannelMessage>();
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -118,9 +121,17 @@ function OpenGroup({ group }: { group: ChannelRecord }) {
       <GroupComposer groupId={group.id} members={workers} replyTo={replyTo} onReplyDone={() => setReplyTo(undefined)} onSent={changed}
         onStopAll={targets.length ? () => stop(targets) : undefined} />
     </>}
-    <Sheet title="Message" open={!!selected} onClose={() => setSelected(undefined)}>
+    <Sheet title="Message" open={!!selected} onClose={() => setSelected(undefined)} onDismiss={selection.onDismiss}>
       {!group.archivedAt && <SheetItem icon="back" label="Reply" testID="group-reply" onPress={() => { setReplyTo(selected); setSelected(undefined); }} />}
       <SheetItem icon="copy" label="Copy text" onPress={() => { if (selected) copyText(plainMentionText(selected.text)); setSelected(undefined); }} />
+      <SheetItem icon="cursorText" label="Select text" testID="group-select" onPress={() => {
+        if (selected) {
+          const text = plainMentionText(selected.text);
+          selection.select(selected.kind === "message" && selected.author.kind === "bot" ? selectableText(text) : text);
+        }
+        setSelected(undefined);
+      }} />
     </Sheet>
+    {selection.sheet}
   </View>;
 }

@@ -105,6 +105,8 @@ The computer image and original computer panel adaptations use revision
     from packages/adapters/src/tools/lazy-tool-catalog.ts, packages/adapters/src/tools/lazy-tool-catalog.tool-definition.ts
   packages/core/src/run-state.ts
     from packages/core/src/runs/run-state.ts
+  apps/mobile/components/content/select-text.tsx
+    from apps/mobile/components/messages/select-text-sheet.tsx, apps/mobile/components/thread/message-row.tsx
   packages/adapter-kit/src/sandbox.ts
     from packages/adapter-kit/src/interfaces.ts
   packages/contracts/src/logging/redact.ts
