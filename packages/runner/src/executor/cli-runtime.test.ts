@@ -30,6 +30,22 @@ test("reports CLI admission exhaustion as a fixed busy error", async () => {
   expect(frames.at(-1)).toEqual({ type: EventType.RUN_ERROR, code: "sandbox_busy", message: SANDBOX_BUSY_RUN_ERROR_MESSAGE });
 });
 
+test("the CLI launch carries the run's model for the computer's provider config", async () => {
+  const launch = vi.fn(async () => { throw new Error("Launch intercepted"); });
+  const runtime = createCliRuntime({
+    provider: "kimi",
+    start: async ({ launch: open }) => {
+      await expect(open(["acp"], { text: "" } as never)).rejects.toThrow("Launch intercepted");
+      return { async *turn() { yield { type: "done" }; }, answerPermission: vi.fn(), close: async () => {} };
+    },
+  });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [], modelId: "kimi-k2.7-code",
+    cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch },
+  }, async () => {});
+  expect(launch).toHaveBeenCalledExactlyOnceWith(["acp"], expect.any(AbortSignal), undefined, expect.any(Object), "kimi-k2.7-code");
+});
+
 test.each([
   ["ui_show", "ui_show"], ["tool_call", "ui_show"], ["html_render", "html_render"], ["tool_call", "html_render"],
 ])("keeps the full %s arguments for %s and emits only allowlisted metadata", async (name, target) => {

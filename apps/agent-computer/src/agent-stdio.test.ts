@@ -1,11 +1,36 @@
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { duplexPair } from "node:stream";
 import { afterEach, expect, test, vi } from "vitest";
 import { AGENT_NAMED_KEY, agentKeyEnvironment, authorityPayload, CODEX_KEY_FLAGS, OPENCODE_GO_KEY, type SandboxAuthority } from "../../../packages/contracts/src/sandbox.ts";
-import { agentAuthorityDeadline, agentCatalog, agentLaunchArguments, agentLaunchEnvironment } from "./agent-stdio.ts";
+import { agentAuthorityDeadline, agentCatalog, agentLaunchArguments, agentLaunchEnvironment, serveAgentStdio } from "./agent-stdio.ts";
 import { createAuthorityCheck } from "./authority.ts";
 
 const providerHome = "/opt/ownbot/provider-home";
+
+test.each([
+  ["a CLI that keeps its own model setting", { profile: "claude", modelGateway: "shared", gatewayModel: "fixture-model" }, "unknown_profile"],
+  ["a CLI signed in on the computer", { profile: "kimi", gatewayModel: "fixture-model" }, "unknown_profile"],
+  ["a model id a config cannot carry", { profile: "kimi", modelGateway: "owner_api_key", gatewayModel: 'x"\ny' }, "invalid_request"],
+] as const)("the computer refuses a gateway model for %s before it starts anything", async (_case, request, code) => {
+  const [socket, worker] = duplexPair();
+  const openDirectory = vi.fn();
+  const served = serveAgentStdio(socket, {
+    catalog: new Map([["claude", { command: "/bin/false", args: [], modelGateway: true }], ["kimi", { command: "/bin/false", args: [] }]]),
+    workspace: { openDirectory } as never, checkAuthority: () => true,
+  });
+  const authority: SandboxAuthority = {
+    userId: crypto.randomUUID(), botId: crypto.randomUUID(), generation: 1, fence: 1, runId: crypto.randomUUID(),
+    sessionId: crypto.randomUUID(), operationId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 15_000,
+  };
+  worker.write(JSON.stringify({ authority, signature: "a".repeat(64), ...request }) + "\n");
+  const [line] = await once(createInterface({ input: worker }), "line") as [string];
+  await served;
+  expect(JSON.parse(line)).toEqual({ type: "error", code });
+  expect(openDirectory).not.toHaveBeenCalled();
+});
 
 function managedProfile(provider: string, settings: string[] = []) {
   return agentCatalog(new Map(), {

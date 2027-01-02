@@ -59,7 +59,7 @@ test.each(["pi", "inception", "deepseek", "openrouter"] as const)("short calls k
     .rejects.toThrow("Launch intercepted");
   expect(launch).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining([
     "--extension", "--no-tools", "--no-session", "--no-mcp",
-  ]), expect.any(AbortSignal));
+  ]), expect.any(AbortSignal), undefined, undefined, input.modelId);
 });
 
 test("a short call will not launch a provider that cannot disable native tools", async () => {

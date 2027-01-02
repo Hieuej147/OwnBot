@@ -71,6 +71,16 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each([
     personal: { credentials: personalCredentials(store), authorizeCatalog: (claims) => authorizePersonalGatewayAccount(db, claims) },
     fetchUpstream: async (url, init) => {
       const credential = new Headers(init?.headers).get("authorization")!;
+      // A member's Kimi or Mistral catalog is read upstream with that member's own sign-in.
+      if (catalogModel && String(url) === upstream.replace("/chat/completions", "/models")) {
+        expect(credential).toBe(`Bearer ${blair.access}`);
+        expect(init?.redirect).toBe("error");
+        return Response.json({ data: [
+          { id: catalogModel, capabilities: { completion_chat: true, function_calling: true } },
+          { id: "fixture-member-model", capabilities: { completion_chat: true, function_calling: true } },
+          { id: "fixture-embedding-model", capabilities: { completion_chat: false, function_calling: false } },
+        ] });
+      }
       received.push(credential);
       expect(init?.redirect).toBe("error");
       if (String(url).includes("/codex/models")) {
@@ -259,7 +269,9 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each([
     if (catalogModel) {
       const catalog = await harness.app.request(`/api/me/providers/${provider}/models`, { headers: asUser(b) });
       expect(catalog.status).toBe(200);
-      expect(await catalog.json()).toMatchObject({ models: [{ id: catalogModel }] });
+      // Kimi lists every row it serves; Mistral drops the embedding model.
+      expect((await catalog.json()).models.map(({ id }: { id: string }) => id)).toEqual(provider === "kimi"
+        ? [catalogModel, "fixture-member-model", "fixture-embedding-model"] : [catalogModel, "fixture-member-model"]);
     }
 
     const catalog = await harness.app.request("/api/me/providers/codex/models", { headers: asUser(b) });
