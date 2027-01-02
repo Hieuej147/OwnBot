@@ -5,7 +5,8 @@ from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
 from langchain_core.messages import AIMessage
 from langgraph.types import Command
 
-from .inputs import answer_unknown_tool, host_call_ids, model_inputs
+from .approval import Policy, resolve_policy, run_native
+from .inputs import host_call_ids, model_inputs
 
 
 class _State(AgentState):
@@ -20,8 +21,9 @@ class OwnBotMiddleware(AgentMiddleware):
 
     state_schema = _State
 
-    def __init__(self, *, allowed_host_tools: Set[str] = frozenset()):
+    def __init__(self, *, allowed_host_tools: Set[str] = frozenset(), policy: Policy | None = None):
         self.allowed_host_tools = frozenset(allowed_host_tools)
+        self.policy = resolve_policy(policy)
 
     async def abefore_agent(self, state, runtime):
         return {"host_pending": []}
@@ -50,4 +52,4 @@ class OwnBotMiddleware(AgentMiddleware):
         if request.tool_call["id"] in request.state.get("host_pending", ()):
             # In a mixed round only the native siblings run here. OwnBot supplies the host results.
             return Command()
-        return await answer_unknown_tool(request, handler)
+        return await run_native(request, handler, policy=self.policy)

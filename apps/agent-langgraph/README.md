@@ -44,7 +44,7 @@ Set `AGENT_DATABASE_URL` to the agent database connection string and `AGENT_STOR
 
 ## Add a tool
 
-Wrap a Python function with LangChain's `@tool` and add it to the `tools` list in `create_agent`. To require a decision before an effect, use the kit's `request_approval` helper inside the tool. Add OwnBot tool names to `HOST_TOOLS` to allow the model to use them when OwnBot advertises them. The sample publishes its name, description, version, and host tool names in authenticated `GET /info`. See the [module table and integration examples](../../packages/agent-kit/README.md) for custom graphs and settings.
+Wrap a Python function with LangChain's `@tool` and add it to the `tools` list in `create_agent`. Place `@native_tool("read_only")` above `@tool` for reads like word counting. The middleware asks for effects like `delete_note` and unmarked tools in rules mode. Add OwnBot tool names to `HOST_TOOLS` to allow the model to use them when OwnBot advertises them. The sample publishes its name, description, version, and host tool names in authenticated `GET /info`. See the [module table and integration examples](../../packages/agent-kit/README.md) for custom graphs and settings.
 
 ## Test
 

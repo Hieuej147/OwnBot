@@ -164,3 +164,5 @@ uv run --frozen --no-sync pytest -q tests
 ```
 
 The app serves AG-UI on `POST /`, readiness on `GET /health`, identity on authenticated `GET /info`, and permanent conversation removal on authenticated `DELETE /threads/{conversationId}`.
+
+Research lookups and calculations are read-only. The lead explicitly allows planning, delegation and conversation-local writes. Extra budget always uses the supplied reason in a single custom approval, including under `AGENT_TOOL_POLICY_MODE=rules`. New unmarked lead tools require approval in rules mode.

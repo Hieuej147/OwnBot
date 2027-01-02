@@ -9,6 +9,7 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command
 from langsmith import tracing_context
 from ownbot_agent_kit import CHAT_HOST_TOOLS
+from ownbot_agent_kit.langgraph.approval import native_tool
 from ownbot_agent_kit.langgraph.inputs import answer_unknown_tool
 from ownbot_agent_kit.langgraph.middleware import OwnBotMiddleware
 
@@ -117,6 +118,11 @@ def build_graph(*, model, subagent_model, toolkit: ResearchToolkit, checkpointer
     delegation = SubAgentMiddleware(
         backend=StateBackend(), subagents=specs, private_state_keys=frozenset({"host_pending", "ag-ui"}),
     )
+    planning = TodoListMiddleware()
+    for middleware in (planning, delegation):
+        for item in middleware.tools:
+            if item.name in {"write_todos", "task"}:
+                native_tool("effect", approval="allow")(item)
     # The host wrapper runs before the native policy. It owns pending host calls
     # and ends the model loop after native siblings have returned.
     with tracing_context(enabled=False, parent=False):
@@ -127,7 +133,7 @@ def build_graph(*, model, subagent_model, toolkit: ResearchToolkit, checkpointer
             )],
             middleware=[
                 errors, ResearchHostTools(delegation.subagent_names),
-                LeadToolPolicy(toolkit.budget, delegation.subagent_names), TodoListMiddleware(), delegation,
+                LeadToolPolicy(toolkit.budget, delegation.subagent_names), planning, delegation,
             ],
             checkpointer=checkpointer, store=store,
         )

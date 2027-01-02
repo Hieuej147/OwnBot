@@ -14,7 +14,7 @@ ownbot-agent-kit = { path = "../../packages/agent-kit", editable = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-pythonpath = [".", "../../packages/agent-kit/src"]
+pythonpath = [".", "../../packages/agent-kit/src", "../../packages/agent-kit/tests"]
 
 [tool.uv]
 # Every package in uv.lock was published at least 14 days before it was locked (last: 2026-12-06).
