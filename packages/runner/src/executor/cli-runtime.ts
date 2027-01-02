@@ -67,7 +67,8 @@ export interface CliRunAccess {
   /** Calls the handler whenever steerable messages may have arrived for this run's thread. */
   onSteer?(handler: () => void): void;
   onSteerFailed?(id: string): Promise<void>;
-  launch(args: string[], signal: AbortSignal, relay?: RelayHandler, timings?: LaunchTimings): Promise<ProviderProcess>;
+  /** `model` is the run's catalog model: a gateway CLI that names one model in its config is set up for it. */
+  launch(args: string[], signal: AbortSignal, relay?: RelayHandler, timings?: LaunchTimings, model?: string | null): Promise<ProviderProcess>;
 }
 
 export interface SteerableMessage { id: string; text: string; botMessage?: BotMessageOrigin }
@@ -446,7 +447,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
           launch: (args, _turn, options) => access.launch(args, signal, options?.relay ? (request) => {
             request.headers.set("authorization", `Bearer ${bridge.token}`);
             return bridge.request(request);
-          } : undefined, timings),
+          } : undefined, timings, model),
           tools: { list: toolList, call: callTool, onToolStart: (id, name, args) => {
             if (access.richUiPreview && safeRichUiArguments(name, args) !== null) {
               access.richUiPreview.ingest(id, name, JSON.stringify(args), true);

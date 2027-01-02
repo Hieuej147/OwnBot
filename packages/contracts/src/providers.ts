@@ -116,7 +116,8 @@ export const OwnerProviderModeSchema = z.enum(["owner_subscription", "owner_api_
 export type OwnerProviderMode = z.infer<typeof OwnerProviderModeSchema>;
 export const ModelGatewayProviderSchema = z.enum([...OwnerGatewayProviderSchema.options, "opencode", "pi", "inception", "deepseek", "openrouter"]);
 export type ModelGatewayProvider = z.infer<typeof ModelGatewayProviderSchema>;
-export const PersonalGatewayProviderSchema = z.enum(["claude", "codex", "kimi", "mistral"]);
+export const GatewayApiKeyProviderSchema = ModelGatewayProviderSchema.exclude(["claude", "codex", "kimi"]);
+export const PersonalGatewayProviderSchema = ModelGatewayProviderSchema;
 export type PersonalGatewayProvider = z.infer<typeof PersonalGatewayProviderSchema>;
 export const ModelGatewayDeploymentSchema = z.string().regex(/^[a-z0-9-]{1,24}$/);
 export const GatewayAccountRevisionSchema = z.number().int().min(1).max(2_147_483_647);
@@ -171,6 +172,10 @@ export const CODEX_GATEWAY_ACCOUNT_ID = "00000000-0000-4000-8000-000000000001";
 export const KIMI_GATEWAY_MODEL = "kimi-for-coding";
 export const MISTRAL_GATEWAY_MODEL = "mistral-medium-3.5";
 export const COPILOT_GATEWAY_MODEL = "gpt-5.4-mini";
+/** The gateway CLIs whose computer config is written for the run's model, not for one fixed model. */
+export const GatewayModelLaunchProviderSchema = z.enum(["kimi", "mistral", "copilot"]);
+/** A catalog model id a gateway CLI's config can carry: no quotes, spaces or line breaks. */
+export const GatewayModelIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@\/-]{0,199}$/);
 export const ANTIGRAVITY_ACP_DATA_DIR = "antigravity-acp";
 export const OWNER_PROVIDER_TERMS_VERSION = 1;
 export function ownerProviderTerms(provider: OwnerGatewayProvider): string {

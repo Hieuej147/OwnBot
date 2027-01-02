@@ -442,6 +442,78 @@ test.each([
   }
 });
 
+/** Serves one catalog request through a gateway whose stored credential is `credential`. */
+async function catalogThrough(provider: string, credential: { mode: string; access: string; revision: string },
+  fetchUpstream: NonNullable<Parameters<typeof createModelGateway>[0]["fetchUpstream"]>) {
+  const credentials = {
+    discover: async () => credential, access: async () => credential,
+  } as unknown as Parameters<typeof createModelGateway>[0]["credentials"];
+  const server = createModelGateway({ key: signingKey, deployment: "local", credentials, authorize: async () => false, fetchUpstream });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as import("node:net").AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${port}/catalog/${provider}/${credential.mode}`, {
+      headers: { authorization: `Bearer ${modelGatewayServiceToken(signingKey, "local")}` },
+    });
+    return { status: response.status, text: await response.text() };
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+test.each([
+  // Kimi CLI 1.52.0 lists Kimi Code models at {base}/models with its login token (src/kimi_cli/auth/platforms.py).
+  { provider: "kimi", mode: "owner_subscription", upstream: "https://api.kimi.com/coding/v1/models", rows: [
+    { id: "kimi-for-coding", display_name: "Kimi for Coding" }, { id: "kimi-for-coding-highspeed" }, { id: "bad\"id" },
+  ], models: [{ id: "kimi-for-coding", name: "Kimi for Coding", efforts: [] }, { id: "kimi-for-coding-highspeed", name: "kimi-for-coding-highspeed", efforts: [] }] },
+  { provider: "kimi", mode: "owner_api_key", upstream: "https://api.kimi.com/coding/v1/models", rows: [{ id: "kimi-for-coding" }],
+    models: [{ id: "kimi-for-coding", name: "kimi-for-coding", efforts: [] }] },
+  // https://docs.mistral.ai/api/endpoint/models: capabilities say which rows chat and call tools.
+  { provider: "mistral", mode: "owner_api_key", upstream: "https://api.mistral.ai/v1/models", rows: [
+    { id: "mistral-medium-latest", name: "mistral-medium-2508", capabilities: { completion_chat: true, function_calling: true } },
+    { id: "devstral-latest", capabilities: { completion_chat: true, function_calling: true }, deprecation: "2999-01-01T00:00:00Z" },
+    { id: "mistral-embed", capabilities: { completion_chat: false, function_calling: false } },
+    { id: "ocr-latest", capabilities: { completion_chat: true, function_calling: false } },
+    { id: "open-mistral-7b", capabilities: { completion_chat: true, function_calling: true }, deprecation: "2024-01-01T00:00:00Z" },
+    { id: "mistral-medium-3.5", capabilities: { completion_chat: true, function_calling: true } },
+  ], models: [
+    { id: "mistral-medium-3.5", name: "Mistral Medium 3.5", efforts: [] },
+    { id: "mistral-medium-latest", name: "mistral-medium-2508", efforts: [] },
+    { id: "devstral-latest", name: "devstral-latest", efforts: [] },
+  ] },
+  { provider: "mistral", mode: "owner_subscription", upstream: "https://api.mistral.ai/v1/models", rows: [],
+    models: [{ id: "mistral-medium-3.5", name: "Mistral Medium 3.5", efforts: [] }] },
+  // Copilot's BYOK mode reads the OpenAI key's own models: only text models that the Responses API serves.
+  { provider: "copilot", mode: "owner_api_key", upstream: "https://api.openai.com/v1/models", rows: [
+    { id: "gpt-5.4-mini" }, { id: "o4-mini" }, { id: "gpt-4o-realtime-preview" }, { id: "gpt-image-1" },
+    { id: "text-embedding-3-large" }, { id: "whisper-1" }, { id: "gpt-4o-mini-tts" }, { id: "gpt-3.5-turbo-instruct" },
+  ], models: [{ id: "gpt-5.4-mini", name: "gpt-5.4-mini", efforts: [] }, { id: "o4-mini", name: "o4-mini", efforts: [] }] },
+])("the $provider $mode catalog lists the upstream's chat models", async ({ provider, mode, upstream, rows, models }) => {
+  const credential = { mode, access: "fixture-access-token", revision: crypto.randomUUID() };
+  const result = await catalogThrough(provider, credential, async (url, init) => {
+    expect(String(url)).toBe(upstream);
+    expect(init?.redirect).toBe("error");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + credential.access);
+    return Response.json({ object: "list", data: rows });
+  });
+  expect(result.status).toBe(200);
+  expect(JSON.parse(result.text)).toEqual({ models });
+});
+
+test("a Kimi, Mistral or Copilot catalog reports an upstream failure and never repeats the credential", async () => {
+  for (const provider of ["kimi", "mistral", "copilot"]) {
+    const credential = { mode: "owner_api_key", access: "fixture-secret-" + provider, revision: crypto.randomUUID() };
+    expect((await catalogThrough(provider, credential, async () => new Response("down", { status: 503 }))).status).toBe(502);
+    const echoed = await catalogThrough(provider, credential, async () => Response.json({ data: [
+      { id: provider === "copilot" ? "gpt-5.4" : "fixture-model", display_name: "Key " + credential.access,
+        capabilities: { completion_chat: true, function_calling: true } },
+    ] }));
+    expect(echoed.status).toBe(200);
+    expect(echoed.text).not.toContain(credential.access);
+    expect(echoed.text).toContain("[redacted]");
+  }
+});
+
 test("the Inception catalog lists only chat models registered in the computer", async () => {
   const revision = crypto.randomUUID();
   const credential = { mode: "shared", access: "fixture-team-key", revision } as const;
@@ -498,4 +570,17 @@ test("Antigravity lists Gemini generation models with the host key and Gemini mo
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("Vibe's built-in alias counts toward the 1000-row catalog limit", async () => {
+  const credential = { mode: "owner_api_key", access: "fixture-access-token", revision: crypto.randomUUID() };
+  const result = await catalogThrough("mistral", credential, async () => Response.json({
+    data: Array.from({ length: 1100 }, (_, index) => ({
+      id: "fixture-model-" + index, capabilities: { completion_chat: true, function_calling: true },
+    })),
+  }));
+  expect(result.status).toBe(200);
+  const { models } = JSON.parse(result.text);
+  expect(models).toHaveLength(1000);
+  expect(models[0].id).toBe("mistral-medium-3.5");
 });

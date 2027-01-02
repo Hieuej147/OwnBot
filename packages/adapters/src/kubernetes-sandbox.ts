@@ -5,7 +5,7 @@ import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type * as Kubernetes from "@kubernetes/client-node";
 import {
-  CommandJobStatusSchema, ComputerHealthSchema, EgressPolicySchema, OwnerFileListSchema,
+  ModelGatewayProviderSchema, CommandJobStatusSchema, ComputerHealthSchema, EgressPolicySchema, OwnerFileListSchema,
   SandboxInUseError, SandboxRequestError, SandboxUnavailableError, SupervisorJobRequestSchema, WorkspaceRequestSchema,
   WORKSPACE_OPERATION_TIMEOUT_MS, WORKSPACE_PREVIEW_MAX_BYTES, computerOwnerKey, desktopKey, logEvent, teamComputerKey,
   type CommandRequest, type ComputerRef, type DesktopDispatch, type EnsureResponse, type SupervisorJobRequest, type WorkspaceRequest, type ProvisionRequest, type SandboxContext, type SandboxProvider, type StopRequest,
@@ -275,7 +275,7 @@ export class KubernetesSandboxProvider extends ManagedComputerClient implements 
     if (request.botId !== context.botId || !/^[0-9a-f-]{36}$/.test(request.botId) || !/^[0-9a-f]{64}$/.test(request.ownerKey) ||
         !Number.isSafeInteger(request.generation) || request.generation < 1 || !Number.isSafeInteger(request.fence) || request.fence < 0 ||
         (request.profile === "agent" && !request.agentProvider) ||
-        (request.modelGateway && request.agentProvider !== "claude" && request.agentProvider !== "codex")) {
+        (request.modelGateway && !ModelGatewayProviderSchema.safeParse(request.agentProvider).success)) {
       throw new SandboxUnavailableError();
     }
     const { teamKey } = request;

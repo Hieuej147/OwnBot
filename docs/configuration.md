@@ -189,16 +189,20 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 
 Workspace file operations can share an agent computer with CLI turns. Governed shell commands request the tool profile, which has no provider credential mounts. If the agent profile is in use, those commands report that the computer is busy.
 
-### Route Team keys and owner-account grants through the model gateway
+### Configure model gateway sign-in, Team keys and owner-account grants
 
 | Variable | Default | Accepted values and effect |
 | --- | --- | --- |
-| `MODEL_GATEWAY_ENABLED` | `false` | Set to `true` on the API, worker, supervisor and gateway to enable Team-key runs and owner-account grants. Production also needs the `model-gateway` Compose profile. |
+| `MODEL_GATEWAY_ENABLED` | `false` | Set to `true` on the API, worker, supervisor and gateway to enable gateway sign-in, Team-key runs and owner-account grants. Production also needs the `model-gateway` Compose profile. |
 | `MODEL_GATEWAY_KEY` | Unset | At least 32 random bytes, shared by the API, worker and gateway. |
 | `MODEL_GATEWAY_SOCKET` | `/run/ownbot-model/gateway.sock` | Unix socket path. Development defaults to `.dev/model-gateway/gateway.sock` in the checkout. |
 | `MODEL_GATEWAY_ACCOUNT_STORE_DIR` | Unset. Compose and Kubernetes use `/credentials/accounts`. | Persistent encrypted sign-in store mounted by the gateway. All replicas use the same directory. |
 | `MODEL_GATEWAY_ACCOUNT_STORE_KEY` | Unset | Gateway-only encryption key for personal sign-ins. Generate it with `openssl rand -hex 32` and keep it distinct from `MODEL_GATEWAY_KEY`. |
 | `MODEL_GATEWAY_CLAUDE_SETUP_TOKEN` | `false` | Enables Claude setup-token sign-in. Enable only after Anthropic approves this use for your deployment. |
+
+With the gateway and its account store enabled, use **Settings → Providers** to connect your account on Docker or Kubernetes. The owner can also find the gateway sign-in link under **Host providers**. Codex and Kimi use device codes. Claude uses a gated setup token. Mistral Vibe, Pi, OpenCode, DeepSeek, OpenRouter, Inception, Copilot and Antigravity use API keys.
+
+Pi accepts a named key in `NAME=value` format for Anthropic, OpenAI, DeepSeek, OpenRouter, Mistral, Groq, Cerebras, xAI, Together or Fireworks. OpenCode takes an OpenCode Go key, Copilot BYOK takes an OpenAI API key, and Antigravity takes a Gemini API key. Docker also offers direct CLI sign-in.
 
 Keep a separate secure backup of the account-store key. Losing the key loses every stored sign-in, including those in old backups. Restore the original key with the matching database and account-store volume. Compose release updates preserve the key in the deployment environment.
 

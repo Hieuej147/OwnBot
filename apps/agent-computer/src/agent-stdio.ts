@@ -20,7 +20,7 @@ import {
   type AgentStdioFailure,
   type SandboxAuthority,
 } from "../../../packages/contracts/src/sandbox.ts";
-import { ModelGatewayProviderSchema, type ModelGatewayMode, type PiGatewayBackend } from "../../../packages/contracts/src/providers.ts";
+import { GatewayModelLaunchProviderSchema, ModelGatewayProviderSchema, type ModelGatewayMode, type PiGatewayBackend } from "../../../packages/contracts/src/providers.ts";
 import { openModelRelay, providerGatewayLaunch } from "./model-relay.ts";
 import { mergeAgentKeyEnvironment } from "./agent-key-environment.ts";
 import { openMcpRelay } from "./mcp-relay.ts";
@@ -169,18 +169,19 @@ export async function serveAgentStdio(socket: Duplex, options: AgentStdioOptions
     clearTimeout(handshake);
     const request = AgentStdioRequestSchema.safeParse(first.value);
     if (!request.success) { finish(socket, { type: "error", code: "invalid_request" }); return; }
-    const { authority, signature, profile, cwd, args = [], relay = false, modelGateway, piBackend } = request.data;
+    const { authority, signature, profile, cwd, args = [], relay = false, modelGateway, piBackend, gatewayModel } = request.data;
     if (!options.checkAuthority(authority, signature)) { finish(socket, { type: "error", code: "authority_refused" }); return; }
     const executable = options.catalog.get(profile);
     if (!executable || Boolean(executable.modelGateway) !== Boolean(modelGateway) ||
-      Boolean(piBackend) !== (profile === "pi" && modelGateway === "shared")) { finish(socket, { type: "error", code: "unknown_profile" }); return; }
+      Boolean(piBackend) !== (profile === "pi" && Boolean(modelGateway)) ||
+      (gatewayModel && (!modelGateway || !GatewayModelLaunchProviderSchema.safeParse(profile).success))) { finish(socket, { type: "error", code: "unknown_profile" }); return; }
     const fd = options.workspace.openDirectory(cwd ?? ".");
     try {
       if (options.onAuthorized?.(authority) === false) { finish(socket, { type: "error", code: "busy" }); return; }
       if (profile === "cursor" && relay && executable.env?.HOME === PROVIDER_HOME) {
         await enableCursorOwnBotMcp(join(PROVIDER_HOME, ".cursor")).catch(() => {});
       }
-      await runAgent(socket, lines, { ...executable, args: [...executable.args, ...args] }, `/proc/self/fd/${fd}`, authority, relay, options, modelGateway ? { mode: modelGateway, profile, piBackend } : undefined);
+      await runAgent(socket, lines, { ...executable, args: [...executable.args, ...args] }, `/proc/self/fd/${fd}`, authority, relay, options, modelGateway ? { mode: modelGateway, profile, piBackend, gatewayModel } : undefined);
     } finally {
       closeSync(fd);
     }
@@ -198,7 +199,7 @@ function killGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals
   }
 }
 
-async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executable: AgentProfile, cwd: string, initialAuthority: SandboxAuthority, relayed: boolean, options: AgentStdioOptions, model?: { mode: ModelGatewayMode; profile: string; piBackend?: PiGatewayBackend }): Promise<void> {
+async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executable: AgentProfile, cwd: string, initialAuthority: SandboxAuthority, relayed: boolean, options: AgentStdioOptions, model?: { mode: ModelGatewayMode; profile: string; piBackend?: PiGatewayBackend; gatewayModel?: string }): Promise<void> {
   if (socket.destroyed) return;
   if (initialAuthority.expiresAt <= Date.now()) { finish(socket, { type: "exit", code: null, clean: true, failure: "authority_expired" }); return; }
   if (executable.signedInFile) {
@@ -216,7 +217,7 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
     ensureCommandTemp();
     modelRelay = model ? await openModelRelay((request) => write(socket, frame(request)), { tls: model.profile === "codex" }) : undefined;
     const launch = model && modelRelay ? await providerGatewayLaunch(model.profile, model.mode, PROVIDER_HOME, modelRelay, {
-      piBackend: model.piBackend, opencode: executable.env?.[OPENCODE_GO_KEY],
+      piBackend: model.piBackend, opencode: executable.env?.[OPENCODE_GO_KEY], model: model.gatewayModel,
     }) : undefined;
     cleanupLaunch = launch?.cleanup;
     const key = launch ? {} : profileKey(executable);

@@ -3,13 +3,14 @@ import {
   withOwnerProviderRefreshLease, withProviderAccountTransaction, type Db, type DbTransaction,
 } from "@ownbot/db";
 import {
-  ModelGatewayProviderSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema,
+  ModelGatewayProviderSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, PersonalGatewayProviderSchema,
   PROVIDER_NAMES,
   ProviderIdSchema,
   ProviderModelsSchema,
   ProviderSettingSchema,
   ProviderSettingsSchema,
   ProviderUpdatePreferenceSchema,
+  type GatewaySignInStatusResult,
   type ProviderCommand,
   type ProviderId,
   type ProviderNativeToolMode,
@@ -100,9 +101,16 @@ export function createProviderSettings(
       if (!result.success) throw new ProviderSettingsError("provider_unavailable");
       return result.data;
     },
-    async list(knownOwner?: string | null) {
-      if (!options) return { providers: ProviderIdSchema.options.map((id): ProviderSetting => ({ id, version: null, status: "unavailable", versions: [], acceptsKey: false,
-        ...(kubernetesSignIn ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
+    async list(knownOwner?: string | null, gatewayStatus: GatewaySignInStatusResult = {}) {
+      function withGatewaySignIn(setting: ProviderSetting): ProviderSetting {
+        const provider = PersonalGatewayProviderSchema.safeParse(setting.id);
+        const gatewaySignIn = provider.success ? gatewayStatus[provider.data] : undefined;
+        return gatewaySignIn ? { ...setting, gatewaySignIn } : kubernetesSignIn
+          ? { ...setting, signInUnavailableReason: "kubernetes_cli_signin_unavailable" }
+          : setting;
+      }
+      if (!options) return { providers: ProviderIdSchema.options.map((id) => withGatewaySignIn({
+        id, version: null, status: "unavailable", versions: [], acceptsKey: false,
       })) };
       const access = options.account;
       const id = await ownerId(knownOwner);
@@ -118,7 +126,7 @@ export function createProviderSettings(
           await updateProviderAccount(tx, current, { state: "signed_out", writer: null, writerExpiresAt: null });
         });
       }));
-      return result.data;
+      return { ...result.data, providers: result.data.providers.map(withGatewaySignIn) };
     },
     async models(id: keyof typeof PROVIDER_NAMES, knownOwner?: string | null) {
       const provider = OwnerSubscriptionProviderSchema.safeParse(id);

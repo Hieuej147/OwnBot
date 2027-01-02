@@ -73,7 +73,7 @@ export function useProviderCommand(id: ProviderId) {
       await queryClient.cancelQueries({ queryKey: providerQuery, exact: true });
       queryClient.setQueryData<Awaited<ReturnType<typeof listProviderSettings>>>(providerQuery, (previous) => previous && {
         ...previous,
-        providers: previous.providers.map((entry) => entry.id === updated.id ? updated : entry),
+        providers: previous.providers.map((entry) => entry.id === updated.id ? { ...updated, gatewaySignIn: entry.gatewaySignIn } : entry),
       });
       void queryClient.invalidateQueries({ queryKey: modelsQuery(id) });
     },

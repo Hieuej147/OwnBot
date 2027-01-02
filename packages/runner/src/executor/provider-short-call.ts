@@ -38,7 +38,7 @@ export async function runProviderPrompt(
 ): Promise<string> {
   signal.throwIfAborted();
   const session = await start({
-    launch: (args, launchSignal) => launch(args, launchSignal),
+    launch: (args, launchSignal) => launch(args, launchSignal, undefined, undefined, input.modelId),
     instructions: `${input.system}\nAnswer briefly in at most ${input.maxOutputTokens} tokens. Do not use tools.`,
     model: input.modelId,
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
